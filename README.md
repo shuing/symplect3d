@@ -24,7 +24,7 @@ Rust and Cargo **1.85+** (Edition 2021) build the library and CLI. Optional tool
 | Rust / Cargo | `rustc 1.85.1` / `cargo 1.85.1` |
 | FFmpeg / FFprobe | `ffmpeg 7.1.6` / `ffprobe 7.1.6` |
 | Python / OpenCV / NumPy | `Python 3.13.5` / `OpenCV 5.1.0` (`opencv-python-headless 5.1.0.95`) / `NumPy 2.5.5` |
-| `CARGO_BUILD_JOBS=2 cargo test` | **145 passed, 0 failed** · 103 library + 26 integration + 16 documentation · 0 compiler warnings |
+| `CARGO_BUILD_JOBS=2 cargo test` | **149 passed, 0 failed** · 106 library + 27 integration + 16 documentation · 0 compiler warnings |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` (Clippy, rustdoc) |
 | `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py` | **11 passed, 0 failed** |
 | `cargo test --features wgpu --test gpu` | **8 passed, 0 failed** · lavapipe and llvmpipe, no hardware GPU |
@@ -244,6 +244,7 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 - Dimensions, frame count, fps and samples must be positive integers. Limits are 32,768 per side, 67,108,864 pixels per frame and 16,777,216 samples per pixel. Frame indices start at 0 and must fit `u32`.
 - `--duration` must be positive and finite, round to at least one stereo sample frame and fit a 32-bit RIFF file. Use `--help` for defaults or `--version` for the release number.
 - Exit codes are `0` for success, `1` for a rendering, QA or I/O failure and `2` for invalid arguments. Closing stdout early, for example with `| head`, does not stop a render.
+- PNGs, reports and WAVs appear under their names only when they are complete. A failed or interrupted run leaves no partial file and keeps any previous one. Links, devices and files in a read-only directory are written in place. A killed process can leave a hidden `.symplect3d-*.tmp` file in the output directory, which you can delete.
 
 ### Rust library usage
 
@@ -328,6 +329,7 @@ Do not use native `f32` in a kernel whose bits matter. WGSL lets each driver flu
 | `src/render.rs` | Lockstep `try_render_dual` / `render_dual`, `TimelineSchedule` (1-frame Beauty⇔Clay hard cuts), PNG & split output |
 | `src/audio.rs` | 48 kHz 24-bit stereo procedural natural ASMR synthesizer & WAV writer |
 | `src/qa.rs` | Rust-native parity/chroma/luminance verifier & JSON report exporter |
+| `src/output.rs` | Private writer that renames each PNG, report and WAV into place when it is complete |
 | `src/scenes/` | Runnable example scenes (`sunset_pole_clouds`, `snow_shore_macro`) |
 | `examples/cloth_drape.rs` | Drops four fabrics onto a ball, prints timings and state hashes, and writes OBJ meshes |
 | `examples/thread_curtain.rs` | Blows five kinds of fiber against a ball, prints timings and state hashes, and renders Beauty and Clay |

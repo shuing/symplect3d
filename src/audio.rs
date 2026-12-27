@@ -3,11 +3,11 @@
 //! Generates 100% procedural wind gusts and shoreline surf ambience with zero external
 //! audio samples, exporting 24-bit PCM RIFF/WAVE files.
 
-use std::fs::File;
-use std::io::{self, BufWriter, Write};
+use std::io::{self, Write};
 use std::path::Path;
 
 use crate::math::hash_u32;
+use crate::output::replace_file;
 
 /// Audio ambience preset matching built-in scenes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,15 +121,17 @@ fn stereo_samples(preset: AmbiencePreset, total_frames: usize) -> impl Iterator<
     })
 }
 
-/// Synthesizes a stereo PCM WAV, reporting levels of the quantized samples.
+/// Synthesizes a stereo PCM WAV, reporting levels of the quantized samples. The file appears
+/// at `out_path` only when it is complete. Links and devices are written in place.
 pub fn synthesize_wav<P: AsRef<Path>>(
     preset: AmbiencePreset,
     duration_sec: f32,
     out_path: P,
 ) -> io::Result<AudioMetrics> {
     let total_frames = audio_frame_count(duration_sec)?;
-    let mut writer = BufWriter::new(File::create(out_path)?);
-    write_wav(&mut writer, preset, total_frames)
+    replace_file(out_path.as_ref(), |writer| {
+        write_wav(writer, preset, total_frames)
+    })
 }
 
 fn write_wav(

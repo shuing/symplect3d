@@ -54,6 +54,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - `op_smooth_union` returned NaN next to a field at an infinite distance, so rays missed the whole scene.
 - `Gpu::launch` rejects kernels from another device, which could silently run a different kernel. It checks aligned buffer sizes and avoids wrapping shader indices at the largest item counts.
 - WGSL `from_u32` rounds the full unsigned range with a signed binary scale, including subnormal results. `neg` returns the same canonical NaN as the other arithmetic functions.
+- `ImageBuffer::save_png`, `QaReport::save_json` and `synthesize_wav` wrote directly to the requested path. An interruption or a full disk left a truncated file there and destroyed the previous one, and two renders into one directory could mix their bytes. They now write a temporary file beside it and rename it when it is complete.
 
 ## [0.1.0] - 2026-12-27
 

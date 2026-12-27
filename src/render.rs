@@ -1,8 +1,7 @@
 //! Dual-pass Beauty & Clay renderer guaranteeing exact 0 px geometry parity
 //! and 0 chroma offset neutral grey Clay, with 1-frame hard-cut timeline support.
 
-use std::fs::File;
-use std::io::{self, BufWriter, ErrorKind};
+use std::io::{self, ErrorKind};
 use std::path::Path;
 
 use glam::{DVec3, Vec3};
@@ -11,6 +10,7 @@ use crate::backend::ComputeBackend;
 use crate::camera::Camera;
 use crate::color::{beauty_to_u8, clay_to_u8};
 use crate::math::Ray;
+use crate::output::replace_file;
 use crate::sdf::Hit;
 
 /// Which pass(es) to output.
@@ -106,19 +106,20 @@ impl ImageBuffer {
         Ok(())
     }
 
-    /// Writes the RGB8 buffer as a lossless PNG file.
+    /// Writes the RGB8 buffer as a lossless PNG file, which appears at `path` only when it is
+    /// complete. Links and devices are written in place.
     pub fn save_png<P: AsRef<Path>>(&self, path: P) -> std::io::Result<()> {
         self.validate()?;
-        let file = File::create(path)?;
-        let writer = BufWriter::new(file);
-        let mut encoder = png::Encoder::new(writer, self.width, self.height);
-        encoder.set_color(png::ColorType::Rgb);
-        encoder.set_depth(png::BitDepth::Eight);
-        let mut png_writer = encoder.write_header().map_err(io::Error::other)?;
-        png_writer
-            .write_image_data(&self.rgb)
-            .map_err(io::Error::other)?;
-        png_writer.finish().map_err(io::Error::other)
+        replace_file(path.as_ref(), |writer| {
+            let mut encoder = png::Encoder::new(writer, self.width, self.height);
+            encoder.set_color(png::ColorType::Rgb);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut png_writer = encoder.write_header().map_err(io::Error::other)?;
+            png_writer
+                .write_image_data(&self.rgb)
+                .map_err(io::Error::other)?;
+            png_writer.finish().map_err(io::Error::other)
+        })
     }
 }
 

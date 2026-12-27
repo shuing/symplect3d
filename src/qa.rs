@@ -2,9 +2,10 @@
 //! Geometry parity comes from the renderer. A pair of PNGs alone cannot prove it.
 
 use std::fmt::Write as _;
-use std::fs;
+use std::io::Write as _;
 use std::path::Path;
 
+use crate::output::replace_file;
 use crate::render::{hash_geometry, DualRenderOutput};
 
 /// Quantitative QA summary for a rendered Beauty + Clay pair.
@@ -137,8 +138,10 @@ impl QaReport {
         )
     }
 
+    /// Writes [Self::to_json] to a file, which appears at `path` only when it is complete.
+    /// Links and devices are written in place.
     pub fn save_json<P: AsRef<Path>>(&self, path: P) -> std::io::Result<()> {
-        fs::write(path, self.to_json())
+        replace_file(path.as_ref(), |w| w.write_all(self.to_json().as_bytes()))
     }
 }
 
