@@ -3,14 +3,14 @@
 //! Snow-dusted shoreline with weathered coastal boulders, wet reflective sand,
 //! breaking shoreline surf with lacy foam, and distant atmospheric snow peaks.
 
-use glam::{Vec2, Vec3};
+use glam::{Vec2, Vec3, Vec4};
 
 use crate::camera::Camera;
-use crate::field::{WaveField, WaveFrame, WaveHeight};
+use crate::field::{WaveField, WaveFrame};
 use crate::material::{snow_material, wet_sand_material, LightingRig, Material};
-use crate::math::{fbm2, lerp, smoothstep, Fbm2Memo, Ray};
+use crate::math::{fbm2, lanes_in, lerp, smoothstep, Fbm2Batch, Ray};
 use crate::render::{RenderConfig, Scene, SceneFrame};
-use crate::sdf::{op_smooth_union, sd_sphere, sphere_trace, Hit, SdfSample};
+use crate::sdf::{op_smooth_union, sd_sphere, sphere_trace_batch, Hit, SdfBatch};
 
 const SURF_SNOW: u16 = 10;
 const SURF_WET_SAND: u16 = 11;
@@ -49,13 +49,13 @@ fn rock_distance(p: Vec3, gh: f32, d_ground: f32) -> f32 {
     a.min(b)
 }
 
-/// Noise cells shared by the steps of one ray. Most steps are far shorter than
+/// Noise cells shared by the steps of neighboring rays. Most steps are far shorter than
 /// a cell of the low-frequency ground, so they can skip its hashes.
 #[derive(Default)]
 struct RayNoise {
-    undulation: Fbm2Memo<3>,
-    ridge: Fbm2Memo<4>,
-    ripple: Fbm2Memo<{ WaveHeight::RIPPLE_OCTAVES }>,
+    undulation: Fbm2Batch<3>,
+    ridge: Fbm2Batch<4>,
+    ripple: Fbm2Batch<{ WaveFrame::RIPPLE_OCTAVES }>,
 }
 
 /// Procedural snow-dusted shoreline scene with breaking waves and distant mountains.
@@ -107,50 +107,75 @@ impl SnowShoreMacroScene {
 impl ShoreFrame<'_> {
     /// Ground height profile: gently sloping snow-dusted shore on x < 0, wet sand near x = 0, water on x > 0.
     #[inline]
-    fn ground_height(&self, xz: Vec2, noise: &RayNoise) -> f32 {
-        let slope = -0.11 * xz.x;
-        let undul = (noise.undulation.sample(xz * 0.28) - 0.5) * 0.38;
-        let distant_peaks = if xz.y > 16.0 {
-            let ridge = noise.ridge.sample(xz * 0.045 + Vec2::new(4.2, -1.7));
-            smoothstep(16.0, 48.0, xz.y) * ridge * 11.5
+    fn ground_height(&self, [x, z]: [Vec4; 2], noise: &mut RayNoise) -> Vec4 {
+        let slope = -0.11 * x;
+        let undul = (noise.undulation.sample([x * 0.28, z * 0.28]) - 0.5) * 0.38;
+        const PEAKS: Vec4 = Vec4::splat(16.0);
+        let distant_peaks = if z.cmpgt(PEAKS).any() {
+            let ridge = noise.ridge.sample([x * 0.045 + 4.2, z * 0.045 + -1.7]);
+            // smoothstep(16.0, 48.0, z) in lanes, exactly zero in front of the peaks
+            let t = ((z - 16.0) / (48.0 - 16.0)).clamp(Vec4::ZERO, Vec4::ONE);
+            t * t * (3.0 - 2.0 * t) * ridge * 11.5
         } else {
-            0.0
+            Vec4::ZERO
         };
         slope + undul + distant_peaks
     }
 
-    fn eval_sdf(&self, p: Vec3, noise: &RayNoise) -> SdfSample {
-        let xz = Vec2::new(p.x, p.z);
-        let gh = self.ground_height(xz, noise);
-        let d_ground = (p.y - gh) * 0.65;
+    #[inline]
+    fn eval_sdf(&self, [x, y, z]: [Vec4; 3], noise: &mut RayNoise) -> SdfBatch {
+        let gh = self.ground_height([x, z], noise);
+        let d_ground = (y - gh) * 0.65;
+        const SNOW_LINE: Vec4 = Vec4::splat(0.22);
+        let snow = y.cmpgt(SNOW_LINE).bitmask();
+        let mut dist = d_ground;
+        let mut surface_id = [0, 1, 2, 3].map(|i| match (snow >> i) & 1 {
+            1 => SURF_SNOW,
+            _ => SURF_WET_SAND,
+        });
 
         // Beyond the blend the smooth union is exactly ground, and the rock ID cannot
         // win either. Most steps are so far away in Z that they need no square root.
-        let rock_row = (p.z - ROCK_1.z).abs().min((p.z - ROCK_2.z).abs()) - ROCK_REACH;
-        let d_rocks = if rock_row - d_ground >= BLEND {
-            rock_row
-        } else {
-            rock_distance(p, gh, d_ground)
-        };
-        let d_land = op_smooth_union(d_ground, d_rocks, BLEND);
-        let land_id = if d_rocks < d_ground + 0.06 {
-            SURF_ROCK
-        } else if p.y > 0.22 {
-            SURF_SNOW
-        } else {
-            SURF_WET_SAND
-        };
-
-        let land = SdfSample::new(d_land, land_id);
-        let water_distance = |height| (p.y - height) * 0.75;
-        if land.dist <= water_distance(self.waves.max_height()) {
-            return land;
+        let rock_row = (z - ROCK_1.z).abs().min((z - ROCK_2.z).abs()) - ROCK_REACH;
+        const BLEND_GAP: Vec4 = Vec4::splat(BLEND);
+        let near_rocks = !(rock_row - d_ground).cmpge(BLEND_GAP);
+        if near_rocks.any() {
+            let [x, y, z, gh] = [x, y, z, gh].map(|v| v.to_array());
+            let mut land = d_ground.to_array();
+            for i in lanes_in(near_rocks.bitmask()) {
+                let d_rocks = rock_distance(Vec3::new(x[i], y[i], z[i]), gh[i], land[i]);
+                if d_rocks < land[i] + 0.06 {
+                    surface_id[i] = SURF_ROCK;
+                }
+                land[i] = op_smooth_union(land[i], d_rocks, BLEND);
+            }
+            dist = Vec4::from_array(land);
         }
-        let wave = self.waves.height_sample(xz);
-        land.union_bounded(water_distance(wave.upper_bound()), || {
-            let height = wave.evaluate(|p| noise.ripple.sample(p));
-            SdfSample::new(water_distance(height), SURF_WATER)
-        })
+
+        // Add the swell and then the ripples only where the water can be nearer than the land.
+        let water_distance = |height: Vec4| (y - height) * 0.75;
+        let near_water = !dist.cmple((y - self.waves.max_height()) * 0.75);
+        if near_water.any() {
+            let [xs, zs] = [x, z].map(|v| v.to_array());
+            let mut swell = Vec4::NEG_INFINITY.to_array();
+            for i in lanes_in(near_water.bitmask()) {
+                swell[i] = self.waves.swell(Vec2::new(xs[i], zs[i]));
+            }
+            let swell = Vec4::from_array(swell);
+            if !dist
+                .cmple(water_distance(swell + self.waves.max_ripple()))
+                .all()
+            {
+                let ripple = noise.ripple.sample(self.waves.ripple_coord([x, z]));
+                let water = water_distance(swell + self.waves.ripple(ripple));
+                let wet = !dist.cmple(water);
+                dist = Vec4::select(wet, water, dist);
+                for i in lanes_in(wet.bitmask()) {
+                    surface_id[i] = SURF_WATER;
+                }
+            }
+        }
+        SdfBatch { dist, surface_id }
     }
 }
 
@@ -189,10 +214,17 @@ impl Scene for SnowShoreMacroScene {
 
 impl SceneFrame for ShoreFrame<'_> {
     fn trace_primary(&self, ray: &Ray) -> Option<Hit> {
+        let mut hit = [None];
+        self.trace_batch(std::slice::from_ref(ray), &mut hit);
+        hit[0]
+    }
+
+    fn trace_batch(&self, rays: &[Ray], hits: &mut [Option<Hit>]) {
         // Shallow rays can spend hundreds of short steps skimming a wave
         // before reaching a distant ridge. Early exit still handles close hits.
-        let noise = RayNoise::default();
-        sphere_trace(ray, 0.08, 95.0, 1024, 1.5e-3, |p| self.eval_sdf(p, &noise))
+        sphere_trace_batch(rays, hits, 0.08, 95.0, 1024, 1.5e-3, |p, noise| {
+            self.eval_sdf(p, noise)
+        });
     }
 
     fn shade_pair(&self, ray: &Ray, hit: Option<&Hit>) -> (Vec3, f32) {
@@ -257,17 +289,22 @@ impl ShoreFrame<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sdf::{lanes_of, sphere_trace, SdfSample};
 
-    // Evaluate every noise octave at every point, as before culling and memos.
-    fn unculled(scene: &SnowShoreMacroScene, p: Vec3, t: f32) -> SdfSample {
-        let xz = Vec2::new(p.x, p.z);
-        let peaks = if p.z > 16.0 {
+    fn ground_height(xz: Vec2) -> f32 {
+        let peaks = if xz.y > 16.0 {
             let ridge = fbm2(xz * 0.045 + Vec2::new(4.2, -1.7), 4);
-            smoothstep(16.0, 48.0, p.z) * ridge * 11.5
+            smoothstep(16.0, 48.0, xz.y) * ridge * 11.5
         } else {
             0.0
         };
-        let gh = -0.11 * p.x + (fbm2(xz * 0.28, 3) - 0.5) * 0.38 + peaks;
+        -0.11 * xz.x + (fbm2(xz * 0.28, 3) - 0.5) * 0.38 + peaks
+    }
+
+    // Evaluate every noise octave at one point, as before culling, memos and lanes.
+    fn unculled(scene: &SnowShoreMacroScene, p: Vec3, t: f32) -> SdfSample {
+        let xz = Vec2::new(p.x, p.z);
+        let gh = ground_height(xz);
         let ground = (p.y - gh) * 0.65;
         let a =
             sd_sphere(p - Vec3::new(-1.8, gh + 0.12, 5.2), 0.72) + (fbm2(xz * 2.5, 2) - 0.5) * 0.12;
@@ -291,24 +328,34 @@ mod tests {
     #[test]
     fn culling_and_memos_preserve_distance_bits_and_materials_across_seams() {
         let mut scene = SnowShoreMacroScene::new();
-        let noise = RayNoise::default();
+        let mut noise = RayNoise::default();
         for (t, amplitude) in [(0.0, 0.14), (4.25, -0.31), (13.0, 0.0)] {
             scene.waves.amplitude = amplitude;
             let frame = scene.frame(t);
+            let mut points = Vec::new();
             for ix in -16..=8 {
                 let x = ix as f32 * 0.2;
                 for z in [
                     3.9, 4.1, 4.4, 5.2, 5.95, 6.4, 7.0, 7.6, 8.2, 8.65, 8.9, 18.0, 45.0,
                 ] {
                     let xz = Vec2::new(x, z);
-                    let ground = frame.ground_height(xz, &noise);
+                    let ground = ground_height(xz);
                     let water = scene.waves.height(xz, t);
-                    for y in [ground - 0.1, ground, ground + 0.8, water, 0.22, 1.35] {
-                        let p = Vec3::new(x, y, z);
-                        let expected = unculled(&scene, p, t);
-                        let actual = frame.eval_sdf(p, &noise);
-                        assert_eq!(actual.surface_id, expected.surface_id, "{p} at {t}");
-                        assert_eq!(actual.dist.to_bits(), expected.dist.to_bits(), "{p} at {t}");
+                    let heights = [ground - 0.1, ground, ground + 0.8, water, 0.22, 1.35];
+                    points.extend(heights.map(|y| Vec3::new(x, y, z)));
+                }
+            }
+            let expected: Vec<_> = points.iter().map(|&p| unculled(&scene, p, t)).collect();
+            // Lanes above one another, in neighboring places and far apart.
+            for stride in [1, 7, 400] {
+                for i in 0..points.len() {
+                    let lanes = [0, 1, 2, 3].map(|lane| (i + lane * stride) % points.len());
+                    let actual = frame.eval_sdf(lanes_of(lanes.map(|i| points[i])), &mut noise);
+                    for (lane, i) in lanes.into_iter().enumerate() {
+                        let (p, expected) = (points[i], expected[i]);
+                        let dist = actual.dist[lane];
+                        assert_eq!(actual.surface_id[lane], expected.surface_id, "{p} at {t}");
+                        assert_eq!(dist.to_bits(), expected.dist.to_bits(), "{p} at {t}");
                     }
                 }
             }
@@ -326,6 +373,18 @@ mod tests {
                 scene.trace_primary(&ray, 0.0).is_some(),
                 "sky gap at {x},{y}"
             );
+            // A batch has the hits of single rays without culling, memos or lanes.
+            let rays: Vec<_> = (x - 11..x + 12)
+                .map(|x| camera.ray(x, y, 640, 360, (0.5, 0.5)))
+                .collect();
+            let mut hits = vec![None; rays.len()];
+            scene.frame(0.0).trace_batch(&rays, &mut hits);
+            for (ray, hit) in rays.iter().zip(hits) {
+                let sdf = |p| unculled(&scene, p, 0.0);
+                let expected = sphere_trace(ray, 0.08, 95.0, 1024, 1.5e-3, sdf);
+                let bits = |hit: Hit| (hit.t.to_bits(), hit.normal, hit.surface_id);
+                assert_eq!(hit.map(bits), expected.map(bits), "{ray:?}");
+            }
         }
     }
 }
