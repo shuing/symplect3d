@@ -458,7 +458,8 @@ where
 
 /// Length of the straight path from the surface point `p` along the unit vector `dir` to the
 /// far side of the body, at most `max_length`. It is zero if `dir` points outward.
-/// Steps are at least `min_step` long, so thinner gaps can be missed.
+/// Steps are at least `min_step` long, so thinner gaps can be missed. It is also `max_length`
+/// if a step is too short to change the distance in `f32`.
 pub fn path_inside<F>(p: Vec3, dir: Vec3, max_length: f32, min_step: f32, sdf: F) -> f32
 where
     F: Fn(Vec3) -> SdfSample,
@@ -473,6 +474,9 @@ where
         }
         (start, depth) = (t, -dist);
         t += depth.max(min_step);
+        if t <= start {
+            break;
+        }
     }
     max_length
 }
@@ -737,6 +741,18 @@ mod tests {
                 assert_eq!(actual.to_bits(), expected.to_bits(), "{d1} {d2} {k}");
             }
         }
+    }
+
+    #[test]
+    fn path_inside_stops_when_steps_no_longer_change_the_distance() {
+        // One long step reaches a layer where steps of 1e-9 vanish in the rounding of 1.0.
+        let calls = std::cell::Cell::new(0);
+        let body = |p: Vec3| {
+            calls.set(calls.get() + 1);
+            assert!(calls.get() < 10, "no progress");
+            SdfSample::new(if p.z < 0.5 { -1.0 } else { -1e-9 }, 1)
+        };
+        assert_eq!(path_inside(Vec3::ZERO, Vec3::Z, 2.0, 1e-9, body), 2.0);
     }
 
     #[test]

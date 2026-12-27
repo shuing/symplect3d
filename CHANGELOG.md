@@ -50,6 +50,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 ### Fixed
 
 - `CpuRayonBackend` could return a different error on each run if several items failed. It now returns the one with the lowest index, like the serial default.
+- `sdf::path_inside` never returned if a step was too short to change the distance in `f32`, for example with a `max_length` of 1e4 and a `min_step` of 2e-4. It now returns `max_length`.
 - `CloudField::density` filled clear air when `density_scale` was infinite.
 - `op_smooth_union` returned NaN next to a field at an infinite distance, so rays missed the whole scene.
 - `Gpu::launch` rejects kernels from another device, which could silently run a different kernel. It checks aligned buffer sizes and avoids wrapping shader indices at the largest item counts.
