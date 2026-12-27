@@ -19,10 +19,14 @@ impl Camera {
     /// defaults to -Z. A parallel up vector gets a perpendicular replacement.
     pub fn look_at(position: Vec3, target: Vec3, world_up: Vec3, vfov_deg: f32) -> Self {
         let forward = (target - position).normalize_or(Vec3::NEG_Z);
-        let right = forward
-            .cross(world_up)
-            .try_normalize()
-            .unwrap_or_else(|| forward.any_orthonormal_vector());
+        let side = forward.cross(world_up.normalize_or_zero());
+        // The cross product of nearly parallel vectors is only rounding error and can
+        // point anywhere. Otherwise drop its residue along the view direction.
+        let right = if side.length_squared() > 1e-12 {
+            (side - forward * forward.dot(side)).normalize()
+        } else {
+            forward.any_orthonormal_vector()
+        };
         let up = right.cross(forward).normalize();
         let fov = if vfov_deg.is_finite() {
             vfov_deg.clamp(0.01, 179.99)
@@ -84,6 +88,7 @@ impl OrbitTrajectory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::math::hash2;
 
     #[test]
     fn coincident_targets_and_parallel_up_have_finite_orthonormal_bases() {
@@ -95,6 +100,27 @@ mod tests {
             assert!(cam.forward.dot(cam.right).abs() < 1e-5);
             assert!(cam.ray(0, 0, 1, 1, (0.5, 0.5)).dir.is_normalized());
         }
+    }
+
+    #[test]
+    fn off_axis_parallel_up_vectors_keep_an_orthogonal_basis() {
+        for i in 0..512 {
+            let dir = Vec3::new(hash2(i, 0), hash2(i, 1), hash2(i, 2)) - Vec3::splat(0.5);
+            for up in [dir, dir * 3.7, dir * -0.31, dir + Vec3::X * 1e-5] {
+                let cam = Camera::look_at(Vec3::ZERO, dir, up, 45.0);
+                assert!(cam.right.is_normalized() && cam.up.is_normalized());
+                for (a, b) in [
+                    (cam.forward, cam.right),
+                    (cam.forward, cam.up),
+                    (cam.right, cam.up),
+                ] {
+                    assert!(a.dot(b).abs() < 1e-5, "{dir} with up {up}");
+                }
+            }
+        }
+        // A steep but valid view keeps the horizon implied by its up vector.
+        let cam = Camera::look_at(Vec3::new(0.0, 100.0, 0.01), Vec3::ZERO, Vec3::Y, 45.0);
+        assert!(cam.right.x > 0.999);
     }
 
     #[test]

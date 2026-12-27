@@ -24,10 +24,10 @@
 | Rust / Cargo | `rustc 1.85.1` / `cargo 1.85.1` |
 | FFmpeg / FFprobe | `ffmpeg 7.1.6` / `ffprobe 7.1.6` |
 | Python / OpenCV / NumPy | `Python 3.13.5` / `OpenCV 5.1.0` (`opencv-python-headless 5.1.0.95`) / `NumPy 2.5.5` |
-| `CARGO_BUILD_JOBS=2 cargo test` | **41 passed, 0 failed** · ライブラリテスト 31 件 + 統合テスト 10 件 · コンパイル警告 0 件 |
+| `CARGO_BUILD_JOBS=2 cargo test` | **51 passed, 0 failed** · ライブラリテスト 35 件 + 統合テスト 12 件 + ドキュメントテスト 4 件 · コンパイル警告 0 件 |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` (Clippy, rustdoc) |
-| `python3 -B -m unittest discover -s scripts` | **6 passed, 0 failed** |
-| 風の環境音 · `sunset_pole_clouds` · 3.00 s | `17.1 ms` · 48 kHz / 24-bit / stereo PCM WAV · RMS `-17.00 dBFS` · Peak `-4.74 dBFS` |
+| `python3 -m unittest scripts/test_qa_diagnostics.py` | **7 passed, 0 failed** |
+| 風の環境音 · `sunset_pole_clouds` · 3.00 s | `15.8 ms` · 48 kHz / 24-bit / stereo PCM WAV · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
 
 今回の実測環境は Linux x86_64 です。Linux ARM64、macOS、Windows は未検証です。
 
@@ -37,18 +37,18 @@
 
 | 指標 | `sunset_pole_clouds` | `snow_shore_macro` |
 | --- | --- | --- |
-| レンダリング時間 | `638.0 ms` | `1505.5 ms` |
+| レンダリング時間 | `725.3 ms` | `1803.9 ms` |
 | `total_pixels` | `230,400` | `230,400` |
 | `geometry_parity_mismatch_px` | `0 px` | `0 px` |
 | `clay_max_chroma_diff` | `0` | `0` |
 | `clay_non_neutral_px` | `0` | `0` |
 | `clay_pct_neutral` | `100.0%` | `100.0%` |
 | `clay_edge_overlap_ratio` | `0.9608` | `0.7868` |
-| `sobel_gradient_correlation` | `0.905424` | `0.490933` |
+| `sobel_gradient_correlation` | `0.905393` | `0.490933` |
 | `beauty_mean_luma` | `202.609` | `172.217` |
 | `clay_mean_luma` | `124.997` | `137.001` |
 | `beauty_clipped_white_pct` | `0.0000%` | `0.0000%` |
-| `geometry_hash` | `f754b3035f4f642e` | `a1bea83164558379` |
+| `geometry_hash` | `d3ae9c45d33a497d` | `a1bea83164558379` |
 | `engine_matches_images` | `true` | `true` |
 | Rust + OpenCV | **PASS** | **PASS** |
 
@@ -86,7 +86,7 @@ Python 仮想環境で実行します。導入済みの場合は先頭のイン�
 
 ```bash
 python3 -m pip install opencv-python-headless numpy
-python3 -B -m unittest discover -s scripts
+python3 -m unittest scripts/test_qa_diagnostics.py
 
 python3 scripts/qa_diagnostics.py \
   --beauty ./out/pole/beauty_0000.png \
@@ -125,7 +125,7 @@ RAYON_NUM_THREADS=2 ./target/release/symplect3d render \
 
 ### 自然環境音の合成とプレビュー動画の作成
 
-音声コマンドは上記の風音を再現します。任意の動画作成例では 90 フレームをレンダリングし、3 秒の HEVC プレビューを作ります。4K の場合はレンダリング時に `--width 3840 --height 2160` を指定します。
+音声コマンドは上記の風音を再現します。任意の動画作成例では 90 フレームをレンダリングし、3 秒の HEVC プレビューを作ります。4K の場合はレンダリング時に `--width 3840 --height 2160` を指定します。`-vf` の行は BT.709 に変換してタグを付けます。省略すると HD や 4K のプレーヤーで色がずれます。
 
 ```bash
 ./target/release/symplect3d audio --scene sunset_pole_clouds \
@@ -138,6 +138,7 @@ RAYON_NUM_THREADS=2 ./target/release/symplect3d render \
   --frame 0 --frames 90 --fps 30 --samples 1 --out ./out/clip
 
 ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.png -i ./out/pole_wind.wav \
+  -vf "scale=out_color_matrix=bt709:out_range=tv,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709" \
   -c:v libx265 -x265-params pools=2:frame-threads=1 \
   -crf 18 -pix_fmt yuv420p10le -tag:v hvc1 \
   -c:a aac -b:a 192k -movflags +faststart ./out/preview.mp4
@@ -155,10 +156,15 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 - `--scene` は `sunset_pole_clouds`（`pole`、既定）と `snow_shore_macro`（`shore`）に対応します。`--pass` は `beauty`、`clay`、`both`（既定）、`split`、`timeline` から選びます。
 - 幅、高さ、フレーム数、fps、サンプル数には正の整数を指定します。上限は各辺 32,768 px、1 フレーム 67,108,864 画素、1 画素 16,777,216 サンプルです。フレーム番号は 0 始まりで、`u32` の範囲内に収めます。
 - `--duration` は正の有限値で、丸めた結果がステレオ 1 サンプルフレーム以上かつ 32 ビット RIFF の容量内である必要があります。既定値は `--help`、バージョンは `--version` で確認できます。
+- 終了コードは成功が `0`、レンダリング・QA・入出力の失敗が `1`、引数の誤りが `2` です。`| head` などで標準出力が先に閉じても、レンダリングは最後まで続きます。
 
 ### Rust ライブラリとしての利用例
 
-```rust
+```bash
+cargo add --git https://github.com/tuzuminami/symplect3d
+```
+
+```rust,no_run
 use symplect3d::backend::CpuRayonBackend;
 use symplect3d::qa::QaReport;
 use symplect3d::render::{try_render_dual, RenderConfig};
@@ -177,6 +183,8 @@ fn main() -> std::io::Result<()> {
     qa.save_json("out/example/qa.json")
 }
 ```
+
+独自の形状を描くには `render::Scene` を実装します。独自の力を加えるには `ParticleField::step_with` にクロージャを渡します。ベクトル型の `glam` はこのクレートから再エクスポートしています。
 
 ## 4. アーキテクチャと中核不変条件（AI エージェント契約）
 
@@ -207,7 +215,7 @@ fn main() -> std::io::Result<()> {
 2. **C2 · Clay**　`clay_to_u8` はディザと量子化の後で `[v, v, v]` を書き込み、全画素で `R == G == B` を保証します。
 3. **C3 · タイムライン**　`TimelineSchedule::is_clay_frame` はフレームごとに片方のパスだけを選び、混ぜずに切り替えます。
 4. **C4 · ハイライト**　`tonemap_agx` は sRGB 変換前に高輝度域を滑らかに圧縮し、`triangular_dither` はグラデーションの縞を抑えます。
-5. **C5 · 音声**　決定論的な 2 回の処理により、一定のメモリ量で 48 kHz 24-bit ステレオ PCM を正規化します。RMS 目標は `-17.0 dBFS`、ピーク上限は `-3.0 dBFS` です。
+5. **C5 · 音声**　決定論的な 2 回の処理により、一定のメモリ量で 48 kHz 24-bit ステレオ PCM を正規化します。RMS 目標は `-17.0 dBFS`、ピーク上限は `-3.0 dBFS` です。上限を優先するため、組み込みの 30 秒音声の RMS は約 `-20 dBFS` になります。
 
 ## 5. AI ワークフロー＆オーケストレーションのコツ
 
@@ -231,6 +239,10 @@ Claude Opus 5.6 などのマルチモーダルモデルに、元の 2 枚、診�
 - **v0.1.0** では CPU レンダラー、物理フィールド、2 シーン、音声、タイムライン CLI、OpenCV 診断、3 言語のドキュメントを提供します。
 - **v0.2.0** では Metal、Vulkan、DirectX 12 に対応するベンダー中立の `wgpu`/WGSL 実装を予定しています。
 - **v0.3.0 以降** では流体格子、布とケーブルの動力学、剛体の接触ソルバー、シーングラフのシリアライズを予定しています。
+
+## コントリビューション
+
+Issue とプルリクエストはどなたでも歓迎します。AI を使って作成したものも歓迎します。事前に実行する検査は [CONTRIBUTING.md](CONTRIBUTING.md) を参照してください。
 
 ## ライセンス
 

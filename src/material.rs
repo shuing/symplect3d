@@ -27,6 +27,7 @@ impl Material {
 /// Directional sun + hemispherical sky + atmospheric fog lighting rig.
 #[derive(Debug, Clone, Copy)]
 pub struct LightingRig {
+    /// Unit vector pointing toward the sun.
     pub sun_dir: Vec3,
     pub sun_color: Vec3,
     pub sky_zenith: Vec3,

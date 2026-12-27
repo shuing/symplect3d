@@ -1,0 +1,56 @@
+# Contributing to symplect3d
+
+Thank you for your interest. Anyone is welcome to open an [issue](https://github.com/tuzuminami/symplect3d/issues) or a [pull request](https://github.com/tuzuminami/symplect3d/pulls). Bug reports, new scenes, fields and SDFs, portability fixes and documentation improvements all help.
+
+## Opening an issue
+
+For a bug, include the exact command, the output of `symplect3d info`, your operating system and the QA JSON or images if a render looks wrong. For a larger feature, open an issue before writing the code so we can agree on the approach.
+
+## Checks to run before a pull request
+
+You need Rust 1.85+ with `rustfmt` and `clippy`. The OpenCV checks need Python 3.10+ with `opencv-python-headless` and `numpy`. Run everything from the repository root.
+
+```bash
+cargo test
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
+python3 -m unittest scripts/test_qa_diagnostics.py
+```
+
+On a shared machine, limit the load with `CARGO_BUILD_JOBS=2` and `RAYON_NUM_THREADS=2`.
+
+## Smoke renders
+
+Render both scenes and check each pair. Output goes to `out/`, which Git ignores.
+
+```bash
+cargo build --release
+for scene in sunset_pole_clouds snow_shore_macro; do
+  ./target/release/symplect3d render --scene "$scene" --pass both \
+    --width 640 --height 360 --out "out/$scene" --qa-json "out/$scene/qa.json" &&
+  python3 scripts/qa_diagnostics.py \
+    --beauty "out/$scene/beauty_0000.png" --clay "out/$scene/clay_0000.png" \
+    --qa-json "out/$scene/qa.json" --diag-out "out/$scene/diag" || break
+done
+```
+
+Both reports must show `"pass": true`, `"geometry_parity_mismatch_px": 0` and `"clay_max_chroma_diff": 0`. Look at the images too, because a hole shared by both passes still counts as 0 px parity.
+
+## Invariants to preserve
+
+- **Beauty and Clay share geometry.** Trace each primary ray once and give both shaders the same hit or miss.
+- **Clay is neutral.** Every Clay pixel satisfies `R == G == B`.
+- **Cuts take one frame.** The timeline never blends the two passes.
+- **Output is deterministic.** The same settings produce the same image at any thread count.
+- **The engine is portable.** Do not add CUDA or other vendor-specific dependencies.
+
+Add a regression test with each bug fix. If a change affects a measured value or a test count, update all three READMEs.
+
+## AI-assisted contributions
+
+AI-assisted pull requests are welcome as long as all tests and the Beauty and Clay parity invariants pass. Review the result yourself before you submit it, and include the commands you ran and their results.
+
+## License
+
+Contributions are licensed under the [MIT License](LICENSE).

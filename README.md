@@ -24,10 +24,10 @@ Rust and Cargo **1.85+** (Edition 2021) build the library and CLI. Optional tool
 | Rust / Cargo | `rustc 1.85.1` / `cargo 1.85.1` |
 | FFmpeg / FFprobe | `ffmpeg 7.1.6` / `ffprobe 7.1.6` |
 | Python / OpenCV / NumPy | `Python 3.13.5` / `OpenCV 5.1.0` (`opencv-python-headless 5.1.0.95`) / `NumPy 2.5.5` |
-| `CARGO_BUILD_JOBS=2 cargo test` | **41 passed, 0 failed** · 31 library + 10 integration · 0 compiler warnings |
+| `CARGO_BUILD_JOBS=2 cargo test` | **51 passed, 0 failed** · 35 library + 12 integration + 4 documentation · 0 compiler warnings |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` (Clippy, rustdoc) |
-| `python3 -B -m unittest discover -s scripts` | **6 passed, 0 failed** |
-| Wind audio · `sunset_pole_clouds` · 3.00 s | `17.1 ms` · 48 kHz / 24-bit / stereo PCM WAV · RMS `-17.00 dBFS` · Peak `-4.74 dBFS` |
+| `python3 -m unittest scripts/test_qa_diagnostics.py` | **7 passed, 0 failed** |
+| Wind audio · `sunset_pole_clouds` · 3.00 s | `15.8 ms` · 48 kHz / 24-bit / stereo PCM WAV · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
 
 Only Linux x86_64 was verified for this release. Linux ARM64, macOS and Windows remain untested here.
 
@@ -37,18 +37,18 @@ Each time below comes from a single release render using `--pass both --frame 0 
 
 | Metric | `sunset_pole_clouds` | `snow_shore_macro` |
 | --- | --- | --- |
-| Render time | `638.0 ms` | `1505.5 ms` |
+| Render time | `725.3 ms` | `1803.9 ms` |
 | `total_pixels` | `230,400` | `230,400` |
 | `geometry_parity_mismatch_px` | `0 px` | `0 px` |
 | `clay_max_chroma_diff` | `0` | `0` |
 | `clay_non_neutral_px` | `0` | `0` |
 | `clay_pct_neutral` | `100.0%` | `100.0%` |
 | `clay_edge_overlap_ratio` | `0.9608` | `0.7868` |
-| `sobel_gradient_correlation` | `0.905424` | `0.490933` |
+| `sobel_gradient_correlation` | `0.905393` | `0.490933` |
 | `beauty_mean_luma` | `202.609` | `172.217` |
 | `clay_mean_luma` | `124.997` | `137.001` |
 | `beauty_clipped_white_pct` | `0.0000%` | `0.0000%` |
-| `geometry_hash` | `f754b3035f4f642e` | `a1bea83164558379` |
+| `geometry_hash` | `d3ae9c45d33a497d` | `a1bea83164558379` |
 | `engine_matches_images` | `true` | `true` |
 | Rust + OpenCV | **PASS** | **PASS** |
 
@@ -86,7 +86,7 @@ Run in a Python virtual environment. Skip the installation line if both packages
 
 ```bash
 python3 -m pip install opencv-python-headless numpy
-python3 -B -m unittest discover -s scripts
+python3 -m unittest scripts/test_qa_diagnostics.py
 
 python3 scripts/qa_diagnostics.py \
   --beauty ./out/pole/beauty_0000.png \
@@ -121,11 +121,11 @@ RAYON_NUM_THREADS=2 ./target/release/symplect3d render \
 
 `--pass timeline` writes one PNG per frame. At 30 fps, `timeline_0239.png` is Beauty and `timeline_0240.png` is Clay. The 30-second preset uses Clay during `[8, 13)` and `[21, 25)` seconds, scaled by `--fps`. At 30 fps that means frames 240–389 and 630–749. All other frames in 0–899 are Beauty. Requests outside the preset are rejected.
 
-In this two-frame render, `--qa-json ./out/cut/qa.json` creates `qa_0239.json` and `qa_0240.json`. Each report describes the underlying pair. Use `--pass both` to save both PNGs for OpenCV.
+With several frames, each report name gains its frame number. Here `--qa-json ./out/cut/qa.json` creates `qa_0239.json` and `qa_0240.json`. Each report describes the underlying pair. Use `--pass both` to save both PNGs for OpenCV.
 
 ### Synthesize natural ambience and encode a preview
 
-The audio command reproduces the wind sample above. The optional video example renders 90 frames for a three-second HEVC preview. For 4K, render at `--width 3840 --height 2160`.
+The audio command reproduces the wind sample above. The optional video example renders 90 frames for a three-second HEVC preview. For 4K, render at `--width 3840 --height 2160`. The `-vf` line converts to BT.709 and tags the stream. Without it, HD and 4K players shift the colors.
 
 ```bash
 ./target/release/symplect3d audio --scene sunset_pole_clouds \
@@ -138,6 +138,7 @@ RAYON_NUM_THREADS=2 ./target/release/symplect3d render \
   --frame 0 --frames 90 --fps 30 --samples 1 --out ./out/clip
 
 ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.png -i ./out/pole_wind.wav \
+  -vf "scale=out_color_matrix=bt709:out_range=tv,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709" \
   -c:v libx265 -x265-params pools=2:frame-threads=1 \
   -crf 18 -pix_fmt yuv420p10le -tag:v hvc1 \
   -c:a aac -b:a 192k -movflags +faststart ./out/preview.mp4
@@ -155,10 +156,15 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 - `--scene` accepts `sunset_pole_clouds` (`pole`, default) and `snow_shore_macro` (`shore`). `--pass` accepts `beauty`, `clay`, `both` (default), `split` and `timeline`.
 - Dimensions, frame count, fps and samples must be positive integers. Limits are 32,768 per side, 67,108,864 pixels per frame and 16,777,216 samples per pixel. Frame indices start at 0 and must fit `u32`.
 - `--duration` must be positive and finite, round to at least one stereo sample frame and fit a 32-bit RIFF file. Use `--help` for defaults or `--version` for the release number.
+- Exit codes are `0` for success, `1` for a rendering, QA or I/O failure and `2` for invalid arguments. Closing stdout early, for example with `| head`, does not stop a render.
 
 ### Rust library usage
 
-```rust
+```bash
+cargo add --git https://github.com/tuzuminami/symplect3d
+```
+
+```rust,no_run
 use symplect3d::backend::CpuRayonBackend;
 use symplect3d::qa::QaReport;
 use symplect3d::render::{try_render_dual, RenderConfig};
@@ -178,7 +184,9 @@ fn main() -> std::io::Result<()> {
 }
 ```
 
-## 4. Architecture & Core Invariants
+Implement `render::Scene` to draw your own geometry, or pass a closure to `ParticleField::step_with` to run a custom force kernel. The crate re-exports `glam` for vector types.
+
+## 4. Architecture & Core Invariants (AI Agent Contract)
 
 `ComputeBackend::try_for_each_mut` dispatches host kernels over disjoint image rows or blocks of particle data. `ParticleField::step_with` accepts a custom acceleration function, updates velocity before position and preserves the previous state if any update is non-finite. A GPU implementation will need device buffers and WGSL kernels.
 
@@ -207,7 +215,7 @@ fn main() -> std::io::Result<()> {
 2. **C2 · Clay.** `clay_to_u8` writes `[v, v, v]` after quantization and dithering. Every pixel must satisfy `R == G == B`.
 3. **C3 · Timeline.** `TimelineSchedule::is_clay_frame` selects one complete pass on each frame with no blending.
 4. **C4 · Highlights.** `tonemap_agx` applies a soft shoulder before sRGB encoding. `triangular_dither` reduces banding in gradients.
-5. **C5 · Audio.** Two deterministic passes normalize 48 kHz 24-bit stereo PCM in constant memory. Target RMS is `-17.0 dBFS` with a peak ceiling of `-3.0 dBFS`.
+5. **C5 · Audio.** Two deterministic passes normalize 48 kHz 24-bit stereo PCM in constant memory. Target RMS is `-17.0 dBFS` with a peak ceiling of `-3.0 dBFS`. The ceiling takes priority, so the built-in 30-second clips measure about `-20 dBFS` RMS.
 
 ## 5. AI Workflow & Orchestration Tips
 
@@ -231,6 +239,10 @@ Give a multimodal reviewer such as Claude Opus 5.6 the original pair, all three 
 - **v0.1.0** ships the CPU renderer, physical fields, two scenes, audio, timeline CLI, OpenCV diagnostics and documentation in three languages.
 - **v0.2.0** is planned to add vendor-neutral `wgpu`/WGSL compute for Metal, Vulkan and DirectX 12.
 - **v0.3.0+** is planned to add fluid grids, cloth and cable dynamics, rigid-body contact solvers and scene graph serialization.
+
+## Contributing
+
+Issues and pull requests are welcome from everyone, including AI-assisted ones. See [CONTRIBUTING.md](CONTRIBUTING.md) for the checks to run first.
 
 ## License
 

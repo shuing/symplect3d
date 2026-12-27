@@ -1,7 +1,10 @@
-"""Run with python3 -B -m unittest discover -s scripts."""
+"""Run from the repository root with python3 -m unittest scripts/test_qa_diagnostics.py."""
 
+import contextlib
+import io
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -9,7 +12,9 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 
-import qa_diagnostics as qa
+# Running this file by path puts the repository root on sys.path, not this directory.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import qa_diagnostics as qa  # noqa: E402
 
 
 class DiagnosticTests(unittest.TestCase):
@@ -36,6 +41,28 @@ class DiagnosticTests(unittest.TestCase):
         data.update(changes)
         self.report.write_text(json.dumps(data), encoding="utf-8")
         return qa.analyze_pair(self.b, self.c, str(self.report))
+
+    def run_cli(self, *args):
+        stdout = io.StringIO()
+        with (patch.object(sys, "argv", ["qa_diagnostics.py", *args]),
+              contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO())):
+            try:
+                code = qa.main()
+            except SystemExit as error:
+                code = error.code
+        return code, stdout.getvalue()
+
+    def test_exit_codes_separate_failed_qa_from_bad_input(self):
+        self.write_report()
+        pair = ("--beauty", self.b, "--clay", self.c)
+        code, text = self.run_cli(*pair, "--qa-json", str(self.report))
+        self.assertEqual((code, json.loads(text)["pass"]), (0, True))
+        self.write_report(beauty_crc32=0)
+        code, text = self.run_cli(*pair, "--qa-json", str(self.report))
+        self.assertEqual((code, json.loads(text)["pass"]), (1, False))
+        self.report.write_text("{", encoding="utf-8")
+        for args in ((*pair, "--qa-json", str(self.report)), (*pair, "--diag-out", self.b), pair[:2]):
+            self.assertEqual(self.run_cli(*args), (2, ""))
 
     def test_matching_edges_and_maps(self):
         result = qa.analyze_pair(self.b, self.c, out_dir=str(self.root))

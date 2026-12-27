@@ -32,7 +32,8 @@ impl WindField {
             + Vec3::new(nx, ny * 0.35, nz) * (0.35 * self.gust_amplitude)
     }
 
-    /// Scalar wind intensity in [0, 1+] useful for driving cable sway and procedural wind ASMR.
+    /// Wind speed at the origin relative to the base speed, clamped to [0.2, 2.5].
+    /// Useful for driving cable sway.
     #[inline]
     pub fn gust_envelope(&self, t: f32) -> f32 {
         let v = self.sample(Vec3::ZERO, t).length();
@@ -158,6 +159,17 @@ impl ParticleField {
     /// updated before position. Invalid layouts and time steps fail before dispatch.
     /// A temporary velocity buffer keeps the state unchanged if a numerical
     /// failure occurs in any block.
+    ///
+    /// ```
+    /// use symplect3d::{backend::CpuRayonBackend, field::ParticleField, glam::Vec3};
+    ///
+    /// let mut snow = ParticleField::with_capacity(1);
+    /// snow.push(Vec3::Y * 10.0, Vec3::ZERO, 0.01);
+    /// // Any pure Fn(position, velocity) -> acceleration is a kernel.
+    /// snow.step_with(&CpuRayonBackend::new(), 0.5, |_, v| Vec3::NEG_Y * 9.8 - v * 0.2)?;
+    /// assert_eq!(snow.velocities.get(0), Vec3::NEG_Y * 4.9);
+    /// # Ok::<(), &'static str>(())
+    /// ```
     pub fn step_with<B, F>(
         &mut self,
         backend: &B,

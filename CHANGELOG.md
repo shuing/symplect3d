@@ -14,7 +14,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - `info`, `list-scenes`, `render` and `audio` commands. The 30-second `--pass timeline` preset cuts to Clay during seconds `[8, 13)` and `[21, 25)` at the selected frame rate.
 - Constant-memory wind and surf synthesis to 48 kHz 24-bit stereo PCM WAV, targeting -17 dBFS RMS with a -3 dBFS peak ceiling.
 - Rust QA reports with geometry hashes, RGB checksums, chroma and exposure metrics. OpenCV diagnostics measure Sobel correlation and Canny overlap and generate three comparison maps.
-- English, Japanese and Simplified Chinese documentation with reproducible CLI examples, measured results and AI workflow guidance.
+- English, Japanese and Simplified Chinese documentation with reproducible CLI examples, measured results and AI workflow guidance, plus a contribution guide. `cargo test` compiles the library example in every README.
 
 ### Fixed during pre-release review
 
@@ -22,3 +22,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Invalid CLI inputs, overflowing frame ranges, non-finite render results, oversized RIFF files and unreported PNG finalization errors.
 - Sky gaps behind grazing shoreline rays, unsupported wire ends, parallel ray intersections on box faces and hard clipping of bright reflections.
 - JSON escaping, multi-frame QA reports overwriting one another, inconsistent luminance weights and false parity claims for missing or mismatched reports.
+- Skewed camera bases when the up vector was parallel to an off-axis view direction.
+- `sd_tapered_cylinder_y` overestimating the distance to steep walls, which let rays pass through them.
+- One-pixel sky holes on the far pole in `sunset_pole_clouds`, caused by an exhausted step budget.
+- Stereo noise that repeated from one channel to the other after 10.4 seconds.
+- A panic that stopped multi-frame renders when a reader such as `head` closed stdout. `--help` now also works after other options.
+- An OpenCV test file that could not be run by path, and a video recipe that shifted colors in HD and 4K players.

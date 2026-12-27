@@ -14,6 +14,9 @@
 //! - **1-Frame Hard-Cut Timeline**: [render::TimelineSchedule] switches Beauty <=> Clay
 //!   with zero cross-fade.
 
+/// Vector types used by the public API, re-exported so custom scenes match versions.
+pub use glam;
+
 pub mod audio;
 pub mod backend;
 pub mod camera;
@@ -25,6 +28,17 @@ pub mod qa;
 pub mod render;
 pub mod scenes;
 pub mod sdf;
+
+/// Compiles the library example in every README, so the documentation cannot go stale.
+#[cfg(doctest)]
+mod readme_examples {
+    #[doc = include_str!("../README.md")]
+    struct English;
+    #[doc = include_str!("../README.ja.md")]
+    struct Japanese;
+    #[doc = include_str!("../README.zh-CN.md")]
+    struct SimplifiedChinese;
+}
 
 #[cfg(test)]
 mod integration_tests {

@@ -58,14 +58,17 @@ pub fn sd_cylinder_y(p: Vec3, r: f32, h: f32) -> f32 {
 }
 
 /// Distance to a tapered vertical pole (frustum) from y = 0 to y = height.
+/// Near the rims this is a lower bound, so sphere tracing never steps through.
 #[inline]
 pub fn sd_tapered_cylinder_y(p: Vec3, r_bottom: f32, r_top: f32, height: f32) -> f32 {
     if height <= 0.0 {
         return sd_cylinder_y(p, r_bottom.max(r_top), 0.0);
     }
     let t = (p.y / height).clamp(0.0, 1.0);
-    let r = r_bottom + (r_top - r_bottom) * t;
-    let radial = (p.x * p.x + p.z * p.z).sqrt() - r;
+    let taper = r_top - r_bottom;
+    // The horizontal gap is longer than the perpendicular to a slanted wall.
+    let cos_slope = height / (height * height + taper * taper).sqrt();
+    let radial = ((p.x * p.x + p.z * p.z).sqrt() - (r_bottom + taper * t)) * cos_slope;
     let vert = (p.y - 0.5 * height).abs() - 0.5 * height;
     radial.max(vert).min(0.0) + Vec3::new(radial.max(0.0), vert.max(0.0), 0.0).length()
 }
@@ -204,6 +207,8 @@ where
 
 #[cfg(test)]
 mod tests {
+    use glam::Vec2;
+
     use super::*;
 
     #[test]
@@ -218,6 +223,34 @@ mod tests {
         for d in [f32::NAN, f32::NEG_INFINITY, f32::INFINITY] {
             assert!(sphere_trace(&ray, 0.0, 1.0, 8, 0.001, |_| SdfSample::new(d, 3)).is_none());
         }
+    }
+
+    #[test]
+    fn tapered_cylinder_never_overestimates_the_distance() {
+        let to_edge = |q: Vec2, a: Vec2, b: Vec2| {
+            let t = (q - a).dot(b - a) / (b - a).length_squared();
+            q.distance(a.lerp(b, t.clamp(0.0, 1.0)))
+        };
+        for (bottom, top, height) in [(2.0, 0.1, 1.0), (0.1, 1.5, 0.8), (0.18, 0.115, 10.2)] {
+            let corners = [
+                Vec2::ZERO,
+                Vec2::new(bottom, 0.0),
+                Vec2::new(top, height),
+                Vec2::Y * height,
+            ];
+            for (i, j) in (0..40).flat_map(|i| (0..40).map(move |j| (i, j))) {
+                let q = Vec2::new(i as f32 * 0.1, (j as f32 * 0.05 - 0.5) * height);
+                let exact = corners
+                    .windows(2)
+                    .map(|e| to_edge(q, e[0], e[1]))
+                    .fold(f32::INFINITY, f32::min);
+                let d = sd_tapered_cylinder_y(Vec3::new(q.x, q.y, 0.0), bottom, top, height);
+                assert!(d.abs() <= exact + 1e-5, "{q}: {d} exceeds {exact}");
+            }
+        }
+        // Beside the wall the perpendicular distance is exact.
+        let d = sd_tapered_cylinder_y(Vec3::new(1.0, 0.5, 0.0), 1.0, 0.0, 1.0);
+        assert!((d - 0.5 * std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
     }
 
     #[test]

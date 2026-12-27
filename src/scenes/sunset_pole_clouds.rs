@@ -225,7 +225,9 @@ impl Scene for SunsetPoleCloudsScene {
     fn trace_primary(&self, ray: &Ray, time_sec: f32) -> Option<Hit> {
         let (t_near, t_far) = self.bounds.intersect(ray, 0.05, 40.0)?;
         let sway = self.wire_sway(time_sec);
-        sphere_trace(ray, t_near, t_far, 96, 1.2e-3, |p| self.eval_sdf(p, sway))
+        // A ray grazing a pole can take more than 120 short steps. Early exit keeps
+        // the larger budget free for all other rays.
+        sphere_trace(ray, t_near, t_far, 256, 1.2e-3, |p| self.eval_sdf(p, sway))
     }
 
     fn shade_beauty(&self, ray: &Ray, hit: Option<&Hit>, time_sec: f32) -> Vec3 {
@@ -284,6 +286,20 @@ impl Scene for SunsetPoleCloudsScene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grazing_rays_leave_no_holes_in_the_far_pole() {
+        let scene = SunsetPoleCloudsScene::new();
+        // A 96-step budget ran out on these rays although their neighbours hit.
+        for (frame, x, y) in [(0, 189, 255), (30, 153, 252), (570, 434, 254)] {
+            let time = frame as f32 / 30.0;
+            let ray = scene.camera(time).ray(x, y, 640, 360, (0.5, 0.5));
+            assert!(
+                scene.trace_primary(&ray, time).is_some(),
+                "hole in frame {frame} at {x},{y}"
+            );
+        }
+    }
 
     #[test]
     fn all_wire_ends_contact_insulators_even_in_high_wind() {

@@ -38,10 +38,20 @@ pub fn audio_frame_count(duration_sec: f32) -> io::Result<usize> {
     if !(1.0..=f64::from(max)).contains(&frames) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("--duration must be finite, positive and round to 1..={max} stereo frames"),
+            format!("duration must be finite, positive and round to 1..={max} stereo frames"),
         ));
     }
     Ok(frames as usize)
+}
+
+/// White noise in [-1, 1). Interleaved seeds keep both channels independent at any
+/// length. Separate offsets would turn one channel into a delayed copy of the other.
+fn white_noise(frame: usize, channel: u32) -> f32 {
+    (hash_u32(noise_seed(frame, channel)) & 0x00FF_FFFF) as f32 / 8_388_608.0 - 1.0
+}
+
+fn noise_seed(frame: usize, channel: u32) -> u32 {
+    frame as u32 * 2 + channel
 }
 
 /// Generate the same sequence twice so normalization needs constant memory.
@@ -57,8 +67,8 @@ fn stereo_samples(preset: AmbiencePreset, total_frames: usize) -> impl Iterator<
     let fade_samples = (sample_rate as usize / 20).min(total_frames / 2);
     (0..total_frames).map(move |i| {
         let t = i as f32 / sample_rate as f32;
-        let wl = ((hash_u32(i as u32 * 2 + 17) & 0x00FF_FFFF) as f32 / 8_388_608.0) - 1.0;
-        let wr = ((hash_u32(i as u32 * 2 + 1_000_033) & 0x00FF_FFFF) as f32 / 8_388_608.0) - 1.0;
+        let wl = white_noise(i, 0);
+        let wr = white_noise(i, 1);
 
         let (sl, sr) = match preset {
             AmbiencePreset::SunsetWind => {
@@ -204,6 +214,16 @@ mod tests {
             assert_eq!(&wav[40..44], &(12_000_u32 * 6).to_le_bytes());
             assert_eq!(&wav[44..50], &[0; 6]);
             assert_eq!(&wav[wav.len() - 6..], &[0; 6]);
+        }
+    }
+
+    #[test]
+    fn channels_never_reuse_a_noise_seed_in_the_30_second_preset() {
+        let frames = audio_frame_count(30.0).unwrap();
+        let mut used = vec![false; frames * 2];
+        for (frame, channel) in (0..frames).flat_map(|i| [(i, 0), (i, 1)]) {
+            let seed = noise_seed(frame, channel) as usize;
+            assert!(!std::mem::replace(&mut used[seed], true));
         }
     }
 

@@ -147,7 +147,7 @@ fn invalid(msg: &'static str) -> io::Error {
 
 fn pixel_count(width: u32, height: u32) -> io::Result<usize> {
     if width == 0 || height == 0 {
-        return Err(invalid("--width and --height must be positive"));
+        return Err(invalid("width and height must be positive"));
     }
     // Bound memory before allocating the two RGB buffers and the shared hit buffer.
     let pixels = u64::from(width) * u64::from(height);
@@ -162,10 +162,10 @@ impl RenderConfig {
     pub fn validate(&self) -> io::Result<()> {
         pixel_count(self.width, self.height)?;
         if self.fps == 0 {
-            return Err(invalid("--fps must be positive"));
+            return Err(invalid("fps must be positive"));
         }
         if !(1..=1 << 24).contains(&self.samples) {
-            return Err(invalid("--samples must be between 1 and 16777216"));
+            return Err(invalid("samples must be between 1 and 16777216"));
         }
         Ok(())
     }

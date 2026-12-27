@@ -24,10 +24,10 @@
 | Rust / Cargo | `rustc 1.85.1` / `cargo 1.85.1` |
 | FFmpeg / FFprobe | `ffmpeg 7.1.6` / `ffprobe 7.1.6` |
 | Python / OpenCV / NumPy | `Python 3.13.5` / `OpenCV 5.1.0` (`opencv-python-headless 5.1.0.95`) / `NumPy 2.5.5` |
-| `CARGO_BUILD_JOBS=2 cargo test` | **41 passed, 0 failed** · 31 项库测试 + 10 项集成测试 · 0 编译警告 |
+| `CARGO_BUILD_JOBS=2 cargo test` | **51 passed, 0 failed** · 35 项库测试 + 12 项集成测试 + 4 项文档测试 · 0 编译警告 |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` (Clippy, rustdoc) |
-| `python3 -B -m unittest discover -s scripts` | **6 passed, 0 failed** |
-| 风声 · `sunset_pole_clouds` · 3.00 s | `17.1 ms` · 48 kHz / 24-bit / stereo PCM WAV · RMS `-17.00 dBFS` · Peak `-4.74 dBFS` |
+| `python3 -m unittest scripts/test_qa_diagnostics.py` | **7 passed, 0 failed** |
+| 风声 · `sunset_pole_clouds` · 3.00 s | `15.8 ms` · 48 kHz / 24-bit / stereo PCM WAV · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
 
 本次实测平台为 Linux x86_64。尚未在 Linux ARM64、macOS 或 Windows 上验证。
 
@@ -37,18 +37,18 @@
 
 | 指标 | `sunset_pole_clouds` | `snow_shore_macro` |
 | --- | --- | --- |
-| 渲染耗时 | `638.0 ms` | `1505.5 ms` |
+| 渲染耗时 | `725.3 ms` | `1803.9 ms` |
 | `total_pixels` | `230,400` | `230,400` |
 | `geometry_parity_mismatch_px` | `0 px` | `0 px` |
 | `clay_max_chroma_diff` | `0` | `0` |
 | `clay_non_neutral_px` | `0` | `0` |
 | `clay_pct_neutral` | `100.0%` | `100.0%` |
 | `clay_edge_overlap_ratio` | `0.9608` | `0.7868` |
-| `sobel_gradient_correlation` | `0.905424` | `0.490933` |
+| `sobel_gradient_correlation` | `0.905393` | `0.490933` |
 | `beauty_mean_luma` | `202.609` | `172.217` |
 | `clay_mean_luma` | `124.997` | `137.001` |
 | `beauty_clipped_white_pct` | `0.0000%` | `0.0000%` |
-| `geometry_hash` | `f754b3035f4f642e` | `a1bea83164558379` |
+| `geometry_hash` | `d3ae9c45d33a497d` | `a1bea83164558379` |
 | `engine_matches_images` | `true` | `true` |
 | Rust + OpenCV | **PASS** | **PASS** |
 
@@ -86,7 +86,7 @@ RAYON_NUM_THREADS=2 ./target/release/symplect3d render \
 
 ```bash
 python3 -m pip install opencv-python-headless numpy
-python3 -B -m unittest discover -s scripts
+python3 -m unittest scripts/test_qa_diagnostics.py
 
 python3 scripts/qa_diagnostics.py \
   --beauty ./out/pole/beauty_0000.png \
@@ -125,7 +125,7 @@ RAYON_NUM_THREADS=2 ./target/release/symplect3d render \
 
 ### 合成自然环境音并编码预览视频
 
-音频命令复现上表的风声。可选的视频示例渲染 90 帧，生成 3 秒的 HEVC 预览。若要输出 4K，请在渲染时使用 `--width 3840 --height 2160`。
+音频命令复现上表的风声。可选的视频示例渲染 90 帧，生成 3 秒的 HEVC 预览。若要输出 4K，请在渲染时使用 `--width 3840 --height 2160`。`-vf` 一行会转换为 BT.709 并写入标记，省略后高清和 4K 播放器会出现偏色。
 
 ```bash
 ./target/release/symplect3d audio --scene sunset_pole_clouds \
@@ -138,6 +138,7 @@ RAYON_NUM_THREADS=2 ./target/release/symplect3d render \
   --frame 0 --frames 90 --fps 30 --samples 1 --out ./out/clip
 
 ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.png -i ./out/pole_wind.wav \
+  -vf "scale=out_color_matrix=bt709:out_range=tv,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709" \
   -c:v libx265 -x265-params pools=2:frame-threads=1 \
   -crf 18 -pix_fmt yuv420p10le -tag:v hvc1 \
   -c:a aac -b:a 192k -movflags +faststart ./out/preview.mp4
@@ -155,10 +156,15 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 - `--scene` 可选 `sunset_pole_clouds`（`pole`，默认）或 `snow_shore_macro`（`shore`）。`--pass` 可选 `beauty`、`clay`、`both`（默认）、`split` 或 `timeline`。
 - 宽、高、帧数、帧率与采样数必须为正整数。单边上限为 32,768 px，单帧最多 67,108,864 个像素，每像素最多 16,777,216 次采样。帧号从 0 开始，必须在 `u32` 范围内。
 - `--duration` 必须为有限正数，四舍五入后至少有一个立体声采样帧，并符合 32 位 RIFF 的容量限制。用 `--help` 查看默认值，用 `--version` 查看版本。
+- 退出码 `0` 表示成功，`1` 表示渲染、QA 或读写失败，`2` 表示参数无效。即使 `| head` 等命令提前关闭标准输出，渲染也会继续完成。
 
 ### Rust 库调用示例
 
-```rust
+```bash
+cargo add --git https://github.com/tuzuminami/symplect3d
+```
+
+```rust,no_run
 use symplect3d::backend::CpuRayonBackend;
 use symplect3d::qa::QaReport;
 use symplect3d::render::{try_render_dual, RenderConfig};
@@ -177,6 +183,8 @@ fn main() -> std::io::Result<()> {
     qa.save_json("out/example/qa.json")
 }
 ```
+
+实现 `render::Scene` 即可绘制自定义几何体，向 `ParticleField::step_with` 传入闭包即可运行自定义受力内核。本 crate 重新导出了向量类型库 `glam`。
 
 ## 4. 架构与核心不变量（AI 智能体契约）
 
@@ -207,7 +215,7 @@ fn main() -> std::io::Result<()> {
 2. **C2 · Clay**　`clay_to_u8` 在抖动和量化后写入 `[v, v, v]`，确保每个像素都满足 `R == G == B`。
 3. **C3 · 时间轴**　`TimelineSchedule::is_clay_frame` 每帧选择一个完整通道，切换时不混合。
 4. **C4 · 高光**　`tonemap_agx` 在 sRGB 编码前平滑压缩高光，`triangular_dither` 减少渐变色带。
-5. **C5 · 音频**　通过两遍确定性计算，以恒定内存对 48 kHz 24-bit 立体声 PCM 进行归一化。RMS 目标为 `-17.0 dBFS`，峰值上限为 `-3.0 dBFS`。
+5. **C5 · 音频**　通过两遍确定性计算，以恒定内存对 48 kHz 24-bit 立体声 PCM 进行归一化。RMS 目标为 `-17.0 dBFS`，峰值上限为 `-3.0 dBFS`。峰值上限优先，因此内置的 30 秒音频 RMS 约为 `-20 dBFS`。
 
 ## 5. AI 工作流与多智能体编排经验
 
@@ -231,6 +239,10 @@ fn main() -> std::io::Result<()> {
 - **v0.1.0** 提供 CPU 渲染器、物理场、两个场景、音频、时间轴 CLI、OpenCV 诊断和三语文档。
 - **v0.2.0** 计划通过跨厂商的 `wgpu`/WGSL 计算后端支持 Metal、Vulkan 和 DirectX 12。
 - **v0.3.0 及之后** 计划加入流体网格、布料与线缆动力学、刚体接触求解器和场景图序列化。
+
+## 参与贡献
+
+欢迎任何人提交 Issue 和 Pull Request，也欢迎借助 AI 完成的贡献。提交前需要运行的检查见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 许可证
 

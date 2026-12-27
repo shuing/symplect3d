@@ -1,8 +1,9 @@
 //! CLI binary for symplect3d.
 
 use std::env;
+use std::fmt;
 use std::fs;
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
@@ -15,8 +16,17 @@ use symplect3d::render::{
 };
 use symplect3d::scenes::BuiltinScene;
 
-fn print_usage() {
-    println!(
+/// Prints to stdout. A reader such as `head` may close the pipe early, which must
+/// not abort a render that still has frames to write.
+fn print_line(line: fmt::Arguments) -> io::Result<()> {
+    match writeln!(io::stdout(), "{line}") {
+        Err(e) if e.kind() == ErrorKind::BrokenPipe => Ok(()),
+        result => result,
+    }
+}
+
+fn print_usage() -> io::Result<()> {
+    print_line(format_args!(
         "symplect3d v{} — CUDA-independent procedural 3D physics & CGI renderer
 
 USAGE:
@@ -42,9 +52,12 @@ RENDER OPTIONS:
 AUDIO OPTIONS:
   --scene <name>       Same presets and default as render
   --duration <sec>     Positive finite duration in seconds (default 5.0)
-  --out <path.wav>     48 kHz 24-bit stereo WAV (default ./out/ambience.wav)",
+  --out <path.wav>     48 kHz 24-bit stereo WAV (default ./out/ambience.wav)
+
+EXIT CODES:
+  0 success | 1 rendering, QA or I/O failure | 2 invalid arguments",
         env!("CARGO_PKG_VERSION")
-    );
+    ))
 }
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -55,7 +68,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("symplect3d: {e}");
+            let _ = writeln!(io::stderr(), "symplect3d: {e}");
             if e.kind() == ErrorKind::InvalidInput {
                 ExitCode::from(2)
             } else {
@@ -74,29 +87,30 @@ fn run() -> io::Result<()> {
         })
         .collect::<io::Result<Vec<_>>>()?;
     let Some((command, options)) = args.split_first() else {
-        print_usage();
-        return Ok(());
+        return print_usage();
     };
-    if matches!(options, [flag] if flag == "--help" || flag == "-h") {
-        print_usage();
-        return Ok(());
+    // Options come in pairs, so an even position always holds a flag.
+    let mut flags = options.iter().step_by(2);
+    if flags.any(|flag| flag == "--help" || flag == "-h") {
+        return print_usage();
     }
     match command.as_str() {
-        "-h" | "--help" | "help" => print_usage(),
-        "-V" | "--version" => println!("symplect3d {}", env!("CARGO_PKG_VERSION")),
+        "-h" | "--help" | "help" => print_usage()?,
+        "-V" | "--version" => print_line(format_args!("symplect3d {}", env!("CARGO_PKG_VERSION")))?,
         "info" if options.is_empty() => {
             let caps = CpuRayonBackend::new().capabilities();
-            println!("symplect3d v{}", env!("CARGO_PKG_VERSION"));
-            println!("Backend        : {}", caps.name);
-            println!("Worker threads : {}", caps.worker_threads);
-            println!("CUDA required  : {}", caps.cuda_required);
-            println!("Deterministic  : {}", caps.deterministic);
             let names: Vec<_> = BuiltinScene::all().iter().map(BuiltinScene::name).collect();
-            println!("Built-in scenes: {}", names.join(", "));
+            print_line(format_args!("symplect3d v{}", env!("CARGO_PKG_VERSION")))?;
+            print_line(format_args!("Backend        : {}", caps.name))?;
+            print_line(format_args!("Worker threads : {}", caps.worker_threads))?;
+            print_line(format_args!("CUDA required  : {}", caps.cuda_required))?;
+            print_line(format_args!("Deterministic  : {}", caps.deterministic))?;
+            print_line(format_args!("Built-in scenes: {}", names.join(", ")))?;
         }
         "list-scenes" if options.is_empty() => {
             for id in BuiltinScene::all() {
-                println!("{:<22} {}", id.name(), id.build().description());
+                let description = id.build().description();
+                print_line(format_args!("{:<22} {description}", id.name()))?;
             }
         }
         "info" | "list-scenes" => return Err(invalid(format!("{command} takes no options"))),
@@ -260,10 +274,10 @@ fn cmd_render(args: &[String]) -> io::Result<()> {
         if let Some(path) = report {
             qa.save_json(path)?;
         }
-        println!(
+        print_line(format_args!(
             "Rendered {} frame {frame:04} ({}x{}, {} spp) in {elapsed_ms:.1} ms | geo_hash={} | clay_max_chroma={} | pass={}",
             scene.name(), cfg.width, cfg.height, cfg.samples, qa.geometry_hash_hex, qa.clay_max_chroma_diff, qa.pass
-        );
+        ))?;
     }
     Ok(())
 }
@@ -285,10 +299,9 @@ fn cmd_audio(args: &[String]) -> io::Result<()> {
     create_parent(path)?;
     let t0 = Instant::now();
     let metrics = synthesize_wav(scene.ambience(), duration, path)?;
-    println!(
+    print_line(format_args!(
         "Synthesized {} ({duration:.2}s, {} Hz, {}-bit {}ch) in {:.1} ms | RMS={:.2} dBFS | Peak={:.2} dBFS -> {}",
         scene.name(), metrics.sample_rate, metrics.bit_depth, metrics.channels,
         t0.elapsed().as_secs_f64() * 1000.0, metrics.rms_dbfs, metrics.peak_dbfs, path.display()
-    );
-    Ok(())
+    ))
 }

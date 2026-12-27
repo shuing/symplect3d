@@ -2,10 +2,12 @@
 use std::sync::Mutex;
 
 use glam::Vec3;
-use symplect3d::backend::CpuRayonBackend;
+use symplect3d::backend::{BackendCapabilities, ComputeBackend, CpuRayonBackend};
 use symplect3d::camera::Camera;
+use symplect3d::field::ParticleField;
 use symplect3d::math::Ray;
 use symplect3d::render::{try_render_dual, RenderConfig, Scene};
+use symplect3d::scenes::BuiltinScene;
 use symplect3d::sdf::Hit;
 
 type Samples = Mutex<Vec<(Vec3, Option<u16>)>>;
@@ -120,6 +122,49 @@ fn invalid_configuration_never_reaches_the_scene() {
         assert!(try_render_dual(&scene, &CpuRayonBackend, cfg).is_err());
     }
     assert!(scene.traces.into_inner().unwrap().is_empty());
+}
+
+/// Implements only the required methods and inherits the serial kernel dispatch.
+struct Serial;
+
+impl ComputeBackend for Serial {
+    fn capabilities(&self) -> BackendCapabilities {
+        BackendCapabilities {
+            name: "serial",
+            worker_threads: 1,
+            ..CpuRayonBackend.capabilities()
+        }
+    }
+    fn par_rows<T: Send, F: Fn(u32) -> T + Sync + Send>(&self, height: u32, row: F) -> Vec<T> {
+        (0..height).map(row).collect()
+    }
+}
+
+#[test]
+fn a_minimal_custom_backend_reproduces_rayon_exactly() {
+    let cfg = RenderConfig {
+        width: 32,
+        height: 18,
+        samples: 3,
+        ..CFG
+    };
+    for scene in BuiltinScene::all().iter().map(BuiltinScene::build) {
+        let a = try_render_dual(scene.as_ref(), &CpuRayonBackend, cfg).unwrap();
+        let b = try_render_dual(scene.as_ref(), &Serial, cfg).unwrap();
+        assert_eq!(a.geometry_hash, b.geometry_hash);
+        assert!(a.beauty.rgb == b.beauty.rgb && a.clay.rgb == b.clay.rgb);
+    }
+
+    let mut a = ParticleField::with_capacity(700);
+    for i in 0..700 {
+        a.push(Vec3::X * i as f32, Vec3::Y, 0.01);
+    }
+    let mut b = a.clone();
+    let drag = |p: Vec3, v: Vec3| p * 0.1 - v * 0.3;
+    a.step_with(&CpuRayonBackend, 0.25, drag).unwrap();
+    b.step_with(&Serial, 0.25, drag).unwrap();
+    assert!((0..700).all(|i| a.positions.get(i) == b.positions.get(i)));
+    assert!((0..700).all(|i| a.velocities.get(i) == b.velocities.get(i)));
 }
 
 #[test]

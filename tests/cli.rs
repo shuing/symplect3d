@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 struct Scratch(PathBuf);
@@ -11,18 +12,26 @@ impl Scratch {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!("symplect3d-{}-{stamp}", std::process::id()));
+        // Coarse clocks give parallel tests the same stamp.
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("symplect3d-{}-{stamp}-{id}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
         fs::create_dir(&dir).unwrap();
         Self(dir)
     }
 
-    fn run(&self, args: &[&str], code: i32) -> Output {
-        let output = Command::new(env!("CARGO_BIN_EXE_symplect3d"))
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_symplect3d"));
+        command
             .current_dir(&self.0)
             .env("RAYON_NUM_THREADS", "2")
-            .args(args)
-            .output()
-            .unwrap();
+            .args(args);
+        command
+    }
+
+    fn run(&self, args: &[&str], code: i32) -> Output {
+        let output = self.command(args).output().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(code), "{args:?}: {stderr}");
         assert!(!stderr.contains("panicked"), "{stderr}");
@@ -49,6 +58,7 @@ fn help_version_info_and_scene_list() {
     for (args, text) in [
         (vec!["render", "--help"], "timeline"),
         (vec!["audio", "-h"], "--duration"),
+        (vec!["render", "--scene", "pole", "--help"], "EXIT CODES"),
         (vec!["--version"], env!("CARGO_PKG_VERSION")),
         (vec!["info"], "CUDA required  : false"),
         (vec!["list-scenes"], "snow_shore_macro"),
@@ -64,7 +74,8 @@ fn invalid_arguments_fail_before_any_files_are_written() {
     for flag in ["--width", "--height", "--fps", "--frames", "--samples"] {
         for value in ["0", "-1", "oops", "4294967296"] {
             let output = dir.run(&["render", flag, value], 2);
-            assert!(String::from_utf8_lossy(&output.stderr).contains(flag));
+            let name = flag.trim_start_matches('-');
+            assert!(String::from_utf8_lossy(&output.stderr).contains(name));
         }
     }
     for args in [
@@ -201,6 +212,22 @@ fn short_audio_has_exact_length_and_io_errors_are_reported() {
     assert_eq!(dir.read("surf.wav").len(), 44 + 480 * 6);
     dir.run(&["render", "--out", "surf.wav"], 1);
     dir.run(&["audio", "--out", "surf.wav/child.wav"], 1);
+}
+
+#[test]
+fn a_reader_closing_stdout_does_not_stop_the_render() {
+    let dir = Scratch::new();
+    let mut child = dir
+        .command(&["render", "--width", "8", "--height", "4", "--frames", "4"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let output = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success() && stderr.is_empty(), "{stderr}");
+    assert_eq!(fs::read_dir(dir.0.join("out")).unwrap().count(), 8);
 }
 
 #[test]
