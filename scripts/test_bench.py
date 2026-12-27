@@ -61,11 +61,27 @@ class BenchTest(unittest.TestCase):
         self.assertEqual(done.returncode, 1)
         self.assertIn("MISMATCH", done.stderr)
 
-    def test_failed_renders_and_missing_binaries_are_reported(self):
+    def test_failed_renders_and_invalid_paths_are_reported(self):
         done = self.bench("--binary", self.fake("a", skip="threads == '2'"))
         self.assertEqual(done.returncode, 1)
         self.assertIn("no image", done.stderr)
         self.assertEqual(self.bench("--binary", self.dir / "missing").returncode, 2)
+
+        # Reject a directory before running the renderer, even one that would fail.
+        done = self.bench("--binary", self.fake("b", skip="True"), "--json", self.dir)
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("--json", done.stderr)
+        self.assertNotIn("no image", done.stderr)
+
+        # A file where a parent directory should be prevents saving the report.
+        parent = self.dir / "file"
+        parent.write_text("keep")
+        done = self.bench("--binary", self.fake("c"), "--json", parent / "report.json")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("JSON report", done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+        self.assertNotIn("identical output:", done.stdout)
+        self.assertEqual(parent.read_text(), "keep")
 
 
 if __name__ == "__main__":

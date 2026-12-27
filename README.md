@@ -123,7 +123,7 @@ python3 scripts/bench.py --threads 1 2 4 --runs 5
 python3 scripts/bench.py --baseline ../older/target/release/symplect3d --json ./out/bench.json
 ```
 
-The script renders both scenes and compares the SHA-256 of both PNGs and the QA JSON across every run and thread count. With `--baseline` it alternates two builds, which must also match each other. It prints median and minimum render times plus CPU time, which varies least on a shared host. Exit codes are `0` for identical output, `1` for a mismatch or failed render and `2` for invalid arguments.
+The script renders both scenes and compares the SHA-256 of both PNGs and the QA JSON across every run and thread count. With `--baseline` it alternates two builds, which must also match each other. It prints median and minimum render times plus CPU time, which varies least on a shared host. Pass a filename to `--json`. Exit codes are `0` for identical output, `1` for a mismatch, failed render or report write failure and `2` for invalid arguments.
 
 On this host `RUSTFLAGS="-C target-cpu=native"` produced the same files as the portable build. In five alternating runs per build with two workers at 640×360, median CPU time fell 11.8% for the shore and stayed the same for the pole. Keep the portable default when distributing binaries.
 

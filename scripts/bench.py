@@ -3,7 +3,7 @@
 
 Each run must reproduce the same Beauty PNG, Clay PNG and QA JSON byte for byte at every
 thread count. With --baseline, both builds alternate and must also match each other.
-Exit codes: 0 identical, 1 mismatch or failed render, 2 invalid arguments."""
+Exit codes: 0 identical, 1 mismatch or render/report failure, 2 invalid arguments."""
 
 import argparse
 import hashlib
@@ -70,6 +70,11 @@ def main():
             parser.error(f"{path} is not an executable file")
     if args.frame < 0:
         parser.error("--frame must not be negative")
+    try:
+        if args.json and args.json.is_dir():
+            parser.error(f"--json requires a filename, got directory {args.json}")
+    except OSError as error:
+        parser.error(f"--json: {error}")
 
     results, reference, identical = [], {}, True
     with tempfile.TemporaryDirectory() as tmp:
@@ -101,13 +106,17 @@ def main():
                     print(f"{scene:<20} {threads} threads  {name:<8}  "
                           f"median {row['median_ms']:8.1f} ms  min {row['min_ms']:8.1f} ms  "
                           f"CPU {row['median_cpu_ms']:8.1f} ms", flush=True)
-    print(f"identical output: {str(identical).lower()}")
     if args.json:
         settings = {key: getattr(args, key)
                     for key in ["runs", "width", "height", "frame", "samples"]}
         report = {**settings, "identical": identical, "sha256": reference, "results": results}
-        args.json.parent.mkdir(parents=True, exist_ok=True)
-        args.json.write_text(json.dumps(report, indent=2) + "\n")
+        try:
+            args.json.parent.mkdir(parents=True, exist_ok=True)
+            args.json.write_text(json.dumps(report, indent=2) + "\n")
+        except OSError as error:
+            print(f"bench: could not write JSON report: {error}", file=sys.stderr)
+            return 1
+    print(f"identical output: {str(identical).lower()}")
     return 0 if identical else 1
 
 
