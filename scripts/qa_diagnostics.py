@@ -175,7 +175,7 @@ def main() -> int:
     try:
         report = analyze_pair(args.beauty, args.clay, args.qa_json, args.diag_out)
         print(json.dumps(report, indent=2, allow_nan=False))
-    except (OSError, ValueError, cv2.error) as error:
+    except (OSError, ValueError, RecursionError, cv2.error) as error:
         parser.error(str(error))
     return 0 if report["pass"] else 1
 

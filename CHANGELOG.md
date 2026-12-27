@@ -53,6 +53,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - `CloudField::density` filled clear air when `density_scale` was infinite.
 - `op_smooth_union` returned NaN next to a field at an infinite distance, so rays missed the whole scene.
 - `Gpu::launch` rejects kernels from another device, which could silently run a different kernel. It checks aligned buffer sizes and avoids wrapping shader indices at the largest item counts.
+- `scripts/qa_diagnostics.py` exits with 2 for a report nested too deeply to parse. It printed a traceback and exited with 1, the code for failed QA.
 - WGSL `from_u32` rounds the full unsigned range with a signed binary scale, including subnormal results. `neg` returns the same canonical NaN as the other arithmetic functions.
 
 ## [0.1.0] - 2026-12-27
