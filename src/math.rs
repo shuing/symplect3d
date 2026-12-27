@@ -94,6 +94,19 @@ pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
+/// Sine and cosine for `|x|` up to 2 from their Taylor series. Uses only exactly rounded
+/// operations, so unlike the C math library it returns the same bits on every platform.
+pub(crate) fn sin_cos(x: f64) -> (f64, f64) {
+    let z = x * x;
+    let (mut sin, mut cos) = (1.0, 1.0);
+    for k in (1..=12).rev() {
+        let n = 2.0 * f64::from(k);
+        sin = 1.0 - sin * z / (n * (n + 1.0));
+        cos = 1.0 - cos * z / (n * (n - 1.0));
+    }
+    (x * sin, cos)
+}
+
 /// Deterministic 32-bit PCG-style hash for pixel/voxel seeding.
 #[inline]
 pub const fn hash_u32(mut x: u32) -> u32 {
@@ -448,6 +461,16 @@ impl Vec3SoA {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn series_match_the_sine_and_cosine_of_the_math_library() {
+        for i in -2000..=2000 {
+            let x = f64::from(i) * 1e-3;
+            let (sin, cos) = sin_cos(x);
+            assert!((sin - x.sin()).abs() < 4e-16, "sin {x}");
+            assert!((cos - x.cos()).abs() < 4e-16, "cos {x}");
+        }
+    }
 
     #[test]
     fn aabb_ray_intersection_works() {
