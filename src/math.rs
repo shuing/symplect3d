@@ -2,7 +2,7 @@
 
 use std::cell::Cell;
 
-use glam::{Vec2, Vec3};
+use glam::{Vec2, Vec3, Vec4};
 
 /// A 3D ray with origin and unit direction.
 #[derive(Debug, Clone, Copy)]
@@ -120,13 +120,16 @@ pub const fn hash2(ix: i32, iy: i32) -> f32 {
     (h & 0x00FF_FFFF) as f32 / 16_777_216.0
 }
 
+/// From here upward every f32 is an integer, so a coordinate has no offset in its cell.
+const WHOLE: f32 = 8_388_608.0;
+
 /// Splits a finite coordinate into its lattice cell and the offset inside it.
 /// Equal to `x.floor()` and `x - x.floor()`, but stays inline on baseline x86-64,
 /// where `floor` is a call into the C math library.
 #[inline]
 fn split_cell(x: f32) -> (i32, f32) {
-    // From 2^23 upward every f32 is an integer. The cast saturates beyond i32.
-    if x.abs() >= 8_388_608.0 {
+    if x.abs() >= WHOLE {
+        // The cast saturates beyond i32.
         return (x as i32, 0.0);
     }
     let truncated = x as i32;
@@ -141,8 +144,10 @@ const fn corners2([ix, iy]: [i32; 2]) -> [f32; 4] {
     [hash2(ix, iy), hash2(jx, iy), hash2(ix, jy), hash2(jx, jy)]
 }
 
+/// Smooth 2D value noise in [0.0, 1.0].
+// Fbm2Memo::sample repeats these operations in vector lanes. Change both.
 #[inline]
-fn noise2(p: Vec2, corners: impl FnOnce([i32; 2]) -> [f32; 4]) -> f32 {
+pub fn value_noise2(p: Vec2) -> f32 {
     if !p.is_finite() {
         return 0.0;
     }
@@ -150,14 +155,8 @@ fn noise2(p: Vec2, corners: impl FnOnce([i32; 2]) -> [f32; 4]) -> f32 {
     let (iy, fy) = split_cell(p.y);
     let f = Vec2::new(fx, fy);
     let u = f * f * (Vec2::splat(3.0) - 2.0 * f);
-    let [a, b, c, d] = corners([ix, iy]);
+    let [a, b, c, d] = corners2([ix, iy]);
     lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y)
-}
-
-/// Smooth 2D value noise in [0.0, 1.0].
-#[inline]
-pub fn value_noise2(p: Vec2) -> f32 {
-    noise2(p, corners2)
 }
 
 #[inline]
@@ -251,25 +250,17 @@ pub fn fbm3(p: Vec3, octaves: u32) -> f32 {
     fbm(p, octaves as usize, |_, p| value_noise3(*p), next_octave3)
 }
 
-/// The last lattice cell visited in one octave and the values at its corners.
-#[derive(Debug, Clone)]
-struct CellMemo<const D: usize, const N: usize>(Cell<([i32; D], [f32; N])>);
-
-impl<const D: usize, const N: usize> CellMemo<D, N> {
-    #[inline]
-    fn corners(&self, cell: [i32; D], compute: impl FnOnce([i32; D]) -> [f32; N]) -> [f32; N] {
-        let (last, values) = self.0.get();
-        if last == cell {
-            return values;
-        }
-        let values = compute(cell);
-        self.0.set((cell, values));
-        values
-    }
+/// The lattice cell last visited in each of four octaves and the values at its
+/// corners, in x-first order. Every vector holds one component of all octaves.
+#[derive(Debug, Clone, Copy)]
+struct Cells2 {
+    cell: [Vec4; 2],
+    corners: [Vec4; 4],
 }
 
-/// [fbm2] for coherent points, such as the steps along one ray. Each octave
-/// remembers its last lattice cell and hashes the corners again only on leaving it.
+/// [fbm2] for coherent points, such as the steps along one ray. The first four octaves
+/// share vector arithmetic and hash the corners of a lattice cell only on entering it.
+/// Finer octaves rarely stay in a cell and match [fbm2] in speed.
 ///
 /// Corner values depend on nothing but the cell, so [Self::sample] returns the bits
 /// of [fbm2] for any query order. Keep one memo per ray or task, not in the scene.
@@ -285,18 +276,71 @@ impl<const D: usize, const N: usize> CellMemo<D, N> {
 /// }
 /// ```
 #[derive(Debug, Clone)]
-pub struct Fbm2Memo<const OCTAVES: usize>([CellMemo<2, 4>; OCTAVES]);
+pub struct Fbm2Memo<const OCTAVES: usize>(Cell<Cells2>);
 
 impl<const OCTAVES: usize> Fbm2Memo<OCTAVES> {
     #[inline]
     pub fn new() -> Self {
-        Self([const { CellMemo(Cell::new(([0; 2], corners2([0; 2])))) }; OCTAVES])
+        const ORIGIN: Cells2 = {
+            let [a, b, c, d] = corners2([0; 2]);
+            Cells2 {
+                cell: [Vec4::ZERO; 2],
+                corners: [
+                    Vec4::splat(a),
+                    Vec4::splat(b),
+                    Vec4::splat(c),
+                    Vec4::splat(d),
+                ],
+            }
+        };
+        Self(Cell::new(ORIGIN))
     }
 
     #[inline]
     pub fn sample(&self, p: Vec2) -> f32 {
-        let noise = |i: usize, p: &Vec2| noise2(*p, |cell| self.0[i].corners(cell, corners2));
-        fbm(p, OCTAVES, noise, next_octave2)
+        // Unused lanes rest at the origin and never leave their cell.
+        let mut points = [Vec2::ZERO; 4];
+        let mut q = p;
+        for point in points.iter_mut().take(OCTAVES) {
+            *point = q;
+            q = next_octave2(q);
+        }
+        let x = Vec4::from_array(points.map(|p| p.x));
+        let y = Vec4::from_array(points.map(|p| p.y));
+        // The offset from a cell lies in [0, 1) only inside that cell. Each step of a ray
+        // waits for the last one, and this test is faster than waiting for floor.
+        let within = |f: Vec4| f.cmpge(Vec4::ZERO) & f.cmplt(Vec4::ONE);
+        let mut last = self.0.get();
+        let (mut fx, mut fy) = (x - last.cell[0], y - last.cell[1]);
+        let inside = within(fx) & within(fy);
+        if !inside.all() {
+            // Written so that NaN fails too.
+            let limit = Vec4::splat(WHOLE);
+            if !(x.abs().cmplt(limit) & y.abs().cmplt(limit)).all() {
+                return fbm2(p, OCTAVES as u32);
+            }
+            last.cell = [x.floor(), y.floor()];
+            for i in (0..4).filter(|&i| !inside.test(i)) {
+                let values = corners2(last.cell.map(|axis| axis[i] as i32));
+                for (lanes, value) in last.corners.iter_mut().zip(values) {
+                    lanes[i] = value;
+                }
+            }
+            self.0.set(last);
+            (fx, fy) = (x - last.cell[0], y - last.cell[1]);
+        }
+
+        let fade = |f: Vec4| f * f * (Vec4::splat(3.0) - 2.0 * f);
+        let (ux, uy) = (fade(fx), fade(fy));
+        let [a, b, c, d] = last.corners;
+        let near = a + (b - a) * ux;
+        let far = c + (d - c) * ux;
+        let noise = (near + (far - near) * uy).to_array();
+        let octave = |i: usize, p: &Vec2| match noise.get(i) {
+            Some(&value) => value,
+            None => value_noise2(*p),
+        };
+        fbm(p, OCTAVES, octave, next_octave2)
     }
 }
 
@@ -306,17 +350,33 @@ impl<const OCTAVES: usize> Default for Fbm2Memo<OCTAVES> {
     }
 }
 
+/// The last lattice cell visited in one octave and the values at its corners.
+struct CellMemo3(Cell<([i32; 3], [f32; 8])>);
+
+impl CellMemo3 {
+    #[inline]
+    fn corners(&self, cell: [i32; 3]) -> [f32; 8] {
+        let (last, values) = self.0.get();
+        if last == cell {
+            return values;
+        }
+        let values = corners3(cell);
+        self.0.set((cell, values));
+        values
+    }
+}
+
 /// The 3D counterpart of [Fbm2Memo] for neighbouring wind samples on a sheet.
-pub(crate) struct Fbm3Memo<const OCTAVES: usize>([CellMemo<3, 8>; OCTAVES]);
+pub(crate) struct Fbm3Memo<const OCTAVES: usize>([CellMemo3; OCTAVES]);
 
 impl<const OCTAVES: usize> Fbm3Memo<OCTAVES> {
     pub(crate) const fn new() -> Self {
-        Self([const { CellMemo(Cell::new(([0; 3], corners3([0; 3])))) }; OCTAVES])
+        Self([const { CellMemo3(Cell::new(([0; 3], corners3([0; 3])))) }; OCTAVES])
     }
 
     #[inline]
     pub(crate) fn sample(&self, p: Vec3) -> f32 {
-        let noise = |i: usize, p: &Vec3| noise3(*p, |cell| self.0[i].corners(cell, corners3));
+        let noise = |i: usize, p: &Vec3| noise3(*p, |cell| self.0[i].corners(cell));
         fbm(p, OCTAVES, noise, next_octave3)
     }
 }
@@ -477,8 +537,16 @@ mod tests {
     #[test]
     fn memo_matches_plain_noise_bits_for_any_query_order() {
         let memo = Fbm2Memo::<4>::new();
+        let (none, single, long) = (
+            Fbm2Memo::<0>::new(),
+            Fbm2Memo::<1>::new(),
+            Fbm2Memo::<7>::new(),
+        );
         let check = |p: Vec2| {
             assert_eq!(memo.sample(p).to_bits(), fbm2(p, 4).to_bits(), "{p}");
+            assert_eq!(none.sample(p).to_bits(), fbm2(p, 0).to_bits(), "{p}");
+            assert_eq!(single.sample(p).to_bits(), fbm2(p, 1).to_bits(), "{p}");
+            assert_eq!(long.sample(p).to_bits(), fbm2(p, 7).to_bits(), "{p}");
         };
         // Start in the preset origin cell, then step coherently across many cells.
         for i in 0..3000 {
@@ -500,6 +568,20 @@ mod tests {
         ] {
             check(Vec2::splat(v));
             check(Vec2::new(0.3, v));
+        }
+        // Cross lattice lines by one ulp in both directions. Just below zero the
+        // offset rounds up to one.
+        let lines = [1.0, 2.0, 1024.0, WHOLE - 1.0, WHOLE]
+            .into_iter()
+            .flat_map(|line: f32| {
+                [-1, 0, 1].map(|ulp| f32::from_bits(line.to_bits().wrapping_add_signed(ulp)))
+            });
+        for v in lines.chain([0.0, f32::from_bits(1), 1e-9]) {
+            for v in [v, -v, v] {
+                check(Vec2::new(v, 0.4));
+                check(Vec2::new(-0.6, v));
+                check(Vec2::splat(v));
+            }
         }
     }
 

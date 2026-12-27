@@ -1,4 +1,5 @@
 //! Observe both shader inputs directly. RGB edge similarity cannot test this contract.
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use glam::Vec3;
@@ -6,7 +7,7 @@ use symplect3d::backend::{BackendCapabilities, ComputeBackend, CpuRayonBackend};
 use symplect3d::camera::Camera;
 use symplect3d::field::{ParticleField, WindField};
 use symplect3d::math::Ray;
-use symplect3d::render::{try_render_dual, RenderConfig, Scene};
+use symplect3d::render::{try_render_dual, RenderConfig, Scene, SceneFrame};
 use symplect3d::scenes::BuiltinScene;
 use symplect3d::sdf::Hit;
 
@@ -124,6 +125,146 @@ fn invalid_configuration_never_reaches_the_scene() {
     assert!(scene.traces.into_inner().unwrap().is_empty());
 }
 
+#[derive(Default)]
+struct FrameProbe {
+    preparations: AtomicUsize,
+    traces: AtomicUsize,
+    shades: AtomicUsize,
+}
+
+struct Snapshot<'a> {
+    probe: &'a FrameProbe,
+    time_sec: f32,
+}
+
+impl Scene for FrameProbe {
+    fn name(&self) -> &'static str {
+        "frame_probe"
+    }
+    fn description(&self) -> &'static str {
+        "One snapshot per render"
+    }
+    fn camera(&self, _: f32) -> Camera {
+        Camera::look_at(Vec3::ZERO, Vec3::Z, Vec3::Y, 45.0)
+    }
+    fn prepare_frame(&self, cfg: RenderConfig) -> std::io::Result<Box<dyn SceneFrame + '_>> {
+        self.preparations.fetch_add(1, Ordering::Relaxed);
+        if cfg.frame == 0 {
+            return Err(std::io::Error::other("missing simulation frame"));
+        }
+        Ok(Box::new(Snapshot {
+            probe: self,
+            time_sec: cfg.time_sec(),
+        }))
+    }
+    fn trace_primary(&self, _: &Ray, _: f32) -> Option<Hit> {
+        panic!("bypassed the prepared frame")
+    }
+    fn shade_beauty(&self, _: &Ray, _: Option<&Hit>, _: f32) -> Vec3 {
+        panic!("bypassed the prepared frame")
+    }
+    fn shade_clay(&self, _: &Ray, _: Option<&Hit>, _: f32) -> f32 {
+        panic!("bypassed the prepared frame")
+    }
+}
+
+impl SceneFrame for Snapshot<'_> {
+    fn trace_primary(&self, ray: &Ray) -> Option<Hit> {
+        self.probe.traces.fetch_add(1, Ordering::Relaxed);
+        Some(Hit {
+            t: self.time_sec,
+            position: ray.at(self.time_sec),
+            normal: Vec3::Y,
+            surface_id: 1,
+        })
+    }
+    fn shade_pair(&self, ray: &Ray, hit: Option<&Hit>) -> (Vec3, f32) {
+        self.probe.shades.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(hit.unwrap().position, ray.at(self.time_sec));
+        (Vec3::X, self.time_sec)
+    }
+}
+
+#[test]
+fn preparation_errors_stop_before_dispatch_and_invalid_configs_skip_preparation() {
+    let scene = FrameProbe::default();
+    let render = |cfg| try_render_dual(&scene, &CpuRayonBackend, cfg);
+    assert!(render(RenderConfig { fps: 0, ..CFG }).is_err());
+    assert_eq!(scene.preparations.load(Ordering::Relaxed), 0);
+    let error = render(RenderConfig { frame: 0, ..CFG }).unwrap_err();
+    assert_eq!(error.to_string(), "missing simulation frame");
+    assert_eq!(scene.preparations.load(Ordering::Relaxed), 1);
+    assert_eq!(scene.traces.load(Ordering::Relaxed), 0);
+    assert_eq!(scene.shades.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn concurrent_renders_prepare_once_each_and_share_state_across_rows_and_samples() {
+    let scene = FrameProbe::default();
+    let render = |frame| {
+        let cfg = RenderConfig {
+            height: 21,
+            frame,
+            ..CFG
+        };
+        let out = try_render_dual(&scene as &dyn Scene, &CpuRayonBackend, cfg).unwrap();
+        assert!(out
+            .geometry
+            .iter()
+            .all(|g| g.depth.to_bits() == cfg.time_sec().to_bits()));
+    };
+    rayon::join(|| render(12), || render(18));
+    let samples = 2 * 21 * CFG.width as usize * CFG.samples as usize;
+    assert_eq!(scene.preparations.load(Ordering::Relaxed), 2);
+    assert_eq!(scene.traces.load(Ordering::Relaxed), samples);
+    assert_eq!(scene.shades.load(Ordering::Relaxed), samples);
+}
+
+#[test]
+fn interleaved_builtin_frames_match_direct_queries_before_quantization() {
+    let hit_bits = |h: Hit| {
+        (
+            h.surface_id,
+            h.t.to_bits(),
+            h.position.to_array().map(f32::to_bits),
+            h.normal.to_array().map(f32::to_bits),
+        )
+    };
+    for scene in BuiltinScene::all().iter().map(BuiltinScene::build) {
+        let frames = [19, 463].map(|frame| {
+            let cfg = RenderConfig {
+                frame,
+                width: 32,
+                height: 18,
+                samples: 1,
+                ..CFG
+            };
+            let t = cfg.time_sec();
+            (t, scene.camera(t), scene.prepare_frame(cfg).unwrap())
+        });
+        for y in 0..18 {
+            for x in 0..32 {
+                for (t, camera, frame) in &frames {
+                    let ray = camera.ray(x, y, 32, 18, (0.5, 0.5));
+                    let hit = frame.trace_primary(&ray);
+                    let direct = scene.trace_primary(&ray, *t);
+                    assert_eq!(hit.map(hit_bits), direct.map(hit_bits));
+                    let (rgb, luma) = frame.shade_pair(&ray, hit.as_ref());
+                    let beauty = scene.shade_beauty(&ray, direct.as_ref(), *t);
+                    let clay = scene.shade_clay(&ray, direct.as_ref(), *t);
+                    assert_eq!(
+                        rgb.to_array().map(f32::to_bits),
+                        beauty.to_array().map(f32::to_bits)
+                    );
+                    assert_eq!(luma.to_bits(), clay.to_bits());
+                    let (rgb, luma) = scene.shade_pair(&ray, direct.as_ref(), *t);
+                    assert_eq!((rgb, luma.to_bits()), (beauty, clay.to_bits()));
+                }
+            }
+        }
+    }
+}
+
 /// Implements only the required methods and inherits the serial kernel dispatch.
 struct Serial;
 
@@ -190,16 +331,28 @@ fn particle_bits(backend: &impl ComputeBackend) -> Vec<u32> {
             0.01,
         );
     }
+    let mut shared_gust = field.clone();
     for step in 0..40 {
         let t = step as f32 / 30.0;
-        let snow = |p: Vec3, v: Vec3| Vec3::NEG_Y * 9.81 + (wind.sample(p, t) - v) * 0.8;
+        let gravity = Vec3::NEG_Y * 9.81;
+        let snow = |p: Vec3, v: Vec3| gravity + (wind.sample(p, t) - v) * 0.8;
         field.step_with(backend, 1.0 / 30.0, snow).unwrap();
+        shared_gust.step(&wind, gravity, 0.8, 1.0 / 30.0, t);
     }
-    [field.positions, field.velocities]
-        .into_iter()
-        .flat_map(|v| [v.x, v.y, v.z].concat())
-        .map(f32::to_bits)
-        .collect()
+    let bits = |field: ParticleField| {
+        [field.positions, field.velocities]
+            .into_iter()
+            .flat_map(|v| [v.x, v.y, v.z])
+            .flatten()
+            .map(f32::to_bits)
+            .collect::<Vec<_>>()
+    };
+    let expected = bits(field);
+    assert!(
+        bits(shared_gust) == expected,
+        "gust shared across particles"
+    );
+    expected
 }
 
 #[test]

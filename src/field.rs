@@ -19,7 +19,13 @@ impl WindField {
     /// Evaluates the instantaneous wind vector at world position p and time t (seconds).
     #[inline]
     pub fn sample(&self, p: Vec3, t: f32) -> Vec3 {
-        self.sampler(t, |_, p| fbm3(p, 2))(p)
+        self.scattered(t)(p)
+    }
+
+    /// Scattered particles share the gust but rarely share lattice corners.
+    #[inline]
+    fn scattered(self, t: f32) -> impl Fn(Vec3) -> Vec3 {
+        self.sampler(t, |_, p| fbm3(p, 2))
     }
 
     /// Fix the time in seconds for a batch of nearby points. Pass `wind.at_time(t)`
@@ -35,20 +41,31 @@ impl WindField {
         self.sampler(t, |c, p| NOISE.with(|memo| memo[c].sample(p)))
     }
 
+    /// The parts of the field that depend on time but not on the position.
     #[inline]
-    fn sampler(self, t: f32, noise: impl Fn(usize, Vec3) -> f32) -> impl Fn(Vec3) -> Vec3 {
+    pub(crate) fn frozen(self, t: f32) -> FrozenWind {
         let phase = t * self.gust_frequency_hz * std::f32::consts::TAU;
         let gust =
             0.55 * phase.sin() + 0.30 * (phase * 1.73 + 1.1).sin() + 0.15 * (phase * 3.1).cos();
-        let offset = self.base_velocity * (t * 0.15);
         let dir = self.base_velocity.normalize_or_zero();
-        let velocity = self.base_velocity + dir * (gust * self.gust_amplitude);
+        FrozenWind {
+            velocity: self.base_velocity + dir * (gust * self.gust_amplitude),
+            offset: self.base_velocity * (t * 0.15),
+            scale: self.turbulence_scale,
+            turbulence: 0.35 * self.gust_amplitude,
+        }
+    }
+
+    // The GPU kernel in src/gpu/particles.wgsl repeats these operations. Change both.
+    #[inline]
+    fn sampler(self, t: f32, noise: impl Fn(usize, Vec3) -> f32) -> impl Fn(Vec3) -> Vec3 {
+        let air = self.frozen(t);
         move |p| {
-            let turb_p = p * self.turbulence_scale - offset;
+            let turb_p = p * air.scale - air.offset;
             let nx = noise(0, turb_p) * 2.0 - 1.0;
             let ny = noise(1, turb_p + Vec3::new(11.3, 4.7, -8.1)) * 2.0 - 1.0;
             let nz = noise(2, turb_p + Vec3::new(-5.2, 17.1, 3.4)) * 2.0 - 1.0;
-            velocity + Vec3::new(nx, ny * 0.35, nz) * (0.35 * self.gust_amplitude)
+            air.velocity + Vec3::new(nx, ny * 0.35, nz) * air.turbulence
         }
     }
 
@@ -62,6 +79,14 @@ impl WindField {
     }
 }
 
+/// A [WindField] at one instant.
+pub(crate) struct FrozenWind {
+    pub velocity: Vec3,
+    pub offset: Vec3,
+    pub scale: f32,
+    pub turbulence: f32,
+}
+
 /// Shoreline wave height and foam field combining directional swells and capillary ripples.
 #[derive(Debug, Clone, Copy)]
 pub struct WaveField {
@@ -71,11 +96,39 @@ pub struct WaveField {
     pub direction: Vec2,
 }
 
+/// Swells, ripples and foam at one instant. Build with [WaveField::at_time].
+#[derive(Debug, Clone, Copy)]
+pub struct WaveFrame {
+    amplitude: f32,
+    max_ripple: f32,
+    max_height: f32,
+    primary: Swell,
+    secondary: Swell,
+    ripple_offset: Vec2,
+    foam_offset: Vec2,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Swell {
+    direction: Vec2,
+    wave_number: f32,
+    phase_offset: f32,
+}
+
+impl Swell {
+    #[inline]
+    fn sine(&self, xz: Vec2) -> f32 {
+        // Folding the wave number into the direction changes the rounding.
+        (xz.dot(self.direction) * self.wave_number - self.phase_offset).sin()
+    }
+}
+
 /// The swell is cheap to evaluate. Defer the three octaves of ripple noise
 /// until we know that the water can affect the surface at this point.
 pub(crate) struct WaveHeight {
     swell: f32,
     amplitude: f32,
+    max_ripple: f32,
     ripple_coord: Vec2,
 }
 
@@ -85,8 +138,7 @@ impl WaveHeight {
 
     #[inline]
     pub(crate) fn upper_bound(&self) -> f32 {
-        // Centered fBM is in [-0.5, 0.5]. Leave headroom for rounding.
-        self.swell + self.amplitude.abs() * Self::RIPPLE_SCALE
+        self.swell + self.max_ripple
     }
 
     /// Pass [fbm2] or an equivalent memo with [Self::RIPPLE_OCTAVES] octaves.
@@ -98,54 +150,85 @@ impl WaveHeight {
 }
 
 impl WaveField {
+    /// Prepare the swells and texture offsets once for many queries at `t` seconds.
     #[inline]
-    fn phase(&self, xz: Vec2, t: f32) -> (Vec2, f32, f32) {
+    pub fn at_time(&self, t: f32) -> WaveFrame {
         let d = self.direction.normalize_or_zero();
         let k = std::f32::consts::TAU / self.wavelength.max(0.1);
-        let phase1 = xz.dot(d) * k - t * self.speed * k;
-        (d, k, phase1.sin())
+        let phase = t * self.speed * k;
+        // Centered fBM lies in [-0.5, 0.5]. Allow for roundoff and multiply
+        // in evaluation order, even when the amplitude is subnormal.
+        let max_ripple = 0.51 * self.amplitude.abs() * WaveHeight::RIPPLE_SCALE;
+        WaveFrame {
+            amplitude: self.amplitude,
+            max_ripple,
+            max_height: self.amplitude.abs() * (0.65 + 0.25) + max_ripple,
+            primary: Swell {
+                direction: d,
+                wave_number: k,
+                phase_offset: phase,
+            },
+            secondary: Swell {
+                direction: Vec2::new(d.x * 0.85 - d.y * 0.52, d.x * 0.52 + d.y * 0.85),
+                wave_number: k * 1.65,
+                phase_offset: phase * 1.25,
+            },
+            ripple_offset: d * (t * 0.6),
+            foam_offset: d * (t * 0.45),
+        }
     }
 
     /// Surface elevation without evaluating the foam texture during ray marching.
     #[inline]
     pub fn height(&self, xz: Vec2, t: f32) -> f32 {
-        self.height_sample(xz, t)
+        self.at_time(t).height(xz)
+    }
+
+    /// Foam intensity in [0, 1] for surface shading.
+    #[inline]
+    pub fn foam(&self, xz: Vec2, t: f32) -> f32 {
+        self.at_time(t).foam(xz)
+    }
+
+    /// Returns (surface_height_y, foam_intensity_0_1) at horizontal coordinate xz and time t.
+    pub fn sample(&self, xz: Vec2, t: f32) -> (f32, f32) {
+        let waves = self.at_time(t);
+        (waves.height(xz), waves.foam(xz))
+    }
+}
+
+impl WaveFrame {
+    /// Surface elevation at the frame time, with the same bits as [WaveField::height].
+    #[inline]
+    pub fn height(&self, xz: Vec2) -> f32 {
+        self.height_sample(xz)
             .evaluate(|p| fbm2(p, WaveHeight::RIPPLE_OCTAVES as u32))
     }
 
     /// No crest rises above this height at any point or time.
     #[inline]
     pub(crate) fn max_height(&self) -> f32 {
-        // Both swells and the ripple reach 0.65 + 0.25 + 0.175 of the amplitude.
-        self.amplitude.abs() * 1.25
+        self.max_height
     }
 
     #[inline]
-    pub(crate) fn height_sample(&self, xz: Vec2, t: f32) -> WaveHeight {
-        let (d, k, swell_sin) = self.phase(xz, t);
-        let phase2 = xz.dot(Vec2::new(d.x * 0.85 - d.y * 0.52, d.x * 0.52 + d.y * 0.85))
-            * (k * 1.65)
-            - t * self.speed * k * 1.25;
-        let swell = self.amplitude * (0.65 * swell_sin + 0.25 * phase2.sin());
+    pub(crate) fn height_sample(&self, xz: Vec2) -> WaveHeight {
+        let swell =
+            self.amplitude * (0.65 * self.primary.sine(xz) + 0.25 * self.secondary.sine(xz));
         WaveHeight {
             swell,
             amplitude: self.amplitude,
-            ripple_coord: xz * 1.4 - d * (t * 0.6),
+            max_ripple: self.max_ripple,
+            ripple_coord: xz * 1.4 - self.ripple_offset,
         }
     }
 
-    /// Foam intensity in [0, 1] for surface shading.
+    /// Foam intensity at the frame time, with the same bits as [WaveField::foam].
     #[inline]
-    pub fn foam(&self, xz: Vec2, t: f32) -> f32 {
-        let (d, _, swell_sin) = self.phase(xz, t);
-        let crest = smoothstep(0.35, 0.92, swell_sin * 0.5 + 0.5);
-        let foam_noise = fbm2(xz * 3.8 - d * (t * 0.45), 3);
+    pub fn foam(&self, xz: Vec2) -> f32 {
+        let crest = smoothstep(0.35, 0.92, self.primary.sine(xz) * 0.5 + 0.5);
+        let foam_noise = fbm2(xz * 3.8 - self.foam_offset, 3);
         (crest * smoothstep(0.42, 0.78, foam_noise)).clamp(0.0, 1.0)
-    }
-
-    /// Returns (surface_height_y, foam_intensity_0_1) at horizontal coordinate xz and time t.
-    pub fn sample(&self, xz: Vec2, t: f32) -> (f32, f32) {
-        (self.height(xz, t), self.foam(xz, t))
     }
 }
 
@@ -222,12 +305,26 @@ impl ParticleField {
         self.radii.is_empty()
     }
 
+    /// Rejects an invalid time step and component arrays of different lengths.
+    pub(crate) fn check_step(&self, dt: f32) -> Result<(), &'static str> {
+        if !dt.is_finite() || dt < 0.0 {
+            return Err("dt must be finite and nonnegative");
+        }
+        for field in [&self.positions, &self.velocities] {
+            if [field.x.len(), field.y.len(), field.z.len()] != [self.len(); 3] {
+                return Err("particle component lengths differ");
+            }
+        }
+        Ok(())
+    }
+
     /// Semi-implicit Euler advection under wind and gravity. For custom forces or
     /// fallible input validation use [Self::step_with]. This wrapper panics if a
     /// component length, time step or computed state is invalid.
     pub fn step(&mut self, wind: &WindField, gravity: Vec3, drag: f32, dt: f32, t: f32) {
+        let sample = wind.scattered(t);
         self.step_with(&CpuRayonBackend::new(), dt, |p, v| {
-            gravity + (wind.sample(p, t) - v) * drag
+            gravity + (sample(p) - v) * drag
         })
         .expect("invalid particle step");
     }
@@ -257,14 +354,7 @@ impl ParticleField {
         B: ComputeBackend + ?Sized,
         F: Fn(Vec3, Vec3) -> Vec3 + Send + Sync,
     {
-        if !dt.is_finite() || dt < 0.0 {
-            return Err("dt must be finite and nonnegative");
-        }
-        for field in [&self.positions, &self.velocities] {
-            if [field.x.len(), field.y.len(), field.z.len()] != [self.len(); 3] {
-                return Err("particle component lengths differ");
-            }
-        }
+        self.check_step(dt)?;
         if dt == 0.0 || self.is_empty() {
             return Ok(());
         }
@@ -467,6 +557,46 @@ mod tests {
             empty > 4000 && filled > 4000,
             "{empty} empty, {filled} filled"
         );
+    }
+
+    #[test]
+    fn prepared_waves_preserve_the_original_height_and_foam_bits() {
+        for (direction, wavelength, amplitude) in [
+            (Vec2::new(-0.35, -0.94), 4.6, 0.14),
+            (Vec2::new(1.7, -9.0), 0.02, -0.31),
+            (Vec2::ZERO, 3.0, 0.0),
+            (Vec2::X, 0.45, f32::from_bits(3)),
+        ] {
+            let field = WaveField {
+                amplitude,
+                wavelength,
+                speed: 1.4,
+                direction,
+            };
+            for t in [-1.5, 0.0, 4.25, 13.0, 29.9] {
+                let waves = field.at_time(t);
+                for i in -100..100 {
+                    let xz = Vec2::new(i as f32 * 0.39, 2.5 - i as f32 * 0.61);
+                    // Original pointwise formulas, independent of the prepared state.
+                    let d = direction.normalize_or_zero();
+                    let k = std::f32::consts::TAU / wavelength.max(0.1);
+                    let first = (xz.dot(d) * k - t * field.speed * k).sin();
+                    let second = xz
+                        .dot(Vec2::new(d.x * 0.85 - d.y * 0.52, d.x * 0.52 + d.y * 0.85))
+                        * (k * 1.65)
+                        - t * field.speed * k * 1.25;
+                    let swell = amplitude * (0.65 * first + 0.25 * second.sin());
+                    let ripple = (fbm2(xz * 1.4 - d * (t * 0.6), 3) - 0.5) * amplitude * 0.35;
+                    let crest = smoothstep(0.35, 0.92, first * 0.5 + 0.5);
+                    let noise = fbm2(xz * 3.8 - d * (t * 0.45), 3);
+                    let foam = (crest * smoothstep(0.42, 0.78, noise)).clamp(0.0, 1.0);
+                    assert_eq!(waves.height(xz).to_bits(), (swell + ripple).to_bits());
+                    assert_eq!(waves.foam(xz).to_bits(), foam.to_bits());
+                    assert!(swell + ripple <= waves.height_sample(xz).upper_bound());
+                    assert!((swell + ripple).abs() <= waves.max_height());
+                }
+            }
+        }
     }
 
     #[test]

@@ -175,6 +175,32 @@ impl RenderConfig {
     }
 }
 
+/// Geometry and shading at a single instant, shared by all rows of a render.
+/// A frame can borrow its [Scene] and own computed state such as displaced vertices.
+/// Both methods must give the same results regardless of ray order.
+pub trait SceneFrame: Sync {
+    /// Intersect one primary ray.
+    fn trace_primary(&self, ray: &Ray) -> Option<Hit>;
+
+    /// Shade the same hit or miss for Beauty and Clay.
+    fn shade_pair(&self, ray: &Ray, hit: Option<&Hit>) -> (Vec3, f32);
+}
+
+struct DirectFrame<'a, S: ?Sized> {
+    scene: &'a S,
+    time_sec: f32,
+}
+
+impl<S: Scene + ?Sized> SceneFrame for DirectFrame<'_, S> {
+    fn trace_primary(&self, ray: &Ray) -> Option<Hit> {
+        self.scene.trace_primary(ray, self.time_sec)
+    }
+
+    fn shade_pair(&self, ray: &Ray, hit: Option<&Hit>) -> (Vec3, f32) {
+        self.scene.shade_pair(ray, hit, self.time_sec)
+    }
+}
+
 /// Trait implemented by every procedural 3D scene in symplect3d.
 ///
 /// The split between `trace_primary` and `shade_pair` enforces
@@ -184,6 +210,18 @@ pub trait Scene: Send + Sync {
     fn name(&self) -> &'static str;
     fn description(&self) -> &'static str;
     fn camera(&self, time_sec: f32) -> Camera;
+
+    /// Called once by [try_render_dual] after validation, before dispatching rows.
+    /// Override to compute state shared by primary rays and shading. The default
+    /// calls [Self::trace_primary] and [Self::shade_pair] at [RenderConfig::time_sec].
+    /// Each render owns its frame, so the same scene can render several times
+    /// concurrently. Errors stop the render before tracing any rays.
+    fn prepare_frame(&self, cfg: RenderConfig) -> io::Result<Box<dyn SceneFrame + '_>> {
+        Ok(Box::new(DirectFrame {
+            scene: self,
+            time_sec: cfg.time_sec(),
+        }))
+    }
 
     /// Evaluates primary geometry intersection for a ray at time_sec.
     fn trace_primary(&self, ray: &Ray, time_sec: f32) -> Option<Hit>;
@@ -242,8 +280,8 @@ pub fn try_render_dual<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
     cfg: RenderConfig,
 ) -> io::Result<DualRenderOutput> {
     cfg.validate()?;
-    let time_sec = cfg.time_sec();
-    let cam = scene.camera(time_sec);
+    let frame = scene.prepare_frame(cfg)?;
+    let cam = scene.camera(cfg.time_sec());
     let offsets: Vec<_> = (0..cfg.samples)
         .map(|s| sample_offset(s, cfg.samples))
         .collect();
@@ -274,7 +312,7 @@ pub fn try_render_dual<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
                         "non-finite camera ray",
                     ));
                 }
-                let hit = scene.trace_primary(&ray, time_sec);
+                let hit = frame.trace_primary(&ray);
                 if let Some(h) = hit {
                     if !h.t.is_finite()
                         || h.t < 0.0
@@ -293,7 +331,7 @@ pub fn try_render_dual<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
                         };
                     }
                 }
-                let (rgb, luma) = scene.shade_pair(&ray, hit.as_ref(), time_sec);
+                let (rgb, luma) = frame.shade_pair(&ray, hit.as_ref());
                 beauty_acc += rgb.as_dvec3();
                 clay_acc += f64::from(luma);
             }

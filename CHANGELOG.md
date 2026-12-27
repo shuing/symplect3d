@@ -17,16 +17,30 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Tests compare the added mass with closed forms, terminal speed, sliding friction and free flight with theory, and mean speeds with three plates measured in water. They check that light discs flutter and heavy ones tumble, that steady wind never adds energy to the motion relative to it, and that the raw bits match between a serial backend and 1, 2 and 4 Rayon workers.
 - `sdf::sd_leaf_y` is the distance to a thin leaf with two pointed ends.
 - `examples/typhoon_leaves.rs` blows three kinds of leaves past a post, prints timings and state hashes, and renders Beauty and Clay.
+- `strand::Strands` simulates threads, hair and wires with pins, bending, wind, contact and friction. `strand::Fiber` has presets for hair, silk, cotton, wool and nylon in SI units, and `Fiber::solid` derives a round filament from its material. The drag depends on the Reynolds number, so fine fibers follow the wind more closely. Air velocity and colliders are closures, as for cloth.
+- Tests compare hanging stretch, cantilever sag, the catenary, the swing period of a heavy chain, terminal speed, the lean in steady wind and the slip of a thread over a rod with theory. They check that a storm does not stretch the threads, that strands do not affect each other, and that the raw bits match between a serial backend and 1, 2 and 4 Rayon workers.
+- `sdf::CapsuleTree` finds the nearest of thousands of capsules with a common radius. It returns the bits of a search through all of them. `Strands::segments` supplies the capsules.
+- `examples/thread_curtain.rs` blows five kinds of fiber against a ball, prints timings and state hashes, and renders Beauty and Clay.
+- `gpu::Gpu` runs WGSL kernels on Vulkan, Metal, DirectX 12 and OpenGL ES. It needs the new cargo feature `wgpu`, which is off by default. `Gpu::step_particles` and `Gpu::fbm3` return the bits of `ParticleField::step` and `math::fbm3`. `Gpu::kernel` and `Gpu::launch` run custom kernels.
+- `gpu::EXACT` computes IEEE 754 addition, subtraction, multiplication, division and square roots in WGSL from `u32` operations, because native `f32` results may differ between GPUs. Every device must reproduce CPU noise before `Gpu::open` returns it.
+- Tests compare the arithmetic, noise and particle steps with the CPU bit for bit on every adapter. They ran on two software drivers, lavapipe (Vulkan) and llvmpipe (OpenGL). No hardware GPU has been tested yet.
+- `examples/gpu_particles.rs` times particles on the CPU and the GPU and compares every position and velocity bit. `Gpu::check_particle_batch` checks device limits before allocation. In a build with the feature, `symplect3d info` lists the GPU adapters.
 - `SdfSample::union_bounded` accepts a conservative distance bound and a closure for an expensive field. Equal distances keep the first surface.
-- `math::Fbm2Memo` returns the bits of `fbm2` and reuses hashed lattice corners between nearby points, such as the steps of one ray.
+- `Scene::prepare_frame` builds a `SceneFrame` once per render. All rows share its geometry and shading state. The default delegates to the existing scene methods.
+- `sdf::CapsuleBatch` evaluates four equal-radius capsules together. A segment without a finite squared length makes every distance NaN, so it cannot hide its neighbors. `WaveField::at_time` prepares a `WaveFrame` for repeated height and foam queries.
+- `math::Fbm2Memo` returns the bits of `fbm2` for nearby points, such as the steps of one ray. It reuses hashed lattice corners and evaluates up to four octaves together.
 - `scripts/bench.py` times both scenes and fails if any PNG or QA report differs between runs, thread counts or two builds.
 - A fixed noise checksum and references without culling guard the output bits of v0.1.0.
 - Regression tests compare serial execution with 1, 2 and 4 Rayon workers. They cover both RGB buffers, surface IDs, unrounded depth bits and the raw state of particles after 40 turbulent steps.
 
 ### Changed
 
+- `sunset_pole_clouds` prepares wire sway and segments once for primary rays and shadows. `snow_shore_macro` shares wave directions, phase offsets and tighter height bounds across rays. It also evaluates ground noise octaves together and rules out distant boulders by depth alone. Compared with `4c081eb`, median CPU time fell about 15% for the pole and 17–18% for the shore at 640×360 with 1, 2 and 4 Rayon workers on Linux x86-64. Both scenes matched v0.1.0 bit for bit on the tested frames.
 - Both built-in scenes skip distance evaluations that cannot affect the nearest surface. The shoreline defers rock, wave and ripple evaluations. The pole scene skips distant wires, crossarms and the transformer.
 - Cloud density skips noise that cannot raise it above zero, and noise no longer calls the C library for `floor` on x86-64. Rendered output is unchanged from v0.1.0.
+- The cloth solver shares its yarn solver with the strands through a private module. Its state bits and speed are unchanged.
+- `ParticleField::step` computes the gust once per step. This reduced median CPU time by 7.5–8.9% for 20,000 particles over 40 steps with 1, 2 and 4 Rayon workers on Linux x86-64. All state bits match direct wind sampling.
+- Multi-pass GPU launches reuse one bind group, write directly to staging memory and skip state readback after rejection.
 - `op_smooth_union` skips the blend where the surfaces are too far apart for it, which saves about 5% of the CPU time of `snow_shore_macro`. Finite results are unchanged, and a NaN input now always gives NaN.
 - The README roadmap follows the GitHub milestones. v0.2.0 covers CPU speed and reproducibility, and `wgpu` compute moves to a later release.
 
@@ -35,6 +49,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - `CpuRayonBackend` could return a different error on each run if several items failed. It now returns the one with the lowest index, like the serial default.
 - `CloudField::density` filled clear air when `density_scale` was infinite.
 - `op_smooth_union` returned NaN next to a field at an infinite distance, so rays missed the whole scene.
+- `Gpu::launch` rejects kernels from another device, which could silently run a different kernel. It checks aligned buffer sizes and avoids wrapping shader indices at the largest item counts.
+- WGSL `from_u32` rounds the full unsigned range with a signed binary scale, including subnormal results. `neg` returns the same canonical NaN as the other arithmetic functions.
 
 ## [0.1.0] - 2026-12-27
 

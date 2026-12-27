@@ -60,6 +60,24 @@ EXIT CODES:
     ))
 }
 
+/// Names the adapters that GPU kernels could use. Rendering always runs on the CPU.
+fn gpu_adapters() -> String {
+    #[cfg(feature = "wgpu")]
+    {
+        let names: Vec<_> = symplect3d::gpu::Gpu::list()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        if names.is_empty() {
+            "none found".into()
+        } else {
+            names.join(", ")
+        }
+    }
+    #[cfg(not(feature = "wgpu"))]
+    "not searched, build with --features wgpu".into()
+}
+
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(ErrorKind::InvalidInput, message.into())
 }
@@ -105,6 +123,7 @@ fn run() -> io::Result<()> {
             print_line(format_args!("Worker threads : {}", caps.worker_threads))?;
             print_line(format_args!("CUDA required  : {}", caps.cuda_required))?;
             print_line(format_args!("Deterministic  : {}", caps.deterministic))?;
+            print_line(format_args!("GPU adapters   : {}", gpu_adapters()))?;
             print_line(format_args!("Built-in scenes: {}", names.join(", ")))?;
         }
         "list-scenes" if options.is_empty() => {

@@ -24,23 +24,26 @@
 | Rust / Cargo | `rustc 1.85.1` / `cargo 1.85.1` |
 | FFmpeg / FFprobe | `ffmpeg 7.1.6` / `ffprobe 7.1.6` |
 | Python / OpenCV / NumPy | `Python 3.13.5` / `OpenCV 5.1.0` (`opencv-python-headless 5.1.0.95`) / `NumPy 2.5.5` |
-| `CARGO_BUILD_JOBS=2 cargo test` | **106 passed, 0 failed** · 76 项库测试 + 19 项集成测试 + 11 项文档测试 · 0 编译警告 |
+| `CARGO_BUILD_JOBS=2 cargo test` | **131 passed, 0 failed** · 93 项库测试 + 24 项集成测试 + 14 项文档测试 · 0 编译警告 |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` (Clippy, rustdoc) |
 | `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py` | **11 passed, 0 failed** |
+| `cargo test --features wgpu --test gpu` | **8 passed, 0 failed** · 在 lavapipe 和 llvmpipe 上运行，未测试真实 GPU |
 | 风声 · `sunset_pole_clouds` · 3.00 s | `16.0 ms` · 48 kHz / 24-bit / stereo PCM WAV · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
 
 本次实测平台为 Linux x86_64。尚未在 Linux ARM64、macOS 或 Windows 上验证。
 
 ### 冒烟渲染 · 640×360 · 2 个 Rayon 线程
 
-使用发布构建，设置 `--pass both --frame 0 --frames 1 --fps 30 --samples 1` 和 `RAYON_NUM_THREADS=2`，取每个场景 10 次渲染耗时的中位数。`scripts/bench.py` 将当前构建与 v0.1.0 交替运行。CLI 计时包括渲染与几何哈希计算，随后再进行 QA 和 PNG 写入。共享 CPU 的负载会影响耗时。
+使用发布构建，设置 `--pass both --frame 0 --frames 1 --fps 30 --samples 1` 和 `RAYON_NUM_THREADS=2`，取每个场景 10 次渲染耗时的中位数。`scripts/bench.py` 将当前构建与 v0.1.0 交替运行。渲染耗时包括光线追踪、着色和几何哈希计算。CPU 时间是整个进程中所有线程使用的 CPU 时间之和，包括 QA 和 PNG 写入。共享主机的负载会影响耗时。
 
-在本机将 Rayon 线程数分别设为 1、2、4，每种设置各渲染 3 次。两个场景每次生成的两张 PNG 和 QA JSON 均与 v0.1.0（`4810ba3`）逐字节一致。
+在本机将 Rayon 线程数分别设为 1、2、4，每种设置各渲染 5 次。两个场景每次生成的两张 PNG 和 QA JSON 均与 v0.1.0（`4810ba3`）逐字节一致。
 
 | 指标 | `sunset_pole_clouds` | `snow_shore_macro` |
 | --- | --- | --- |
-| 渲染耗时 | `577.3 ms` | `1060.7 ms` |
-| 同次测量的 v0.1.0 渲染耗时 | `731.2 ms` | `1850.0 ms` |
+| 渲染耗时 | `431.4 ms` | `644.6 ms` |
+| 同次测量的 v0.1.0 渲染耗时 | `675.4 ms` | `1527.8 ms` |
+| CPU 时间 | `750.0 ms` | `1190.0 ms` |
+| 同次测量的 v0.1.0 CPU 时间 | `1225.0 ms` | `2920.0 ms` |
 | `total_pixels` | `230,400` | `230,400` |
 | `geometry_parity_mismatch_px` | `0 px` | `0 px` |
 | `clay_max_chroma_diff` | `0` | `0` |
@@ -122,7 +125,7 @@ python3 scripts/bench.py --baseline ../older/target/release/symplect3d --json ./
 
 脚本渲染两个场景，并在所有运行次数和线程数之间比较两张 PNG 与 QA JSON 的 SHA-256。指定 `--baseline` 时会交替运行两个构建，并检查两者的输出是否一致。脚本会输出渲染耗时的中位数和最小值，以及在共享主机上波动较小的 CPU 时间。退出码 `0` 表示输出全部一致，`1` 表示不一致或渲染失败，`2` 表示参数无效。
 
-在本机上，使用 `RUSTFLAGS="-C target-cpu=native"` 的构建输出了完全相同的文件，CPU 时间只减少 3%–5%，因此通常使用可移植的默认构建即可。
+在本机上，使用 `RUSTFLAGS="-C target-cpu=native"` 的构建与默认构建输出的文件完全一致。在 640×360 分辨率下使用 2 个线程，交替运行两种构建各 5 次，海岸场景的 CPU 时间中位数减少了 11.8%，电线杆场景没有变化。分发二进制文件时建议使用可移植的默认构建。
 
 ### 预览单帧硬切
 
@@ -147,6 +150,16 @@ RAYON_NUM_THREADS=2 cargo run --release --example cloth_drape -- 64 60 ./out/clo
 
 在这台共享主机上，64×64 顶点的布料每帧耗时中位数为 3.3～3.5 ms（16 个子步，包含风场噪声计算）。达到 65,536 个顶点的布料会使用 Rayon 工作线程。在 8 个 vCPU、平均负载约为 20 时，256×256 顶点的耗时中位数在单线程下为 54～79 ms，在 4 线程下为 33～148 ms，最快的一帧分别为 46 ms 和 26 ms。每个子步有三个短暂的并行阶段，都要等待最慢的线程，因此在繁忙的机器上请用单线程计算大块布料。
 
+### 线绳模拟
+
+```bash
+RAYON_NUM_THREADS=2 cargo run --release --example thread_curtain -- 200 45 ./out/threads 960 540 4
+```
+
+示例把羊毛、丝绸、棉、尼龙线和头发挂在横杆上，让风把它们吹向一个球。在同样的风中，头发比毛线飘得远得多。程序输出每种纤维每帧耗时的中位数和最小值以及状态哈希，改变线程数时哈希必须保持不变。指定输出目录后，还会把最后一帧渲染为 Beauty 和 Clay，写出 QA JSON，如果有任何一种纤维不可见则报错退出。比一个像素更细的纤维按一个像素的宽度绘制。参数依次为线的总数、帧数、可选的输出目录、宽度、高度和每像素采样数。内置场景目前还没有使用线绳。
+
+在这台共享主机上，2,000 根各有 49 个顶点的线推进一帧，耗时中位数在单线程下为 43～49 ms，2 线程为 26～43 ms，4 线程为 12～34 ms（16 个子步，包含风场噪声计算，每种纤维和线程数各运行 3 次）。最快的一帧分别为 42、21 和 11 ms。1、2、4 线程的状态哈希、PNG 和 QA JSON 完全一致。
+
 ### 皮肤着色
 
 ```bash
@@ -166,6 +179,26 @@ RAYON_NUM_THREADS=2 cargo run --release --example typhoon_leaves -- 600 30 ./out
 示例让枫叶、樟树叶和竹叶在 18 m/s 并伴有强阵风的风中飞过一根柱子。程序会输出每种叶子每帧耗时的中位数和最短值，以及原始状态的哈希，哈希不得随线程数变化。指定输出目录后，还会把最后一帧渲染为 Beauty 和 Clay，保存 QA JSON，如果画面中没有叶子则以失败退出。参数依次为叶子总数、帧数、可选的输出目录、宽度、高度和每像素采样数。内置场景目前还没有使用叶子。
 
 在这台共享主机上，10,000 片叶子推进一帧，无论线程数多少都消耗约 27 ms 的 CPU 时间（64 个子步，包含风场噪声计算）。默认的 16 个子步约为 9 ms。最快的一帧在单线程下为 12.7 ms，2 线程为 12.3 ms，4 线程为 3.5 ms。其他任务使 8 个 vCPU 的平均负载保持在 11 左右，因此每种线程数各 9 次运行的中位数波动很大，单线程为 21～35 ms，2 线程为 24～36 ms，4 线程为 7～25 ms。各线程数的状态哈希、PNG 和 QA JSON 完全一致。
+
+### 在 GPU 上运行内核
+
+```bash
+cargo run --release --features wgpu -- info
+RAYON_NUM_THREADS=2 cargo run --release --features wgpu --example gpu_particles -- 100000 30
+```
+
+启用 cargo 特性 `wgpu` 后，可通过 Vulkan、Metal、DirectX 12 或 OpenGL ES 进行 GPU 计算。该特性默认关闭，因此普通构建依然小巧，也不需要图形驱动。示例先在 CPU 上推进阵风中的雪花，再在 GPU 上做同样的计算。它会输出两者每步的耗时和原始状态哈希，只要有一位不同就会失败。参数依次为粒子数和步数。图像仍在 CPU 上渲染。
+
+如果没有 GPU，可以安装软件驱动（Debian 或 Ubuntu 上为 `mesa-vulkan-drivers`），并将第三个参数设为 `any`。运行以下命令可复现单线程 Vulkan 测试。
+
+```bash
+WGPU_BACKEND=vulkan LP_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
+  cargo run --release --features wgpu --example gpu_particles -- 20000 20 any
+```
+
+将 20,000 个粒子推进 20 步后，CPU 和 Mesa 25.0.7 的两种软件驱动在 1、2、4 个线程下都得到相同的状态哈希 `bc81b0a03c94d436`。示例逐位比较位置和速度，包括零的符号位。单线程下每步实际耗时的中位数为 Rust 3.48 ms（10 次）、lavapipe（Vulkan）14.01 ms 和 llvmpipe（OpenGL）13.65 ms（各 5 次，含数据传输）。两种驱动均在 CPU 上运行。真实 GPU 的性能尚未验证。
+
+`ParticleField::step` 每步只计算一次随时间变化的阵风分量，供所有粒子共享。将 20,000 个粒子推进 40 步时，与逐粒子计算相比，1、2、4 个线程下的 CPU 时间中位数降低了 7.5%～8.9%（每种线程数交替运行两个版本，各 7 次）。实际耗时随主机负载波动。
 
 ### 合成自然环境音并编码预览视频
 
@@ -192,7 +225,7 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 
 | 命令 | 选项 | 输出 |
 | --- | --- | --- |
-| `info` | — | 版本、后端、线程数和 CUDA 需求 |
+| `info` | — | 版本、后端、线程数和 CUDA 需求；启用特性 `wgpu` 时还会列出 GPU 适配器 |
 | `list-scenes` | — | 场景名称和描述 |
 | `render` | `--scene`, `--pass`, `--width`, `--height`, `--frame`, `--frames`, `--fps`, `--samples`, `--out`, `--qa-json` | PNG 序列与可选的 QA 报告 |
 | `audio` | `--scene`, `--duration`, `--out` | 48 kHz / 24-bit / stereo WAV |
@@ -232,17 +265,31 @@ fn main() -> std::io::Result<()> {
 
 ## 4. 架构与核心不变量（AI 智能体契约）
 
-`ComputeBackend::try_for_each_mut` 在互不重叠的图像行或粒子数据块上调度 CPU 内核。如果有多项失败，无论线程数是多少，都会返回索引最小的错误。`ParticleField::step_with` 接受自定义加速度函数，先更新速度再更新位置。任何更新出现非有限值时都会保留原状态。GPU 实现还需要设备缓冲区和 WGSL 内核。
+`ComputeBackend::try_for_each_mut` 在互不重叠的图像行或粒子数据块上调度 CPU 内核。如果有多项失败，无论线程数是多少，都会返回索引最小的错误。`ParticleField::step_with` 接受自定义加速度函数，先更新速度再更新位置。任何更新出现非有限值时都会保留原状态。这些闭包只在 CPU 上运行。GPU 内核用 WGSL 编写，并通过 `gpu::Gpu` 启动。
+
+重写 `Scene::prepare_frame` 后，每次渲染在配置验证通过后只构建一次 `render::SceneFrame`。将 `cfg.time_sec()` 对应的状态保存在帧中，即可并发渲染同一场景的不同时间点。默认实现调用原有的场景方法。电线杆场景用 `sdf::CapsuleBatch` 同时计算四段半径相同的电线的距离。海岸场景通过 `WaveField::at_time` 预先计算涌浪方向和相位偏移，在查询波高和泡沫时复用。
 
 使用 `sdf::SdfSample::union_bounded` 时，如果距离下界大于或等于当前距离，就会跳过开销较大的场求值。计算下界时要考虑运动和程序化位移。如果下界可能超过实际距离，请使用 `union`。
 
-沿光线计算低频二维噪声时，在 `trace_primary` 中为每条光线创建一个 `math::Fbm2Memo`。结果与 `fbm2` 逐位一致，在离开当前晶格单元之前会复用已计算的角点值。如果大多数步进都会切换单元，直接使用 `fbm2` 更快。
+沿光线计算低频二维噪声时，在 `trace_primary` 中为每条光线创建一个 `math::Fbm2Memo`。结果与 `fbm2` 逐位一致。它最多同时计算四个倍频，并在离开当前晶格单元之前复用已计算的角点值。如果大多数步进都会切换单元，直接使用 `fbm2` 更快。
 
-`cloth::Cloth` 模拟一块由 `cloth::Fabric` 制成的矩形布料。预设 `SILK`、`LINEN`、`COTTON` 和 `WOOL` 使用有代表性的 SI 单位数值，与网格分辨率无关，`Fabric::wet` 可以打湿任何面料。`Cloth::step_with` 以闭包形式接收风速和碰撞体，因此可以直接传入 `WindField::sample` 和任意场景 SDF。每个子步用直接解法沿整根纱线求解拉伸和弯曲，剪切只做一次高斯-赛德尔迭代。求解器以固定的 8 根纱线为一块，并且只使用精确舍入的运算，因此线程数不会改变任何一位结果。计算失败时保留原状态。布料不处理自碰撞，碰撞体在一个步长内视为静止。
+`cloth::Cloth` 模拟一块由 `cloth::Fabric` 制成的矩形布料。预设 `SILK`、`LINEN`、`COTTON` 和 `WOOL` 使用有代表性的 SI 单位数值，与网格分辨率无关，`Fabric::wet` 可以打湿任何面料。`Cloth::step_with` 以闭包形式接收风速和碰撞体，因此可以直接传入 `WindField::sample` 和任意场景 SDF。每个子步用直接解法沿整根纱线求解拉伸和弯曲，剪切只做一次高斯-赛德尔迭代。求解器以固定的 8 根纱线为一块，并且只使用精确舍入的运算，因此线程数不会改变任何一位结果。计算失败时保留原状态。布料不处理自碰撞，碰撞体在一个步长内视为静止。强风中请增大 `substeps`，否则纱线会拉伸过度。在平均 5 m/s 的阵风中，一块 41×41 顶点、边长 1 m 的布在默认的 16 个子步下最多拉伸 32%，64 个子步下最多拉伸 14%。
+
+`strand::Strands` 模拟由同一种 `strand::Fiber` 构成的线、头发和金属丝。预设 `HAIR`、`SILK`、`COTTON`、`WOOL` 和 `NYLON` 使用有代表性的 SI 单位数值，`Fiber::solid` 可根据直径、密度和杨氏模量得出实心圆形细丝的参数。各根线的长度可以不同，但顶点数相同。`Strands::step_with` 以闭包形式接收风速和碰撞体，并用与布料相同的直接解法求解拉伸和弯曲。线段在一个子步内可能转过很大角度，因此拉伸求解会反复进行，直到每段的长度或张力误差都在 1% 以内。暴风中残留的误差由最后的几何修正加以限制。长 0.7 m、49 个顶点的线在 16 个子步下，在平均 5 m/s 和 30 m/s 的阵风中最多拉伸 2.1%。被 5 m/s 的风吹到球上时，个别线段会短暂拉伸至多 12%，64 个子步时为 3%。空气作用力按圆柱的阻力计算，阻力系数随雷诺数变化。求解器以固定的 8 根线为一组，并且只使用精确舍入的运算，因此线程数不会改变任何一位结果。计算失败时保留原状态。只有顶点会与碰撞体接触，因此线段要比所缠绕的曲面短得多。线绳不处理扭转、静止时的卷曲和相互碰撞。
+
+绘制线绳时，将 `Strands::segments` 传给 `sdf::CapsuleTree`。它能在数千个半径相同的胶囊体中找到最近的一个，返回的距离与逐一检查全部胶囊体的结果逐位相同。如果其他表面更近，`CapsuleTree::distance_below` 会跳过树的大部分。
 
 `subsurface::Subsurface` 用于半透明物体，替代 `LightingRig::shade_beauty` 中的漫反射项。每种材质只需创建一次，不要逐像素创建。`subsurface::Skin` 根据黑色素、血液、血氧饱和度和表皮厚度生成各层，并提供预设 `LIGHT`、`MEDIUM` 和 `DARK`。`Subsurface::new` 也接受以 SI 单位描述的任意 `Layer` 组合，例如蜡。它按空间频率求解扩散方程并保存两张查找表，因此 `Subsurface::shade` 只需查表。场景长度必须以米为单位。法线和平均曲率用 `sdf::normal_and_curvature` 计算，厚度用 `sdf::path_inside` 沿内法线方向计算。不要把物体自身的阴影计入 `shadow`，否则会截断越过明暗交界线的光。与穿过相同各层的随机游走相比，平坦的浅色皮肤偏亮 4–9%。球体受光面在半径 10 mm 时误差不超过 5%，半径 4 mm 时红色偏暗 9–22%。
 
 `leaf::Leaves` 模拟由同一种 `leaf::Leaf` 组成的一群叶子，每片叶子都是具有六个自由度的椭圆形刚性薄板。预设 `MAPLE`、`GINKGO`、`CAMPHOR` 和 `BAMBOO` 使用有代表性的 SI 单位数值。`Leaves::step_with` 与布料一样，以闭包形式接收风速和碰撞体。叶子位置分散，因此请传入 `WindField::sample`，不要使用 `at_time`。空气作用力采用 Andersen、Pesavento 和 Wang（2005）的准定常模型，并扩展到三维，包含椭圆盘的附加质量。轻的圆盘会左右飘摆，重的圆盘会翻滚下落。与在水中实测的三种铝板相比，横向平均速度相差在 20% 以内，下沉速度和转速相差在两倍以内。默认每帧 16 个子步适合约 10 m/s 以内的风。在暴风中请使用 64 个子步，否则轻的叶子翻滚得太慢。求解器以固定的每组八片叶子为单位计算，只使用精确舍入的运算，因此线程数不会改变任何一位。步进失败时状态保持不变。不模拟叶片弯曲、涡脱落和叶子之间的碰撞。`Leaves::to_blade` 把世界坐标转换到叶片坐标系，可以在其中用 `sdf::sd_leaf_y` 或其他 SDF 赋予叶子形状。
+
+`gpu::Gpu` 用于运行 WGSL 内核，需要启用 cargo 特性 `wgpu`。`Gpu::open` 选择硬件 GPU，并在使用前将 1,024 个点的噪声与 CPU 结果核对。如果没有符合条件的 GPU，它会返回错误，调用方可以改用 CPU 得到相同的位。`Gpu::step_particles` 与 `ParticleField::step` 逐位一致。粒子在各步之间保留在 GPU 上，因此应一次传入多个时刻。`Gpu::fbm3` 可批量计算大量点的噪声。
+
+对于大批量计算，请先用 `Gpu::check_particle_batch(particles, steps)` 检查设备的大小限制，再分配粒子和时间数组。若某一步被拒绝，请在重试前检查输入。CPU 的 `ParticleField::step` 遇到无效更新会触发 panic。
+
+用 `Gpu::kernel` 编译自定义 WGSL 模块，然后在**同一个 `Gpu` 实例**上调用 `Gpu::launch`。当元素数和轮数都大于零时，至少传入一个数据字，并确保所有读写都在数组范围内。每个元素只能写入其他元素既不读取也不写入的字。如果内核拒绝了某些元素，错误会给出首个失败轮次中编号最小的元素，输入保持不变。
+
+如果内核的结果需要逐位一致，请勿使用 WGSL 原生的 `f32` 运算。WGSL 允许驱动自行决定是否将次正规数清零、是否融合乘法与加法，以及向哪个方向舍入。`gpu::EXACT` 模块只用 `u32` 运算实现 IEEE 754 的加减乘除和平方根，而 `u32` 运算在任何 GPU 上都只有一个结果。代价是每次 `f32` 运算需要几十次整数运算。`gpu::NOISE` 也以它为基础。WGSL 文件按相同顺序重复 `math::fbm3`、`WindField` 和 `ParticleField::step` 的运算，修改时两边必须同步。
 
 ### 模块地图
 
@@ -252,11 +299,15 @@ fn main() -> std::io::Result<()> {
 | `src/backend.rs` | `ComputeBackend` Trait 与 `CpuRayonBackend`（CPU） |
 | `src/math.rs` | `Ray`、`Aabb`、确定性 PCG 哈希、2D/3D 噪声与 fBM、`Vec3SoA` |
 | `src/camera.rs` | 物理针孔 `Camera` 与平滑 `OrbitTrajectory` 轨道轨迹 |
-| `src/sdf.rs` | 可组合 SDF 图元、平滑布尔运算、球体追踪、四面体法线、曲率、厚度、软阴影 |
+| `src/sdf.rs` | 可组合 SDF 图元、胶囊体树、平滑布尔运算、球体追踪、四面体法线、曲率、厚度、软阴影 |
 | `src/field.rs` | 借鉴 Warp 设计的物理场 `WindField`、`WaveField`、`CloudField`、SoA `ParticleField` |
 | `src/cloth.rs` | 面料预设 `Fabric` 与 XPBD 求解器 `Cloth`（固定点、风阻、SDF 接触与摩擦） |
+| `src/strand.rs` | 纤维预设 `Fiber` 与线绳和头发的求解器 `Strands`（固定点、风阻、SDF 接触与摩擦） |
+| `src/yarn.rs` | 每次求解 8 根纱线拉伸和弯曲的私有求解器，由布料和线绳共用 |
 | `src/leaf.rs` | 叶片预设 `Leaf` 与风中薄板的刚体求解器 `Leaves`（SDF 接触与摩擦） |
 | `src/subsurface.rs` | 皮肤色素 `Skin`、多层扩散求解器 `Subsurface` 与半透明物体着色 |
+| `src/gpu.rs` | 特性 `wgpu`：带逐位核对的 GPU 选择 `Gpu`、内核 `Kernel` 的运行、批量噪声和粒子更新 |
+| `src/gpu/*.wgsl` | 基于 `u32` 的精确 `f32` 运算、噪声、粒子更新，以及每个内核共用的框架 |
 | `src/material.rs` | PBR 着色、程序化风化材质（混凝土、锈蚀钢、雪、湿沙）、`LightingRig` 与大气透视 |
 | `src/color.rs` | 线性 Rec.709 → sRGB 色彩管线、类 AgX 电影色调映射、零色偏 Clay 量化与三角抖动 |
 | `src/render.rs` | 锁步双通道 `try_render_dual` / `render_dual`、`TimelineSchedule`（1 帧 Beauty⇔Clay 硬切）、PNG 与分屏输出 |
@@ -264,15 +315,17 @@ fn main() -> std::io::Result<()> {
 | `src/qa.rs` | Rust 原生对齐/色偏/亮度校验器与 JSON 报告导出 |
 | `src/scenes/` | 可直接运行的内置场景（`sunset_pole_clouds`、`snow_shore_macro`） |
 | `examples/cloth_drape.rs` | 让四种布料落到球上，输出耗时与状态哈希，并写出 OBJ 网格 |
+| `examples/thread_curtain.rs` | 把五种纤维吹向一个球，输出耗时与状态哈希，并渲染为 Beauty 和 Clay |
 | `examples/typhoon_leaves.rs` | 让三种叶子飞过柱子，输出耗时与状态哈希，并渲染为 Beauty 和 Clay |
 | `examples/skin_fingers.rs` | 在侧光下将四根不同肤色的手指渲染为 Beauty 和 Clay |
+| `examples/gpu_particles.rs` | 分别在 CPU 和 GPU 上推进粒子，输出耗时与状态哈希，结果不同则失败 |
 | `scripts/qa_diagnostics.py` | OpenCV（`cv2`）定量质检与诊断图生成工具 |
 | `scripts/bench.py` | 渲染性能测试，并逐字节检查不同运行次数、线程数和构建之间的可复现性 |
 | `tests/`, `scripts/test_*.py` | Rust 集成测试、OpenCV 与性能测试脚本的回归测试 |
 
 ### 核心不变量
 
-1. **C1 · 几何**　每个采样点只调用一次 `Scene::trace_primary`，由 `Scene::shade_pair` 共享求交结果。单次采样使用像素中心，4 次采样使用 2×2 网格，其余采样数使用以 2 和 3 为底的确定性 Halton 序列。
+1. **C1 · 几何**　每个采样点只调用一次 `SceneFrame::trace_primary`，由 `SceneFrame::shade_pair` 共享求交结果。单次采样使用像素中心，4 次采样使用 2×2 网格，其余采样数使用以 2 和 3 为底的确定性 Halton 序列。
 2. **C2 · Clay**　`clay_to_u8` 在抖动和量化后写入 `[v, v, v]`，确保每个像素都满足 `R == G == B`。
 3. **C3 · 时间轴**　`TimelineSchedule::is_clay_frame` 每帧选择一个完整通道，切换时不混合。
 4. **C4 · 高光**　`tonemap_agx` 在 sRGB 编码前平滑压缩高光，`triangular_dither` 减少渐变色带。
@@ -293,14 +346,15 @@ fn main() -> std::io::Result<()> {
 - 在开始 900 帧 4K 渲染前，先以 640×360 或 960×540 检查第 0、270、450、780 帧以及每次切换前后的画面。
 - 在共享主机上设置 `CARGO_BUILD_JOBS=2` 与 `RAYON_NUM_THREADS=2`。每个任务使用独立输出目录，Linux 上可用 `flock` 串行执行高负载渲染。
 - 在相同设置下对比 `geometry_hash`。它只记录每个像素首次采样的表面 ID 和深度，在这两个场景中深度按 0.1 mm 取整。哈希一致只能验证这部分数据。
-- 运行 `cargo test --test render serial_and_rayon`，将 1、2、4 个 Rayon 线程的渲染和粒子更新结果与串行结果对比，检查两个通道的 RGB 缓冲区、表面 ID、取整前的深度以及粒子的位置和速度是否逐位一致。布料、皮肤和叶子分别用 `cargo test --test cloth`、`cargo test --test subsurface` 和 `cargo test --test leaf` 做同样的检查。
+- 运行 `cargo test --test render serial_and_rayon`，将 1、2、4 个 Rayon 线程的渲染和粒子更新结果与串行结果对比，检查两个通道的 RGB 缓冲区、表面 ID、取整前的深度以及粒子的位置和速度是否逐位一致。布料、线绳、皮肤和叶子分别用 `cargo test --test cloth`、`cargo test --test strand`、`cargo test --test subsurface` 和 `cargo test --test leaf` 做同样的检查。
+- 运行 `cargo test --features wgpu --test gpu`，在本机的每个适配器上检查 GPU 内核与 CPU 的结果是否逐位一致。没有适配器时会跳过这些测试；设置 `SYMPLECT3D_REQUIRE_GPU=1` 后则会失败。
 - 收到 `NEEDS_FIX` 时，定位具体帧，补充回归测试并重新渲染。检查报告与原尺寸裁剪图后再标记 `PASS`。
 
 ## 6. 路线图
 
 - **v0.1.0** 提供 CPU 渲染器、物理场、两个场景、音频、时间轴 CLI、OpenCV 诊断和三语文档。
 - **v0.2.0** 专注于提升 CPU 性能和逐位可复现性（[#1](https://github.com/tuzuminami/symplect3d/issues/1)）。
-- **后续版本** 计划加入布料渲染、线绳与水气球（[#2](https://github.com/tuzuminami/symplect3d/issues/2)），皮肤、黏液与液膜（[#3](https://github.com/tuzuminami/symplect3d/issues/3)），带联动声音的惊鹿以及内置场景中的叶子（[#4](https://github.com/tuzuminami/symplect3d/issues/4)），以及支持 Metal、Vulkan 和 DirectX 12 的跨厂商 `wgpu`/WGSL 计算后端（[#5](https://github.com/tuzuminami/symplect3d/issues/5)）。流体网格、刚体接触求解器和场景图序列化仍在计划之中。布料和叶子的求解器以及皮肤着色已可在 `main` 分支使用。
+- **后续版本** 计划加入布料渲染与水气球（[#2](https://github.com/tuzuminami/symplect3d/issues/2)），皮肤、黏液与液膜（[#3](https://github.com/tuzuminami/symplect3d/issues/3)），带联动声音的惊鹿以及内置场景中的叶子（[#4](https://github.com/tuzuminami/symplect3d/issues/4)），以及基于 `wgpu`/WGSL 的更多 GPU 内核和 GPU 渲染（[#5](https://github.com/tuzuminami/symplect3d/issues/5)）。流体网格、刚体接触求解器和场景图序列化仍在计划之中。布料、线绳和叶子的求解器、皮肤着色以及首批 GPU 内核已可在 `main` 分支使用。
 
 ## 参与贡献
 

@@ -18,6 +18,16 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py
 ```
 
+GPU code is behind the cargo feature `wgpu`, so check it separately. The tests need a graphics driver. Mesa's lavapipe (`mesa-vulkan-drivers` on Debian and Ubuntu) works without a GPU.
+
+```bash
+cargo clippy --all-targets --features wgpu -- -D warnings
+SYMPLECT3D_REQUIRE_GPU=1 cargo test --features wgpu
+RUSTDOCFLAGS="-D warnings" cargo doc --features wgpu --no-deps
+```
+
+Without a driver, omit `SYMPLECT3D_REQUIRE_GPU=1`. The dispatch and buffer limit tests still run. Use `WGPU_BACKEND=vulkan`, `gl`, `metal` or `dx12` to isolate one API when investigating a failure.
+
 On a shared machine, limit the load with `CARGO_BUILD_JOBS=2` and `RAYON_NUM_THREADS=2`.
 
 ## Smoke renders
@@ -54,6 +64,7 @@ Keep an optimization only if it lowers the CPU time. If a change alters the outp
 - **Cuts take one frame.** The timeline never blends the two passes.
 - **Output is deterministic.** The same settings produce the same image at any thread count.
 - **The engine is portable.** Do not add CUDA or other vendor-specific dependencies.
+- **GPU kernels match the CPU.** The files in `src/gpu/` repeat CPU code operation by operation. Change both sides together and use `gpu::EXACT` instead of native `f32`.
 
 Add a regression test with each bug fix. If a change affects a measured value or a test count, update all three READMEs.
 

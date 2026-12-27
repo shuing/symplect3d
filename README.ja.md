@@ -24,23 +24,26 @@
 | Rust / Cargo | `rustc 1.85.1` / `cargo 1.85.1` |
 | FFmpeg / FFprobe | `ffmpeg 7.1.6` / `ffprobe 7.1.6` |
 | Python / OpenCV / NumPy | `Python 3.13.5` / `OpenCV 5.1.0` (`opencv-python-headless 5.1.0.95`) / `NumPy 2.5.5` |
-| `CARGO_BUILD_JOBS=2 cargo test` | **106 passed, 0 failed** · ライブラリテスト 76 件 + 統合テスト 19 件 + ドキュメントテスト 11 件 · コンパイル警告 0 件 |
+| `CARGO_BUILD_JOBS=2 cargo test` | **131 passed, 0 failed** · ライブラリテスト 93 件 + 統合テスト 24 件 + ドキュメントテスト 14 件 · コンパイル警告 0 件 |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` (Clippy, rustdoc) |
 | `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py` | **11 passed, 0 failed** |
+| `cargo test --features wgpu --test gpu` | **8 passed, 0 failed** · lavapipe と llvmpipe で実行、実機の GPU は未検証 |
 | 風の環境音 · `sunset_pole_clouds` · 3.00 s | `16.0 ms` · 48 kHz / 24-bit / stereo PCM WAV · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
 
 今回の実測環境は Linux x86_64 です。Linux ARM64、macOS、Windows は未検証です。
 
 ### スモークレンダリング · 640×360 · Rayon 2 スレッド
 
-リリースビルドで `--pass both --frame 0 --frames 1 --fps 30 --samples 1`、`RAYON_NUM_THREADS=2` を指定し、各シーンを 10 回描画した中央値を示します。`scripts/bench.py` で v0.1.0 と交互に計測しました。CLI の計測範囲はレンダリングから形状ハッシュ算出までです。QA と PNG 出力は計測後に行います。所要時間は CPU の負荷で変動します。
+リリースビルドで `--pass both --frame 0 --frames 1 --fps 30 --samples 1`、`RAYON_NUM_THREADS=2` を指定し、各シーンを 10 回描画した中央値を示します。`scripts/bench.py` で v0.1.0 と交互に計測しました。レンダリング時間はレイの追跡、シェーディング、形状ハッシュの算出を含みます。CPU 時間は QA と PNG 出力を含むプロセス全体で全スレッドが使った時間の合計です。所要時間は共有環境の負荷で変動します。
 
-同じ環境で Rayon のスレッド数を 1、2、4 に設定して各 3 回描画しました。どちらのシーンも、両パスの PNG と QA JSON が毎回 v0.1.0（`4810ba3`）とバイト単位で一致しました。
+同じ環境で Rayon のスレッド数を 1、2、4 に設定して各 5 回描画しました。どちらのシーンも、両パスの PNG と QA JSON が毎回 v0.1.0（`4810ba3`）とバイト単位で一致しました。
 
 | 指標 | `sunset_pole_clouds` | `snow_shore_macro` |
 | --- | --- | --- |
-| レンダリング時間 | `577.3 ms` | `1060.7 ms` |
-| 同時に計測した v0.1.0 のレンダリング時間 | `731.2 ms` | `1850.0 ms` |
+| レンダリング時間 | `431.4 ms` | `644.6 ms` |
+| 同時に計測した v0.1.0 のレンダリング時間 | `675.4 ms` | `1527.8 ms` |
+| CPU 時間 | `750.0 ms` | `1190.0 ms` |
+| 同時に計測した v0.1.0 の CPU 時間 | `1225.0 ms` | `2920.0 ms` |
 | `total_pixels` | `230,400` | `230,400` |
 | `geometry_parity_mismatch_px` | `0 px` | `0 px` |
 | `clay_max_chroma_diff` | `0` | `0` |
@@ -122,7 +125,7 @@ python3 scripts/bench.py --baseline ../older/target/release/symplect3d --json ./
 
 両シーンを描画し、2 枚の PNG と QA JSON の SHA-256 をすべての実行とスレッド数で比較します。`--baseline` を指定すると 2 つのビルドを交互に実行し、ビルド間の一致も確認します。レンダリング時間の中央値と最小値に加え、共有環境でも変動が小さい CPU 時間を表示します。終了コードは出力がすべて一致すれば `0`、不一致や描画の失敗が `1`、引数の誤りが `2` です。
 
-この環境では `RUSTFLAGS="-C target-cpu=native"` を付けたビルドも同じファイルを出力し、CPU 時間の削減は 3〜5% でした。通常は移植性のある標準ビルドで十分です。
+この環境では `RUSTFLAGS="-C target-cpu=native"` を付けても標準ビルドと同じファイルが得られました。640×360、2 スレッドで各ビルドを交互に 5 回ずつ実行したところ、CPU 時間の中央値は海岸で 11.8% 短縮し、電柱では変わりませんでした。バイナリの配布には移植性のある標準ビルドを使ってください。
 
 ### 1 フレームのハードカットを確認
 
@@ -147,6 +150,16 @@ RAYON_NUM_THREADS=2 cargo run --release --example cloth_drape -- 64 60 ./out/clo
 
 この共有環境では、64×64 頂点の布の計算時間は 1 フレームあたり中央値で 3.3～3.5 ms でした（16 サブステップ、風のノイズ計算を含む）。65,536 頂点以上の布は Rayon のワーカーで計算します。8 vCPU でロードアベレージが 20 前後のとき、256×256 頂点の中央値は 1 スレッドで 54～79 ms、4 スレッドで 33～148 ms でした。最短のフレームはそれぞれ 46 ms と 26 ms です。各サブステップに 3 回ある短い並列処理が最も遅いワーカーを待つため、混雑したマシンでは大きな布も 1 スレッドで実行してください。
 
+### 糸のシミュレーション
+
+```bash
+RAYON_NUM_THREADS=2 cargo run --release --example thread_curtain -- 200 45 ./out/threads 960 540 4
+```
+
+羊毛、絹、綿、ナイロンの糸と髪の毛を横棒から吊るし、風で球に吹きつけます。同じ風でも、髪の毛は毛糸よりずっと大きくなびきます。繊維ごとに 1 フレームあたりの時間の中央値と最短値、状態のハッシュを表示します。ハッシュはスレッド数を変えても同じです。出力先を指定すると、最後のフレームを Beauty と Clay に描画して QA JSON も書き出し、見えない種類の繊維があれば失敗します。1 画素より細い繊維は 1 画素の太さで描きます。引数は糸の総数、フレーム数、出力先（省略可）、幅、高さ、1 画素あたりのサンプル数です。組み込みシーンではまだ糸を使いません。
+
+この共有環境では、49 頂点の糸 2,000 本を 1 フレーム進める時間の中央値は、1 スレッドで 43～49 ms、2 スレッドで 26～43 ms、4 スレッドで 12～34 ms でした（16 サブステップ、風のノイズ計算を含む。繊維とスレッド数ごとに 3 回計測）。最短のフレームは順に 42 ms、21 ms、11 ms です。状態のハッシュ、PNG、QA JSON は 1、2、4 スレッドで一致しました。
+
 ### 皮膚のシェーディング
 
 ```bash
@@ -166,6 +179,26 @@ RAYON_NUM_THREADS=2 cargo run --release --example typhoon_leaves -- 600 30 ./out
 突風を伴う風速 18 m/s の風で、カエデ、クスノキ、竹の葉を柱のわきへ吹き飛ばします。種類ごとに 1 フレームあたりの計算時間の中央値と最短、状態のハッシュを表示します。ハッシュはスレッド数によって変わってはなりません。出力先を指定すると、最後のフレームを Beauty と Clay に描画して QA JSON も保存し、葉が 1 画素も写っていなければ失敗として終了します。引数は葉の総数、フレーム数、出力先（省略可）、幅、高さ、1 画素あたりのサンプル数です。組み込みシーンではまだ葉を使いません。
 
 この共有環境では、1 万枚の葉を 1 フレーム進めるのに、スレッド数によらず CPU 時間で約 27 ms かかりました（64 サブステップ、風のノイズ計算を含む）。既定の 16 サブステップでは約 9 ms でした。最短のフレームは 1 スレッドで 12.7 ms、2 スレッドで 12.3 ms、4 スレッドで 3.5 ms です。8 vCPU に対してロードアベレージが 11 前後と混雑していたため、スレッド数ごとに 9 回測った中央値は 1 スレッドで 21～35 ms、2 スレッドで 24～36 ms、4 スレッドで 7～25 ms と大きくばらつきました。状態のハッシュ、PNG、QA JSON はどのスレッド数でも一致しました。
+
+### GPU でのカーネル実行
+
+```bash
+cargo run --release --features wgpu -- info
+RAYON_NUM_THREADS=2 cargo run --release --features wgpu --example gpu_particles -- 100000 30
+```
+
+cargo の feature `wgpu` を有効にすると、Vulkan、Metal、DirectX 12、OpenGL ES を通じて GPU で計算できます。既定では無効なので、通常のビルドは小さいままで、グラフィックスドライバも不要です。この例は、突風の中の雪を CPU で進めた後、同じ計算を GPU で行います。それぞれの 1 ステップあたりの所要時間と状態のハッシュを表示し、1 ビットでも違えば失敗します。引数は粒子数とステップ数です。画像の描画は引き続き CPU で行います。
+
+GPU がない環境では、ソフトウェアドライバ（Debian や Ubuntu では `mesa-vulkan-drivers`）を導入し、3 番目の引数に `any` を指定します。Vulkan での 1 スレッドの検証は次のコマンドで再現できます。
+
+```bash
+WGPU_BACKEND=vulkan LP_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
+  cargo run --release --features wgpu --example gpu_particles -- 20000 20 any
+```
+
+20,000 粒子を 20 ステップ進めた結果、CPU と Mesa 25.0.7 のソフトウェアドライバ 2 種で、1、2、4 スレッドのいずれも状態のハッシュは `bc81b0a03c94d436` でした。この例では、位置と速度の各ビットを 0 の符号まで比較します。1 スレッドでの 1 ステップあたりの経過時間の中央値は、Rust が 3.48 ms（10 回）、lavapipe（Vulkan）が 14.01 ms、llvmpipe（OpenGL）が 13.65 ms でした（各 5 回、転送を含む）。両ドライバとも CPU 上で動作します。実機の GPU での性能は未検証です。
+
+`ParticleField::step` は時刻で決まる突風の成分を 1 ステップに 1 回だけ計算し、全粒子で共有します。20,000 粒子を 40 ステップ進めたとき、粒子ごとに計算する場合と比べて、1、2、4 スレッドで CPU 時間の中央値が 7.5～8.9% 減りました（各スレッド数で両ビルドを交互に 7 回ずつ実行）。経過時間はホストの負荷によってばらつきます。
 
 ### 自然環境音の合成とプレビュー動画の作成
 
@@ -192,7 +225,7 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 
 | コマンド | オプション | 出力 |
 | --- | --- | --- |
-| `info` | — | バージョン、バックエンド、スレッド数、CUDA の要否 |
+| `info` | — | バージョン、バックエンド、スレッド数、CUDA の要否。feature `wgpu` が有効なら GPU アダプタも表示 |
 | `list-scenes` | — | シーン名と説明 |
 | `render` | `--scene`, `--pass`, `--width`, `--height`, `--frame`, `--frames`, `--fps`, `--samples`, `--out`, `--qa-json` | PNG 連番と任意の QA レポート |
 | `audio` | `--scene`, `--duration`, `--out` | 48 kHz / 24-bit / stereo WAV |
@@ -232,17 +265,31 @@ fn main() -> std::io::Result<()> {
 
 ## 4. アーキテクチャと中核不変条件（AI エージェント契約）
 
-`ComputeBackend::try_for_each_mut` は互いに重ならない画像の行や粒子データのブロック単位で CPU カーネルを実行します。複数の要素が失敗した場合は、スレッド数にかかわらず、最も小さいインデックスのエラーを返します。`ParticleField::step_with` は任意の加速度関数を受け取り、速度を更新してから位置を計算します。更新値に非有限値があれば元の状態を保持します。GPU 化にはデバイス用バッファと WGSL カーネルが必要です。
+`ComputeBackend::try_for_each_mut` は互いに重ならない画像の行や粒子データのブロック単位で CPU カーネルを実行します。複数の要素が失敗した場合は、スレッド数にかかわらず、最も小さいインデックスのエラーを返します。`ParticleField::step_with` は任意の加速度関数を受け取り、速度を更新してから位置を計算します。更新値に非有限値があれば元の状態を保持します。これらのクロージャは CPU でのみ動作します。GPU 用のカーネルは WGSL で書き、`gpu::Gpu` から実行します。
+
+`Scene::prepare_frame` を実装すると、設定の検証後に描画ごとに 1 回だけ `render::SceneFrame` を構築できます。異なる時刻の描画を並行して実行できるよう、`cfg.time_sec()` に対応する状態はフレームに持たせます。既定では従来のシーンのメソッドを呼びます。電柱のシーンは `sdf::CapsuleBatch` で半径の等しい電線の 4 区間をまとめて評価します。海岸のシーンは `WaveField::at_time` で波の向きと位相のずれを求め、波高と泡の計算に使い回します。
 
 `sdf::SdfSample::union_bounded` は、距離の下限が現在の距離以上なら、計算コストの高いフィールドの評価を省きます。下限には動きとプロシージャルな変位を含めます。下限が実際の距離を超える可能性があれば `union` を使います。
 
-レイに沿って低周波の 2D ノイズを評価するときは、`trace_primary` の中でレイごとに `math::Fbm2Memo` を 1 つ作ります。結果は `fbm2` とビット単位で一致し、同じ格子セルにいる間は計算済みの隅の値を使い回します。ほとんどのステップでセルが変わる場合は `fbm2` のほうが高速です。
+レイに沿って低周波の 2D ノイズを評価するときは、`trace_primary` の中でレイごとに `math::Fbm2Memo` を 1 つ作ります。結果は `fbm2` とビット単位で一致します。最大 4 オクターブをまとめて計算し、同じ格子セルにいる間は計算済みの隅の値を使い回します。ほとんどのステップでセルが変わる場合は `fbm2` のほうが高速です。
 
-`cloth::Cloth` は `cloth::Fabric` の長方形の布をシミュレーションします。プリセットの `SILK`、`LINEN`、`COTTON`、`WOOL` は格子の細かさに依存しない代表的な SI 単位の値で、`Fabric::wet` はどの生地も濡らせます。`Cloth::step_with` は風速と衝突形状をクロージャで受け取るため、`WindField::sample` やシーンの SDF をそのまま渡せます。各サブステップで、伸びと曲げは糸全体を直接法で解き、せん断はガウス・ザイデル法を 1 回適用します。糸 8 本ごとの固定ブロックと正確に丸められる演算だけを使うため、スレッド数を変えてもビット単位で同じ結果になります。計算に失敗した場合は元の状態を保持します。布どうしの衝突は扱わず、衝突形状は 1 ステップの間は静止しているものとして扱います。
+`cloth::Cloth` は `cloth::Fabric` の長方形の布をシミュレーションします。プリセットの `SILK`、`LINEN`、`COTTON`、`WOOL` は格子の細かさに依存しない代表的な SI 単位の値で、`Fabric::wet` はどの生地も濡らせます。`Cloth::step_with` は風速と衝突形状をクロージャで受け取るため、`WindField::sample` やシーンの SDF をそのまま渡せます。各サブステップで、伸びと曲げは糸全体を直接法で解き、せん断はガウス・ザイデル法を 1 回適用します。糸 8 本ごとの固定ブロックと正確に丸められる演算だけを使うため、スレッド数を変えてもビット単位で同じ結果になります。計算に失敗した場合は元の状態を保持します。布どうしの衝突は扱わず、衝突形状は 1 ステップの間は静止しているものとして扱います。強い風の中では糸が伸びすぎるため、`substeps` を増やしてください。平均 5 m/s の突風混じりの風では、41×41 頂点の 1 m 四方の布が、既定の 16 サブステップで最大 32%、64 サブステップで最大 14% 伸びました。
+
+`strand::Strands` は、1 種類の `strand::Fiber` からなる糸、髪の毛、針金をシミュレーションします。プリセットの `HAIR`、`SILK`、`COTTON`、`WOOL`、`NYLON` は代表的な SI 単位の値で、`Fiber::solid` は直径、密度、ヤング率から丸い単繊維の値を求めます。長さは 1 本ごとに変えられますが、頂点数は全部で共通です。`Strands::step_with` は風速と衝突形状をクロージャで受け取り、伸びと曲げを布と同じ直接法で解きます。糸の線分は 1 サブステップの間に大きく回ることがあるため、伸びの計算は、すべての長さか張力の誤差が 1% 以内に収まるまで繰り返します。嵐の中で残った誤差は、最後に幾何学的な補正で抑えます。49 頂点、長さ 0.7 m の糸の伸びは、16 サブステップの場合、平均 5 m/s と 30 m/s の突風混じりの風の中で最大 2.1% でした。5 m/s の風で球に当たると一部の区間が一時的に最大 12% 伸び、64 サブステップでは 3% でした。空気の力は丸い円柱の抗力として扱い、抗力係数はレイノルズ数によって変わります。糸 8 本ごとの固定ブロックと正確に丸められる演算だけを使うため、スレッド数を変えてもビット単位で同じ結果になります。計算に失敗した場合は元の状態を保持します。衝突するのは頂点だけなので、線分は巻きつく曲面より十分短くしてください。糸のねじれ、もともとの巻きぐせ、糸どうしの衝突は扱いません。
+
+糸を描くには、`Strands::segments` を `sdf::CapsuleTree` に渡します。半径が共通の何千本ものカプセルから最も近いものを探し、全部を調べた場合とビット単位で同じ距離を返します。`CapsuleTree::distance_below` は、ほかの面のほうが近ければ木の大部分を省きます。
 
 `subsurface::Subsurface` は、半透明の物体について `LightingRig::shade_beauty` の拡散項を置き換えます。画素ごとではなく、材質ごとに 1 回だけ作成します。`subsurface::Skin` はメラニン、血液、酸素飽和度、表皮の厚さから層を組み立て、プリセットとして `LIGHT`、`MEDIUM`、`DARK` を備えます。`Subsurface::new` には、蝋など任意の `Layer` の積み重ねを SI 単位で渡せます。拡散方程式を空間周波数ごとに解いて 2 つのテーブルに保存するため、`Subsurface::shade` は表引きだけで済みます。シーンの長さはメートル単位にしてください。法線と平均曲率は `sdf::normal_and_curvature` で、厚さは内向き法線に沿った `sdf::path_inside` で求めます。物体自身の影は明暗境界の先に回り込む光を消してしまうため、`shadow` に含めないでください。同じ層を通るランダムウォークと比べると、平らな明るい肌は 4～9% 明るめでした。球の光が当たる側は、半径 10 mm では 5% 以内で一致し、半径 4 mm では赤が 9～22% 暗めでした。
 
 `leaf::Leaves` は 1 種類の `leaf::Leaf` からなる葉の群れをシミュレーションします。葉は 1 枚ずつ、6 自由度で動く楕円形の剛体の板として扱います。プリセットの `MAPLE`、`GINKGO`、`CAMPHOR`、`BAMBOO` は代表的な SI 単位の値です。`Leaves::step_with` は布と同じように風速と衝突形状をクロージャで受け取ります。葉は散らばっているため、`at_time` ではなく `WindField::sample` を渡してください。空気の力は Andersen、Pesavento、Wang（2005）の準定常モデルを 3 次元に拡張したもので、楕円板の付加質量を含みます。軽い円板はひらひらと揺れ、重い円板は回転しながら落ちます。水中で測定された 3 種類のアルミニウム板と比べると、横方向の平均の速さは 20% 以内、沈む速さと回転の速さは 2 倍以内の差に収まりました。既定の 1 フレーム 16 サブステップは風速 10 m/s 程度までに向きます。嵐の中では軽い葉の回転が遅くなりすぎるため、64 に増やしてください。葉 8 枚ごとの固定した組と正確に丸められる演算だけを使うため、スレッド数を変えてもビット単位で同じ結果になります。計算に失敗した場合は元の状態を保持します。葉のしなり、渦の放出、葉どうしの衝突は扱いません。`Leaves::to_blade` はワールド座標を葉の座標系に変換するため、そこで `sdf::sd_leaf_y` など任意の SDF を使って葉の形を与えられます。
+
+`gpu::Gpu` は WGSL カーネルを実行します。利用には cargo の feature `wgpu` が必要です。`Gpu::open` はハードウェア GPU を選び、使う前に 1,024 点のノイズを CPU の結果と照合します。該当する GPU がなければエラーを返すので、呼び出し側は CPU に切り替えれば同じビットを得られます。`Gpu::step_particles` の結果は `ParticleField::step` とビット単位で一致します。ステップ間も粒子は GPU 上に残るので、多くの時刻をまとめて渡してください。`Gpu::fbm3` は多数の点のノイズを一括で計算します。
+
+粒子数やステップ数が多い場合は、粒子と時刻の配列を確保する前に `Gpu::check_particle_batch(particles, steps)` でデバイスのサイズ制限を確認してください。ステップが拒否された場合は、再試行の前に入力を確認してください。CPU の `ParticleField::step` は更新値が不正だとパニックになります。
+
+独自の WGSL モジュールは `Gpu::kernel` でコンパイルし、**同じ `Gpu` インスタンス**の `Gpu::launch` で実行します。要素数とパス数がともに正ならデータを 1 ワード以上渡し、配列の範囲内で読み書きします。各要素が書き込めるのは、ほかの要素が読み書きしないワードだけです。カーネルが要素を拒否すると、エラーは最初に失敗したパスの最小の要素番号を示し、入力は変更されません。
+
+ビットの一致が必要なカーネルでは、WGSL 本来の `f32` 演算を使わないでください。WGSL では、非正規化数を 0 にするか、積と和を融合するか、どちらの方向に丸めるかがドライバに任されています。`gpu::EXACT` モジュールは IEEE 754 の加減乗除と平方根を `u32` 演算だけで計算します。`u32` 演算の結果はどの GPU でも一つに決まります。その代わり、`f32` 演算 1 回につき数十回の整数演算が必要です。`gpu::NOISE` もこの上に作られています。WGSL ファイルは `math::fbm3`、`WindField`、`ParticleField::step` と同じ演算を同じ順序で行うため、変更するときは必ず両方をそろえてください。
 
 ### モジュール構成
 
@@ -252,11 +299,15 @@ fn main() -> std::io::Result<()> {
 | `src/backend.rs` | `ComputeBackend` トレイト＆`CpuRayonBackend`（CPU） |
 | `src/math.rs` | `Ray`、`Aabb`、決定論的 PCG ハッシュ、2D/3D ノイズ＆fBM、`Vec3SoA` |
 | `src/camera.rs` | 物理ベース `Camera` と滑らかな `OrbitTrajectory` |
-| `src/sdf.rs` | 構成可能な SDF プリミティブ、スムーズブーリアン、スフィアトレーシング、四面体法線、曲率、厚さ、ソフトシャドウ |
+| `src/sdf.rs` | 構成可能な SDF プリミティブ、カプセルの木構造、スムーズブーリアン、スフィアトレーシング、四面体法線、曲率、厚さ、ソフトシャドウ |
 | `src/field.rs` | Warp に着想を得た物理フィールド `WindField`、`WaveField`、`CloudField`、SoA `ParticleField` |
 | `src/cloth.rs` | 生地のプリセット `Fabric` と XPBD ソルバー `Cloth`（固定点、風の抗力、SDF との接触と摩擦） |
+| `src/strand.rs` | 繊維のプリセット `Fiber` と、糸や髪の毛のソルバー `Strands`（固定点、風の抗力、SDF との接触と摩擦） |
+| `src/yarn.rs` | 糸 8 本ずつの伸びと曲げを解く非公開のソルバー。布と糸で共用 |
 | `src/leaf.rs` | 葉のプリセット `Leaf` と、風の中の薄い板を扱う剛体ソルバー `Leaves`（SDF との接触と摩擦） |
 | `src/subsurface.rs` | 皮膚の色素 `Skin`、多層の拡散ソルバー `Subsurface`、半透明の物体のシェーディング |
+| `src/gpu.rs` | feature `wgpu`：ビット照合つきの GPU 選択 `Gpu`、カーネル `Kernel` の実行、ノイズの一括計算、粒子の更新 |
+| `src/gpu/*.wgsl` | `u32` による正確な `f32` 演算、ノイズ、粒子の更新、各カーネルの共通の枠組み |
 | `src/material.rs` | PBR シェーディング、プロシージャル経年劣化（コンクリート・錆・雪・濡れ砂）、`LightingRig`、空気遠近法 |
 | `src/color.rs` | リニア Rec.709 → sRGB パイプライン、AgX 着想フィルムトーンマップ、無彩色 Clay 量子化、三角ディザ |
 | `src/render.rs` | ロックステップ `try_render_dual` / `render_dual`、`TimelineSchedule`（1 フレーム Beauty⇔Clay ハードカット）、PNG＆分割出力 |
@@ -264,15 +315,17 @@ fn main() -> std::io::Result<()> {
 | `src/qa.rs` | Rust ネイティブの整合性／色ズレ／輝度検証と JSON レポート出力 |
 | `src/scenes/` | すぐ動かせる組み込みシーン（`sunset_pole_clouds`、`snow_shore_macro`） |
 | `examples/cloth_drape.rs` | 4 種類の布を球に落とし、所要時間と状態のハッシュを表示して OBJ メッシュを書き出す例 |
+| `examples/thread_curtain.rs` | 5 種類の繊維を球に吹きつけ、所要時間と状態のハッシュを表示して Beauty と Clay に描画する例 |
 | `examples/typhoon_leaves.rs` | 3 種類の葉を柱のわきへ吹き飛ばし、所要時間と状態のハッシュを表示して Beauty と Clay に描画する例 |
 | `examples/skin_fingers.rs` | 肌の異なる 4 本の指を横からの光で Beauty と Clay に描画する例 |
+| `examples/gpu_particles.rs` | 粒子を CPU と GPU で進め、所要時間と状態のハッシュを表示し、結果が違えば失敗する例 |
 | `scripts/qa_diagnostics.py` | OpenCV（`cv2`）定量 QA ＆診断マップ生成スクリプト |
 | `scripts/bench.py` | レンダリングのベンチマークと、実行・スレッド数・ビルド間のバイト単位の再現性検査 |
 | `tests/`, `scripts/test_*.py` | Rust 統合テスト、OpenCV とベンチマークの回帰テスト |
 
 ### 中核となる不変条件
 
-1. **C1 · 形状**　各サンプルで `Scene::trace_primary` を 1 回だけ呼び、`Scene::shade_pair` が交差結果を共有します。1 サンプルでは画素中心、4 サンプルでは 2×2 格子、それ以外では基数 2 と 3 の決定論的な Halton 列を使います。
+1. **C1 · 形状**　各サンプルで `SceneFrame::trace_primary` を 1 回だけ呼び、`SceneFrame::shade_pair` が交差結果を共有します。1 サンプルでは画素中心、4 サンプルでは 2×2 格子、それ以外では基数 2 と 3 の決定論的な Halton 列を使います。
 2. **C2 · Clay**　`clay_to_u8` はディザと量子化の後で `[v, v, v]` を書き込み、全画素で `R == G == B` を保証します。
 3. **C3 · タイムライン**　`TimelineSchedule::is_clay_frame` はフレームごとに片方のパスだけを選び、混ぜずに切り替えます。
 4. **C4 · ハイライト**　`tonemap_agx` は sRGB 変換前に高輝度域を滑らかに圧縮し、`triangular_dither` はグラデーションの縞を抑えます。
@@ -293,14 +346,15 @@ Claude Opus 5.6 などのマルチモーダルモデルに、元の 2 枚、診�
 - 4K で 900 フレームを描画する前に、640×360 または 960×540 で 0、270、450、780 フレームと各カットの前後を確認します。
 - 共有環境では `CARGO_BUILD_JOBS=2` と `RAYON_NUM_THREADS=2` を設定します。ジョブごとに出力先を分け、Linux では `flock` で重いレンダリングを直列化します。
 - 同一条件で `geometry_hash` を比較します。対象は各画素の最初のサンプルのサーフェス ID と、この 2 シーンでは 0.1 mm 単位に丸めた深度です。一致しても、それ以外の変化は検出できません。
-- `cargo test --test render serial_and_rayon` で、Rayon の 1、2、4 スレッドによる描画と粒子の更新を逐次実行と比較します。両パスの RGB バッファ、サーフェス ID、丸め前の深度、粒子の位置と速度がビット単位で一致することを確認します。布は `cargo test --test cloth`、皮膚は `cargo test --test subsurface`、葉は `cargo test --test leaf` で同様に確認します。
+- `cargo test --test render serial_and_rayon` で、Rayon の 1、2、4 スレッドによる描画と粒子の更新を逐次実行と比較します。両パスの RGB バッファ、サーフェス ID、丸め前の深度、粒子の位置と速度がビット単位で一致することを確認します。布は `cargo test --test cloth`、糸は `cargo test --test strand`、皮膚は `cargo test --test subsurface`、葉は `cargo test --test leaf` で同様に確認します。
+- `cargo test --features wgpu --test gpu` で、その環境のすべてのアダプタについて GPU カーネルの結果が CPU とビット単位で一致することを確認します。アダプタがなければスキップします。`SYMPLECT3D_REQUIRE_GPU=1` を設定すると、スキップせずに失敗します。
 - `NEEDS_FIX` の場合は該当フレームを特定し、回帰テストを追加して再描画します。レポートと等倍画像を確認してから `PASS` にします。
 
 ## 6. ロードマップ
 
 - **v0.1.0** では CPU レンダラー、物理フィールド、2 シーン、音声、タイムライン CLI、OpenCV 診断、3 言語のドキュメントを提供します。
 - **v0.2.0** では CPU の高速化とビット単位の再現性に取り組みます（[#1](https://github.com/tuzuminami/symplect3d/issues/1)）。
-- **以降のリリース** では、布の描画・糸・水風船（[#2](https://github.com/tuzuminami/symplect3d/issues/2)）、皮膚・粘液・液膜（[#3](https://github.com/tuzuminami/symplect3d/issues/3)）、音まで連動するししおどしと組み込みシーンでの葉の利用（[#4](https://github.com/tuzuminami/symplect3d/issues/4)）、Metal、Vulkan、DirectX 12 に対応するベンダー中立の `wgpu`/WGSL 実装（[#5](https://github.com/tuzuminami/symplect3d/issues/5)）を予定しています。流体格子、剛体の接触ソルバー、シーングラフのシリアライズも引き続き予定しています。布と葉のソルバー、皮膚のシェーディングはすでに `main` で利用できます。
+- **以降のリリース** では、布の描画・水風船（[#2](https://github.com/tuzuminami/symplect3d/issues/2)）、皮膚・粘液・液膜（[#3](https://github.com/tuzuminami/symplect3d/issues/3)）、音まで連動するししおどしと組み込みシーンでの葉の利用（[#4](https://github.com/tuzuminami/symplect3d/issues/4)）、`wgpu`/WGSL による GPU カーネルの拡充と GPU での描画（[#5](https://github.com/tuzuminami/symplect3d/issues/5)）を予定しています。流体格子、剛体の接触ソルバー、シーングラフのシリアライズも引き続き予定しています。布、糸、葉のソルバー、皮膚のシェーディング、最初の GPU カーネルはすでに `main` で利用できます。
 
 ## コントリビューション
 

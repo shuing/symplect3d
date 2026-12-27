@@ -1,6 +1,6 @@
 //! Composable Signed Distance Field (SDF) primitives, boolean operations, and sphere tracing.
 
-use glam::Vec3;
+use glam::{Vec3, Vec4};
 
 use crate::math::Ray;
 
@@ -85,13 +85,218 @@ pub fn sd_tapered_cylinder_y(p: Vec3, r_bottom: f32, r_top: f32, height: f32) ->
     radial.max(vert).min(0.0) + Vec3::new(radial.max(0.0), vert.max(0.0), 0.0).length()
 }
 
+// Keep both the scalar and batched projections defined on zero-length segments.
+const MIN_AXIS_LENGTH_SQUARED: f32 = 1e-8;
+
 /// Distance to a capsule (line segment from a to b with radius r).
 #[inline]
 pub fn sd_capsule(p: Vec3, a: Vec3, b: Vec3, r: f32) -> f32 {
     let pa = p - a;
     let ba = b - a;
-    let h = (pa.dot(ba) / ba.dot(ba).max(1e-8)).clamp(0.0, 1.0);
+    let h = (pa.dot(ba) / ba.dot(ba).max(MIN_AXIS_LENGTH_SQUARED)).clamp(0.0, 1.0);
     (pa - ba * h).length() - r
+}
+
+/// Four line segments with a common radius, stored by component so one point
+/// can be tested against all four capsules with portable vector arithmetic.
+/// Build once per frame for a wire or strand with many distance queries.
+/// Use coordinates that keep the dot products and squared lengths finite.
+/// A segment without a finite squared length makes every distance NaN.
+#[derive(Debug, Clone)]
+pub struct CapsuleBatch {
+    start: [Vec4; 3],
+    axis: [Vec4; 3],
+    length_squared: Vec4,
+    radius: f32,
+}
+
+impl CapsuleBatch {
+    pub fn new(segments: [(Vec3, Vec3); 4], radius: f32) -> Self {
+        let pack = |points: [Vec3; 4]| [0, 1, 2].map(|i| Vec4::from_array(points.map(|p| p[i])));
+        let axes = segments.map(|(a, b)| b - a);
+        let length_squared = axes.map(Vec3::length_squared);
+        // Vector minimums handle NaN differently on each CPU, and one invalid lane
+        // can hide a valid neighbor. Reject the whole batch instead.
+        let valid = length_squared.iter().all(|l| l.is_finite());
+        Self {
+            start: pack(segments.map(|(a, _)| a)),
+            axis: pack(axes),
+            length_squared: Vec4::from_array(
+                length_squared.map(|l| l.max(MIN_AXIS_LENGTH_SQUARED)),
+            ),
+            radius: if valid { radius } else { f32::NAN },
+        }
+    }
+
+    /// Signed distance to the union. Preserve the operation order of [sd_capsule],
+    /// including division by the squared length. The square root and subtraction
+    /// are monotone so we only need them once, after taking the minimum.
+    #[inline]
+    pub fn distance(&self, p: Vec3) -> f32 {
+        let [ax, ay, az] = self.axis;
+        let x = Vec4::splat(p.x) - self.start[0];
+        let y = Vec4::splat(p.y) - self.start[1];
+        let z = Vec4::splat(p.z) - self.start[2];
+        let h = ((x * ax + y * ay + z * az) / self.length_squared).clamp(Vec4::ZERO, Vec4::ONE);
+        let x = x - ax * h;
+        let y = y - ay * h;
+        let z = z - az * h;
+        (x * x + y * y + z * z).min_element().sqrt() - self.radius
+    }
+}
+
+/// A box around part of a [CapsuleTree]. The boxes form a binary tree in depth-first order.
+#[derive(Debug, Clone, Copy)]
+struct TreeNode {
+    min: Vec3,
+    /// Second child of an inner node, whose first child comes right after it. A leaf holds
+    /// its batch instead, counted down from `u32::MAX`.
+    link: u32,
+    max: Vec3,
+}
+
+/// Nearest distance to thousands of capsules with a common radius, such as threads or hair.
+///
+/// A tree of bounding boxes finds the few segments that matter. The result has the bits of
+/// the minimum of [sd_capsule] over all of them, whatever their order. Build the tree once
+/// per frame. Without segments every distance is `f32::INFINITY`, and a segment without a
+/// finite squared length makes every distance NaN.
+///
+/// ```
+/// use symplect3d::glam::Vec3;
+/// use symplect3d::sdf::CapsuleTree;
+///
+/// let bars: Vec<_> = (0..500)
+///     .map(|i| Vec3::X * i as f32)
+///     .map(|p| (p, p + Vec3::Y))
+///     .collect();
+/// let fence = CapsuleTree::new(&bars, 0.1);
+/// assert!((fence.distance(Vec3::new(250.5, 0.5, 0.0)) - 0.4).abs() < 1e-6);
+/// ```
+#[derive(Debug, Clone)]
+pub struct CapsuleTree {
+    nodes: Vec<TreeNode>,
+    batches: Vec<CapsuleBatch>,
+    radius: f32,
+}
+
+impl CapsuleTree {
+    /// Accepts up to 2^30 segments.
+    pub fn new(segments: &[(Vec3, Vec3)], radius: f32) -> Self {
+        let valid = segments.len() <= 1 << 30
+            && segments
+                .iter()
+                .all(|(a, b)| (*b - *a).length_squared().is_finite());
+        let mut tree = Self {
+            nodes: Vec::with_capacity(segments.len()),
+            batches: Vec::with_capacity(segments.len().div_ceil(2)),
+            radius: if valid { radius } else { f32::NAN },
+        };
+        if valid && !segments.is_empty() {
+            tree.split(&mut segments.to_vec());
+        }
+        tree
+    }
+
+    fn split(&mut self, segments: &mut [(Vec3, Vec3)]) {
+        let (min, max) = segments.iter().fold(
+            (Vec3::INFINITY, Vec3::NEG_INFINITY),
+            |(min, max), (a, b)| (min.min(*a).min(*b), max.max(*a).max(*b)),
+        );
+        let node = self.nodes.len();
+        self.nodes.push(TreeNode {
+            min,
+            link: u32::MAX - self.batches.len() as u32,
+            max,
+        });
+        if segments.len() <= 4 {
+            // Fill the batch by repeating the last segment.
+            let batch = [0, 1, 2, 3].map(|i| segments[i.min(segments.len() - 1)]);
+            self.batches.push(CapsuleBatch::new(batch, 0.0));
+            return;
+        }
+        // Halve the longest side of the box at the median, in whole batches.
+        let size = max - min;
+        let axis = usize::from(size.y > size.x);
+        let axis = if size.z > size[axis] { 2 } else { axis };
+        let half = (segments.len() / 2).next_multiple_of(4);
+        let middle = |(a, b): &(Vec3, Vec3)| a[axis] + b[axis];
+        segments.select_nth_unstable_by(half, |a, b| middle(a).total_cmp(&middle(b)));
+        let (low, high) = segments.split_at_mut(half);
+        self.split(low);
+        self.nodes[node].link = self.nodes.len() as u32;
+        self.split(high);
+    }
+
+    /// Signed distance to the nearest capsule.
+    #[inline]
+    pub fn distance(&self, p: Vec3) -> f32 {
+        self.distance_below(p, f32::INFINITY)
+    }
+
+    /// The distance if it is less than `limit`, or else `limit`. Pass the distance to the
+    /// nearest other surface to skip most of the tree.
+    pub fn distance_below(&self, p: Vec3, limit: f32) -> f32 {
+        if self.radius.is_nan() || p.is_nan() {
+            return f32::NAN;
+        }
+        if self.nodes.is_empty() {
+            return limit;
+        }
+        let gap = |node: usize| {
+            let TreeNode { min, max, .. } = self.nodes[node];
+            (min - p).max(p - max).max(Vec3::ZERO).length_squared()
+        };
+        // Compare squared distances to the axes. Rounding shifts each one by a few units in
+        // the last place of the farthest coordinates. Allow for that, or a box could hide
+        // the segment whose rounded distance is the smallest.
+        let TreeNode { min, max, .. } = self.nodes[0];
+        let slack = 2e-6 * (p - min).abs().max((max - p).abs()).length();
+        let square = |distance: f32| (distance.max(0.0) + slack) * (distance.max(0.0) + slack);
+        let mut best = f32::INFINITY;
+        // No capsule beats a limit below -radius.
+        let mut bound = square(limit + self.radius);
+        // Halving up to 2^30 segments takes fewer than 32 levels.
+        let mut stack = [(0.0_f32, 0_u32); 32];
+        let mut depth = 0;
+        let mut node = 0;
+        loop {
+            let link = self.nodes[node].link;
+            let batch = (u32::MAX - link) as usize;
+            if batch < self.batches.len() {
+                let axis = self.batches[batch].distance(p);
+                best = best.min(axis);
+                bound = bound.min(square(axis));
+            } else {
+                // Visit the nearer child first.
+                let (mut near, mut far) = (node + 1, link as usize);
+                let (mut near_gap, mut far_gap) = (gap(near), gap(far));
+                if far_gap < near_gap {
+                    (near, far) = (far, near);
+                    (near_gap, far_gap) = (far_gap, near_gap);
+                }
+                if far_gap <= bound {
+                    stack[depth] = (far_gap, far as u32);
+                    depth += 1;
+                }
+                if near_gap <= bound {
+                    node = near;
+                    continue;
+                }
+            }
+            // Return to the last box that can still hold a nearer segment.
+            loop {
+                if depth == 0 {
+                    return limit.min(best - self.radius);
+                }
+                depth -= 1;
+                if stack[depth].0 <= bound {
+                    node = stack[depth].1 as usize;
+                    break;
+                }
+            }
+        }
+    }
 }
 
 /// Distance to a horizontal torus in the XZ plane with major radius r_major and tube radius r_minor.
@@ -312,6 +517,112 @@ mod tests {
     use glam::Vec2;
 
     use super::*;
+
+    #[test]
+    fn capsule_batch_matches_four_scalar_distances_bit_for_bit() {
+        use crate::math::hash2;
+
+        let radius = 0.011;
+        let point = |i| Vec3::new(hash2(i, 0), hash2(i, 1), hash2(i, 2)) * 20.0 - Vec3::splat(10.0);
+        for i in 0..1024 {
+            let a = point(i);
+            let segments = [
+                (a, a),
+                (Vec3::ZERO, Vec3::new(1e-5, -2e-5, 0.0)),
+                (point(i + 1), point(i + 2)),
+                (point(i + 2), point(i + 3)),
+            ];
+            let batch = CapsuleBatch::new(segments, radius);
+            let check = |p| {
+                let expected = segments
+                    .map(|(a, b)| sd_capsule(p, a, b, radius))
+                    .into_iter()
+                    .reduce(f32::min)
+                    .unwrap();
+                assert_eq!(
+                    batch.distance(p).to_bits(),
+                    expected.to_bits(),
+                    "{i} at {p}"
+                );
+            };
+            for (a, b) in segments {
+                check(a);
+                check(b);
+                check((a + b) * 0.5 + Vec3::X * radius);
+            }
+            check(point(i + 4));
+        }
+    }
+
+    #[test]
+    fn an_invalid_segment_never_hides_a_valid_one_in_the_same_batch() {
+        let segment = |y| (Vec3::new(-1.0, y, 0.0), Vec3::new(1.0, y, 0.0));
+        let p = Vec3::new(0.0, 0.5, 0.0);
+        for bad in [f32::NAN, f32::INFINITY, 3e19] {
+            for i in 0..4 {
+                for near in (0..4).filter(|&near| near != i) {
+                    let mut segments = [segment(50.0); 4];
+                    segments[near] = segment(0.0);
+                    assert_eq!(CapsuleBatch::new(segments, 0.1).distance(p), 0.4);
+                    for broken in [(Vec3::X * bad, Vec3::Y), (Vec3::Y, Vec3::X * bad)] {
+                        segments[i] = broken;
+                        let dist = CapsuleBatch::new(segments, 0.1).distance(p);
+                        assert!(dist.is_nan(), "{bad} in {i}, near {near}: {dist}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn capsule_tree_matches_a_search_through_all_segments_bit_for_bit() {
+        use crate::math::hash2;
+
+        let point = |i| Vec3::new(hash2(i, 0), hash2(i, 1), hash2(i, 2)) * 2.0 - Vec3::ONE;
+        for count in [0, 1, 3, 4, 5, 8, 9, 100, 777] {
+            // A few long segments cross many boxes. Equal ones cannot be separated.
+            let segments: Vec<_> = (0..count)
+                .map(|i| match i % 7 {
+                    0 => (point(i), point(i + 5000)),
+                    1 => (Vec3::ONE * 0.3, Vec3::ONE * 0.3),
+                    _ => (point(i), point(i) + point(i + 9000) * 0.05),
+                })
+                .collect();
+            let radius = 0.01;
+            let tree = CapsuleTree::new(&segments, radius);
+            for i in 0..400 {
+                let p = point(i + 20_000) * if i % 2 == 0 { 1.0 } else { 9.0 };
+                let expected = segments
+                    .iter()
+                    .map(|&(a, b)| sd_capsule(p, a, b, radius))
+                    .fold(f32::INFINITY, f32::min);
+                assert_eq!(tree.distance(p).to_bits(), expected.to_bits(), "{count}");
+                for limit in [-1.0, -0.005, 0.02, 0.3, 20.0] {
+                    let below = tree.distance_below(p, limit);
+                    assert_eq!(below.to_bits(), limit.min(expected).to_bits(), "{limit}");
+                }
+            }
+            // Rounding matters most close to the axis of a long segment.
+            for (i, &(a, b)) in (0..).zip(&segments) {
+                for t in [0.0, 0.37, 0.81, 1.0] {
+                    let p = a.lerp(b, t) + point(i + 30_000) * 1e-4 * t;
+                    let expected = segments
+                        .iter()
+                        .map(|&(a, b)| sd_capsule(p, a, b, radius))
+                        .fold(f32::INFINITY, f32::min);
+                    assert_eq!(tree.distance(p).to_bits(), expected.to_bits(), "{p}");
+                }
+            }
+        }
+        for bad in [f32::NAN, f32::INFINITY] {
+            let mut segments = vec![(Vec3::ZERO, Vec3::Y); 20];
+            assert!(CapsuleTree::new(&segments, 0.1)
+                .distance(Vec3::splat(f32::NAN))
+                .is_nan());
+            segments[11].1.z = bad;
+            assert!(CapsuleTree::new(&segments, 0.1).distance(Vec3::X).is_nan());
+        }
+    }
 
     #[test]
     fn bounded_union_skips_only_fields_that_cannot_win() {

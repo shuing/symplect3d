@@ -61,6 +61,7 @@ fn help_version_info_and_scene_list() {
         (vec!["render", "--scene", "pole", "--help"], "EXIT CODES"),
         (vec!["--version"], env!("CARGO_PKG_VERSION")),
         (vec!["info"], "CUDA required  : false"),
+        (vec!["info"], "GPU adapters   : "),
         (vec!["list-scenes"], "snow_shore_macro"),
     ] {
         let result = dir.run(&args, 0);

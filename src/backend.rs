@@ -1,18 +1,19 @@
 //! Compute backend abstraction for symplect3d.
 //!
-//! symplect3d is strictly CUDA-independent. v0.1.0 ships with [CpuRayonBackend]
-//! (portable multi-core CPU with Rayon + SoA/SIMD-friendly layouts), while the
-//! [ComputeBackend] trait dispatches Rust kernels on the host. A future
-//! wgpu backend will need equivalent WGSL kernels and device buffers.
+//! symplect3d is strictly CUDA-independent. The [ComputeBackend] trait dispatches Rust
+//! kernels on the host, and [CpuRayonBackend] runs them on every CPU core with Rayon and
+//! SoA/SIMD-friendly layouts. A GPU cannot run Rust closures. The `gpu` module (cargo
+//! feature `wgpu`) therefore has its own launch interface for WGSL kernels.
 
 use rayon::prelude::*;
 
-/// Supported and planned compute backends.
+/// Compute backends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackendKind {
-    /// Portable multi-core CPU execution via Rayon (available in v0.1.0).
+    /// Portable multi-core CPU execution via Rayon.
     CpuRayon,
-    /// Vendor-neutral GPU compute via wgpu/WGSL (Metal / Vulkan / DX12, planned).
+    /// Vendor-neutral GPU compute via wgpu/WGSL (Metal / Vulkan / DX12). No
+    /// [ComputeBackend] uses it yet. The `gpu` module offers the first kernels.
     WgpuPlanned,
 }
 

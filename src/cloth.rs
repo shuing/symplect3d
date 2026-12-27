@@ -18,19 +18,14 @@ use glam::{Vec2, Vec3};
 
 use crate::backend::ComputeBackend;
 use crate::math::Vec3SoA;
-use crate::sdf::{checked_normal, SdfSample};
-
-/// Yarns solved in lockstep. Fixed, so that no host property can change the result.
-const LANES: usize = 8;
-type Lane = [f32; LANES];
-type Lane3 = [Lane; 3];
+use crate::sdf::SdfSample;
+use crate::yarn::{
+    dot, lane3, Contact, Lane, Lane3, YarnProperties, Yarns, LANES, MIN_COMPLIANCE, MIN_LENGTH,
+};
 
 /// Smaller sheets run on the calling thread. Each substep has three short parallel phases
 /// that wait for the slowest worker. On a busy host that costs more than it saves.
 const PARALLEL_VERTICES: usize = 1 << 16;
-
-/// Keeps directions finite when two vertices coincide.
-const MIN_LENGTH: f32 = 1e-9;
 
 /// Physical properties of a fabric in SI units, independent of the grid resolution.
 ///
@@ -367,16 +362,16 @@ impl Cloth {
 
         let mut wefts = vec![Weft::new(columns); self.rows.div_ceil(LANES)];
         run(backend, &mut wefts, |b, weft| {
-            weft.load(self, b * LANES, solver.drag, &air)?;
-            weft.yarns.factor_bending(&solver.weft, solver.damping);
+            weft.load(self, b * LANES, &solver, &air)?;
+            weft.yarns.factor_bending(solver.damping);
             Ok(())
         })?;
         let mut warps = vec![Yarns::new(self.rows); columns.div_ceil(LANES)];
         run(backend, &mut warps, |b, warp| {
-            warp.load_masses(self.columns, b * LANES, |row, column| {
+            load_masses(warp, &solver.warp, columns, b * LANES, |row, column| {
                 self.inv_mass[row * columns + column]
             });
-            warp.factor_bending(&solver.warp, solver.damping);
+            warp.factor_bending(solver.damping);
             Ok(())
         })?;
 
@@ -391,10 +386,11 @@ impl Cloth {
             run(backend, &mut rows, |_, (weft, (now, old))| {
                 weft.gather(now, columns);
                 if substep > 0 {
-                    weft.finish(&solver, &collider)?;
+                    weft.yarns
+                        .finish(&mut weft.velocity, &solver.contact, &collider)?;
                 }
                 weft.predict(&solver);
-                weft.yarns.solve(&solver.weft, solver.damping);
+                weft.yarns.solve(solver.damping);
                 scatter_rows(&weft.yarns.now, now, columns);
                 scatter_rows(&weft.yarns.old, old, columns);
                 Ok(())
@@ -402,8 +398,8 @@ impl Cloth {
 
             // The warp yarns cross all rows. Solve them in their own buffers.
             run(backend, &mut warps, |b, warp| {
-                warp.gather_columns(&now, &old, b * LANES, columns);
-                warp.solve(&solver.warp, solver.damping);
+                gather_columns(warp, &now, &old, b * LANES, columns);
+                warp.solve(solver.damping);
                 Ok(())
             })?;
 
@@ -441,7 +437,8 @@ impl Cloth {
             .collect();
         run(backend, &mut rows, |_, (weft, (now, velocities))| {
             weft.gather(now, columns);
-            weft.finish(&solver, &collider)?;
+            weft.yarns
+                .finish(&mut weft.velocity, &solver.contact, &collider)?;
             scatter_rows(&weft.yarns.now, now, columns);
             scatter_rows(&weft.velocity, velocities, columns);
             // Also check velocities and moving pins, which skip the collider.
@@ -479,13 +476,6 @@ where
     }
 }
 
-/// Rest length and compliances of one yarn direction, divided by the substep squared.
-struct YarnProperties {
-    rest: f32,
-    stretch: f32,
-    bend: f32,
-}
-
 /// Constants of one step.
 struct Solver {
     weft: YarnProperties,
@@ -493,13 +483,11 @@ struct Solver {
     shear: YarnProperties,
     /// Damping time in substeps.
     damping: f32,
-    substep: f32,
+    contact: Contact,
     /// Velocity gained from gravity per substep.
     fall: [f32; 3],
     /// Fraction of the relative air speed gained per substep and m/s.
     drag: f32,
-    friction: f32,
-    clearance: f32,
 }
 
 impl Solver {
@@ -508,8 +496,7 @@ impl Solver {
         let h = step.dt / step.substeps as f32;
         let h2 = h * h;
         let (dx, dy) = (cloth.spacing.x, cloth.spacing.y);
-        // Below this compliance rounding could cancel the pivots of a yarn held at both ends.
-        let stiffest = 1e-4 / (f.area_density * dx * dy);
+        let stiffest = MIN_COMPLIANCE / (f.area_density * dx * dy);
         let yarn = |along: f32, across: f32, stiffness: f32| YarnProperties {
             rest: along,
             stretch: (along / (stiffness * across * h2)).max(stiffest),
@@ -526,11 +513,13 @@ impl Solver {
                 bend: 0.0,
             },
             damping: f.damping / h,
-            substep: h,
+            contact: Contact {
+                substep: h,
+                friction: f.friction,
+                clearance: 0.5 * f.thickness,
+            },
             fall: (step.gravity * h).to_array(),
             drag: 0.5 * step.air_density * f.drag / f.area_density * h,
-            friction: f.friction,
-            clearance: 0.5 * f.thickness,
         };
         let coefficients = [
             solver.weft.stretch,
@@ -548,33 +537,6 @@ impl Solver {
             return Err("cloth solver coefficients out of range");
         }
         Ok(solver)
-    }
-
-    /// Pushes a vertex out of the collider and limits its slip by Coulomb friction.
-    #[inline]
-    fn resolve_contact(
-        &self,
-        p: Vec3,
-        old: Vec3,
-        distance: f32,
-        collider: &impl Fn(Vec3) -> SdfSample,
-    ) -> Result<Vec3, &'static str> {
-        if !distance.is_finite() {
-            return Err("invalid cloth collider distance");
-        }
-        let n = checked_normal(p, 5e-4, collider).ok_or("non-finite cloth contact normal")?;
-        let depth = self.clearance - distance;
-        let p = p + n * depth;
-        let slip = p - old;
-        let slip = slip - n * slip.dot(n);
-        let grip = self.friction * depth;
-        let distance = slip.length();
-        Ok(p - slip
-            * if distance > grip {
-                grip / distance
-            } else {
-                1.0
-            })
     }
 
     /// Both diagonals of every cell between a row and the next. The springs of one
@@ -643,216 +605,6 @@ impl Solver {
     }
 }
 
-#[inline(always)]
-fn lane3(f: impl Fn(usize, usize) -> f32) -> Lane3 {
-    from_fn(|c| from_fn(|l| f(c, l)))
-}
-
-#[inline(always)]
-fn sub(a: &Lane3, b: &Lane3) -> Lane3 {
-    lane3(|c, l| a[c][l] - b[c][l])
-}
-
-#[inline(always)]
-fn dot(a: &Lane3, b: &Lane3) -> Lane {
-    from_fn(|l| a[0][l] * b[0][l] + a[1][l] * b[1][l] + a[2][l] * b[2][l])
-}
-
-/// One spring of eight chains after the forward sweep of the tridiagonal solver.
-#[derive(Clone, Copy, Default)]
-struct ChainRow {
-    /// Holds the bending moment until the stretch sweep starts.
-    direction: Lane3,
-    upper: Lane,
-    load: Lane,
-}
-
-/// One row of the factored bending system of eight yarns.
-#[derive(Clone, Copy, Default)]
-struct BendRow {
-    near: Lane,
-    far: Lane,
-    pivot: Lane,
-}
-
-/// Eight parallel yarns. Lanes beyond the edge of the cloth have no inverse mass,
-/// so the solver leaves them alone.
-#[derive(Clone)]
-struct Yarns {
-    now: Vec<Lane3>,
-    old: Vec<Lane3>,
-    inv_mass: Vec<Lane>,
-    chain: Vec<ChainRow>,
-    bending: Vec<BendRow>,
-    /// Yarns on the edge carry half the width and get twice the compliance.
-    softness: Lane,
-}
-
-impl Yarns {
-    fn new(nodes: usize) -> Self {
-        Self {
-            now: vec![Lane3::default(); nodes],
-            old: vec![Lane3::default(); nodes],
-            inv_mass: vec![Lane::default(); nodes],
-            chain: vec![ChainRow::default(); nodes - 1],
-            bending: vec![BendRow::default(); nodes - 1],
-            softness: [1.0; LANES],
-        }
-    }
-
-    /// Takes the yarns from `first` out of `yarns` in total.
-    fn load_masses(&mut self, yarns: usize, first: usize, at: impl Fn(usize, usize) -> f32) {
-        for l in 0..LANES.min(yarns - first) {
-            let yarn = first + l;
-            self.softness[l] = if yarn == 0 || yarn + 1 == yarns {
-                2.0
-            } else {
-                1.0
-            };
-            for (node, w) in self.inv_mass.iter_mut().enumerate() {
-                w[l] = at(node, yarn);
-            }
-        }
-    }
-
-    fn gather_columns(&mut self, now: &Vec3SoA, old: &Vec3SoA, first: usize, columns: usize) {
-        let width = LANES.min(columns - first);
-        for (to, from) in [(&mut self.now, now), (&mut self.old, old)] {
-            for (c, from) in [&from.x, &from.y, &from.z].into_iter().enumerate() {
-                for (to, from) in to.iter_mut().zip(from.chunks_exact(columns)) {
-                    copy_lane(&mut to[c][..width], &from[first..]);
-                }
-            }
-        }
-    }
-
-    fn solve(&mut self, yarn: &YarnProperties, damping: f32) {
-        self.bend(damping);
-        self.stretch(yarn, damping);
-    }
-
-    /// One Newton step for all springs of each chain at once. The Schur complement of
-    /// the implicit step is tridiagonal, symmetric and positive definite.
-    fn stretch(&mut self, yarn: &YarnProperties, damping: f32) {
-        let scale = 1.0 / (1.0 + damping);
-        let compliance: Lane = from_fn(|l| yarn.stretch * self.softness[l] * scale);
-        let mut before = ChainRow::default();
-        let mut pivot = Lane::default();
-        for (k, row) in self.chain.iter_mut().enumerate() {
-            let (w0, w1) = (self.inv_mass[k], self.inv_mass[k + 1]);
-            let d = sub(&self.now[k + 1], &self.now[k]);
-            let moved = sub(&d, &sub(&self.old[k + 1], &self.old[k]));
-            let square = dot(&d, &d);
-            let length: Lane = from_fn(|l| square[l].sqrt().max(MIN_LENGTH));
-            let inverse: Lane = from_fn(|l| 1.0 / length[l]);
-            let direction = lane3(|c, l| d[c][l] * inverse[l]);
-            let rate = dot(&direction, &moved);
-            let cosine = dot(&before.direction, &direction);
-            let lower: Lane = from_fn(|l| -w0[l] * cosine[l]);
-            let upper: Lane = from_fn(|l| lower[l] * pivot[l]);
-            pivot = from_fn(|l| 1.0 / (w0[l] + w1[l] + compliance[l] - lower[l] * upper[l]));
-            let load = from_fn(|l| {
-                let error = (yarn.rest - length[l] - damping * rate[l]) * scale;
-                (error - lower[l] * before.load[l]) * pivot[l]
-            });
-            *row = ChainRow {
-                direction,
-                upper,
-                load,
-            };
-            before = *row;
-        }
-
-        // A spring pulls on two vertices. Carry its force to the next vertex
-        // so the reverse sweep computes each vector once.
-        let mut next_pull = Lane3::default();
-        let mut next_upper = Lane::default();
-        let mut tension = Lane::default();
-        for (k, row) in self.chain.iter().enumerate().rev() {
-            tension = from_fn(|l| row.load[l] - next_upper[l] * tension[l]);
-            let pull = lane3(|c, l| row.direction[c][l] * tension[l]);
-            let (w, p) = (self.inv_mass[k + 1], self.now[k + 1]);
-            self.now[k + 1] = lane3(|c, l| p[c][l] + w[l] * (pull[c][l] - next_pull[c][l]));
-            next_pull = pull;
-            next_upper = row.upper;
-        }
-        let (w, p) = (self.inv_mass[0], self.now[0]);
-        self.now[0] = lane3(|c, l| p[c][l] - w[l] * next_pull[c][l]);
-    }
-
-    /// Factors the bending system of every yarn into `L D Lᵀ`. It has five diagonals and
-    /// depends only on masses and stiffness, so one factorization serves a whole step.
-    fn factor_bending(&mut self, yarn: &YarnProperties, damping: f32) {
-        let compliance: Lane = from_fn(|l| yarn.bend * self.softness[l] / (1.0 + damping));
-        // Diagonal entries of the two previous rows.
-        let (mut d1, mut d2) = ([1.0; LANES], [1.0; LANES]);
-        for k in 1..self.chain.len() {
-            let [w0, w1, w2]: [Lane; 3] = from_fn(|i| self.inv_mass[k - 1 + i]);
-            // Neighbouring triples share two vertices, the ones after them share one.
-            let near = if k > 1 { 1.0 } else { 0.0 };
-            let far = if k > 2 { 1.0 } else { 0.0 };
-            let before = self.bending[k - 1].near;
-            let l2: Lane = from_fn(|l| far * w0[l] / d2[l]);
-            let l1: Lane =
-                from_fn(|l| (near * -2.0 * (w0[l] + w1[l]) - l2[l] * d2[l] * before[l]) / d1[l]);
-            let d: Lane = from_fn(|l| {
-                let own = w0[l] + 4.0 * w1[l] + w2[l] + compliance[l];
-                own - l1[l] * l1[l] * d1[l] - l2[l] * l2[l] * d2[l]
-            });
-            self.bending[k] = BendRow {
-                near: l1,
-                far: l2,
-                pivot: from_fn(|l| 1.0 / d[l]),
-            };
-            (d2, d1) = (d1, d);
-        }
-    }
-
-    /// Bends each yarn towards a straight line, all of its vertices at once. The energy is
-    /// quadratic in the second difference of the positions, i.e. in the curvature, which
-    /// makes the system linear and separate for x, y and z.
-    fn bend(&mut self, damping: f32) {
-        let scale = 1.0 / (1.0 + damping);
-        let last = self.chain.len();
-        // Keep the intermediate differences in registers in the forward sweep.
-        #[inline(always)]
-        fn second(v: &[Lane3], k: usize) -> Lane3 {
-            let (a, b, c) = (&v[k - 1], &v[k], &v[k + 1]);
-            lane3(|i, l| (a[i][l] - b[i][l]) + (c[i][l] - b[i][l]))
-        }
-        let (mut y1, mut y2) = (Lane3::default(), Lane3::default());
-        for k in 1..last {
-            let (bend, bend_old) = (second(&self.now, k), second(&self.old, k));
-            let row = &self.bending[k];
-            let y = lane3(|c, l| {
-                let error = bend[c][l] + damping * (bend[c][l] - bend_old[c][l]);
-                -error * scale - row.near[l] * y1[c][l] - row.far[l] * y2[c][l]
-            });
-            self.chain[k].direction = y;
-            (y2, y1) = (y1, y);
-        }
-        // Back substitution. Vertex k + 1 is final once the moment at k is known.
-        let (mut m1, mut m2) = (Lane3::default(), Lane3::default());
-        let (mut near, mut far) = (Lane::default(), [Lane::default(); 2]);
-        for k in (0..last).rev() {
-            let m = if k > 0 {
-                let (row, y) = (&self.bending[k], &self.chain[k].direction);
-                lane3(|c, l| y[c][l] * row.pivot[l] - near[l] * m1[c][l] - far[1][l] * m2[c][l])
-            } else {
-                Lane3::default()
-            };
-            let (w, p) = (self.inv_mass[k + 1], self.now[k + 1]);
-            self.now[k + 1] =
-                lane3(|c, l| p[c][l] + w[l] * ((m[c][l] - m1[c][l]) + (m2[c][l] - m1[c][l])));
-            (m2, m1) = (m1, m);
-            near = self.bending[k].near;
-            far = [self.bending[k].far, far[0]];
-        }
-        let (w, p) = (self.inv_mass[0], self.now[0]);
-        self.now[0] = lane3(|c, l| p[c][l] + w[l] * m2[c][l]);
-    }
-}
-
 /// Eight neighbouring weft yarns with the velocity and air data of their vertices.
 #[derive(Clone)]
 struct Weft {
@@ -877,13 +629,12 @@ impl Weft {
         &mut self,
         cloth: &Cloth,
         first: usize,
-        drag: f32,
+        solver: &Solver,
         air: &impl Fn(Vec3) -> Vec3,
     ) -> Result<(), &'static str> {
         let rows = LANES.min(cloth.rows - first);
-        self.yarns.load_masses(cloth.rows, first, |column, row| {
-            cloth.inv_mass[cloth.index(column, row)]
-        });
+        let mass = |column, row| cloth.inv_mass[cloth.index(column, row)];
+        load_masses(&mut self.yarns, &solver.weft, cloth.rows, first, mass);
         for column in 0..cloth.columns {
             for l in 0..rows {
                 let i = cloth.index(column, first + l);
@@ -892,7 +643,7 @@ impl Weft {
                 if !position.is_finite() || !velocity.is_finite() {
                     return Err("non-finite cloth state");
                 }
-                if drag > 0.0 && cloth.inv_mass[i] > 0.0 {
+                if solver.drag > 0.0 && cloth.inv_mass[i] > 0.0 {
                     let normal = cloth.normal(column, first + l);
                     let draft = air(position).dot(normal);
                     if !draft.is_finite() {
@@ -921,65 +672,6 @@ impl Weft {
         }
     }
 
-    /// Resolves contacts and derives the velocity from the motion during the substep.
-    fn finish(
-        &mut self,
-        solver: &Solver,
-        collider: &impl Fn(Vec3) -> SdfSample,
-    ) -> Result<(), &'static str> {
-        let per_second = 1.0 / solver.substep;
-        for (i, now) in self.yarns.now.iter_mut().enumerate() {
-            let (old, w) = (&self.yarns.old[i], &self.yarns.inv_mass[i]);
-            // Check all lanes together before passing positions to the SDF.
-            if !now
-                .iter()
-                .flatten()
-                .fold(true, |valid, x| valid & x.is_finite())
-            {
-                return Err("non-finite cloth update");
-            }
-            let at = |v: &Lane3, l: usize| Vec3::new(v[0][l], v[1][l], v[2][l]);
-            // Keep the common case branch-free so an inlined SDF can run on
-            // eight vertices together. Pins and padding both have zero mass inverse.
-            let all_free = w.iter().fold(true, |free, &w| free & (w > 0.0));
-            let distances: Lane = if all_free {
-                from_fn(|l| collider(at(now, l)).dist)
-            } else {
-                from_fn(|l| {
-                    if w[l] > 0.0 {
-                        collider(at(now, l)).dist
-                    } else {
-                        f32::INFINITY
-                    }
-                })
-            };
-            for (l, distance) in distances.into_iter().enumerate() {
-                // Positive infinity is open space. NaN must reach the error check.
-                if distance >= solver.clearance {
-                    continue;
-                }
-                let p = solver.resolve_contact(at(now, l), at(old, l), distance, collider)?;
-                for c in 0..3 {
-                    now[c][l] = p[c];
-                }
-            }
-            let velocity = &mut self.velocity[i];
-            let next = lane3(|c, l| (now[c][l] - old[c][l]) * per_second);
-            *velocity = if all_free {
-                next
-            } else {
-                lane3(|c, l| {
-                    if w[l] > 0.0 {
-                        next[c][l]
-                    } else {
-                        velocity[c][l]
-                    }
-                })
-            };
-        }
-        Ok(())
-    }
-
     /// Applies gravity and drag, then moves every vertex along its velocity. The drag is
     /// implicit in the relative speed, so light fabric stays stable in strong wind.
     fn predict(&mut self, solver: &Solver) {
@@ -1000,7 +692,37 @@ impl Weft {
             });
             let old = self.yarns.now[i];
             self.yarns.old[i] = old;
-            self.yarns.now[i] = lane3(|c, l| old[c][l] + v[c][l] * solver.substep);
+            self.yarns.now[i] = lane3(|c, l| old[c][l] + v[c][l] * solver.contact.substep);
+        }
+    }
+}
+
+/// Takes the yarns from `first` out of `count` in total.
+fn load_masses(
+    yarns: &mut Yarns,
+    properties: &YarnProperties,
+    count: usize,
+    first: usize,
+    at: impl Fn(usize, usize) -> f32,
+) {
+    for l in 0..LANES.min(count - first) {
+        let yarn = first + l;
+        // Yarns on the edge carry half the width and get twice the compliance.
+        let edge = yarn == 0 || yarn + 1 == count;
+        yarns.set_lane(l, properties, if edge { 2.0 } else { 1.0 });
+        for (node, w) in yarns.inv_mass.iter_mut().enumerate() {
+            w[l] = at(node, yarn);
+        }
+    }
+}
+
+fn gather_columns(yarns: &mut Yarns, now: &Vec3SoA, old: &Vec3SoA, first: usize, columns: usize) {
+    let width = LANES.min(columns - first);
+    for (to, from) in [(&mut yarns.now, now), (&mut yarns.old, old)] {
+        for (c, from) in [&from.x, &from.y, &from.z].into_iter().enumerate() {
+            for (to, from) in to.iter_mut().zip(from.chunks_exact(columns)) {
+                copy_lane(&mut to[c][..width], &from[first..]);
+            }
         }
     }
 }

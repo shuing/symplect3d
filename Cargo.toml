@@ -4,18 +4,37 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT"
-description = "CUDA-independent procedural 3D physics and photoreal CGI rendering engine in Rust (portable CPU + future vendor-neutral wgpu)"
+description = "CUDA-independent procedural 3D physics and photoreal CGI rendering engine in Rust (portable CPU + optional vendor-neutral wgpu)"
 repository = "https://github.com/tuzuminami/symplect3d"
 homepage = "https://github.com/tuzuminami/symplect3d"
 readme = "README.md"
 keywords = ["3d", "renderer", "procedural", "physics", "cgi"]
 categories = ["graphics", "rendering", "simulation"]
 
+[features]
+# GPU compute through Vulkan, Metal, DirectX 12 or OpenGL ES. Off by default, so the
+# CPU build stays small and needs no graphics driver.
+wgpu = ["dep:pollster", "dep:wgpu"]
+
 [dependencies]
 crc32fast = "1"
 glam = { version = "0.30", default-features = false, features = ["std"] }
 png = "0.17"
+pollster = { version = "0.4", optional = true }
 rayon = "1.12"
+# Release 27 needs Rust 1.88.
+wgpu = { version = "26.0.1", optional = true, default-features = false, features = [
+    "dx12",
+    "gles",
+    "metal",
+    "std",
+    "vulkan",
+    "wgsl",
+] }
+
+[[example]]
+name = "gpu_particles"
+required-features = ["wgpu"]
 
 [profile.release]
 opt-level = 3

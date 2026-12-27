@@ -4,8 +4,8 @@
 //!
 //! Inspired by NVIDIA Warp's modular, composable physics-kernel design, `symplect3d`
 //! runs portably on multi-core CPUs (Rust + Rayon + SoA layouts) with zero NVIDIA/CUDA
-//! dependency, and provides a clean [backend::ComputeBackend] abstraction for a future
-//! vendor-neutral `wgpu`/WGSL GPU backend (Metal / Vulkan / DirectX 12).
+//! dependency. The cargo feature `wgpu` adds the `gpu` module, whose WGSL kernels run on
+//! any vendor's GPU (Metal / Vulkan / DirectX 12 / OpenGL ES) and return the bits of the CPU.
 //!
 //! ## Core Invariants
 //! - **0 px Beauty/Clay Geometry Parity**: [render::render_dual] evaluates one primary ray
@@ -23,6 +23,8 @@ pub mod camera;
 pub mod cloth;
 pub mod color;
 pub mod field;
+#[cfg(feature = "wgpu")]
+pub mod gpu;
 pub mod leaf;
 pub mod material;
 pub mod math;
@@ -30,7 +32,9 @@ pub mod qa;
 pub mod render;
 pub mod scenes;
 pub mod sdf;
+pub mod strand;
 pub mod subsurface;
+mod yarn;
 
 /// Compiles the library example in every README, so the documentation cannot go stale.
 #[cfg(doctest)]
