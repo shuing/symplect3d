@@ -24,7 +24,7 @@ Rust and Cargo **1.85+** (Edition 2021) build the library and CLI. Optional tool
 | Rust / Cargo | `rustc 1.85.1` / `cargo 1.85.1` |
 | FFmpeg / FFprobe | `ffmpeg 7.1.6` / `ffprobe 7.1.6` |
 | Python / OpenCV / NumPy | `Python 3.13.5` / `OpenCV 5.1.0` (`opencv-python-headless 5.1.0.95`) / `NumPy 2.5.5` |
-| `CARGO_BUILD_JOBS=2 cargo test` | **131 passed, 0 failed** · 93 library + 24 integration + 14 documentation · 0 compiler warnings |
+| `CARGO_BUILD_JOBS=2 cargo test` | **145 passed, 0 failed** · 103 library + 26 integration + 16 documentation · 0 compiler warnings |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` (Clippy, rustdoc) |
 | `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py` | **11 passed, 0 failed** |
 | `cargo test --features wgpu --test gpu` | **8 passed, 0 failed** · lavapipe and llvmpipe, no hardware GPU |
@@ -170,6 +170,16 @@ The example lights four fingers from the side and renders Beauty and Clay. The c
 
 On this shared host, solving the tables took about 5 ms per skin. A 640×360 frame at one sample took a median of 442 ms on one thread, 206 ms on two and 126 ms on four under load (5 runs each). The fastest runs took 225, 114 and 71 ms. The PNGs matched byte for byte.
 
+### Pour liquids down skin
+
+```bash
+RAYON_NUM_THREADS=2 cargo run --release --example shower_film -- 30 960 540 4 ./out/film
+```
+
+The example pours the same amount of water, mucus and shampoo from two jets onto three strips of bumpy skin that lean back by 20 degrees. After a second the water has run off as a thin sheet, while mucus and shampoo still creep down as thick blobs. The program prints the median and fastest time per frame, the remaining volume and a hash of the raw state, which must not depend on the thread count. It renders the last frame as Beauty and Clay, prints the QA report and fails if a strip is missing. The arguments are frames, width, height, samples per pixel and an optional directory for both PNGs and the QA JSON. The built-in scenes do not use films yet.
+
+On this shared host, with a load average near 15 on 8 vCPUs, one frame of 72×144 cells took a median of 38 ms for water and 159–169 ms for the two thick liquids on one thread, 28 ms and 100–116 ms on two, and 24 ms and 91–93 ms on four (24 frames each). The fastest frames took 30 and 87 ms on one thread and 16 and 48 ms on four. With cells of 0.5 mm, water took about 230 substeps per frame and the thick blobs about 700. State hashes, PNGs and QA JSON matched at 1, 2 and 4 threads.
+
 ### Blow leaves through a typhoon
 
 ```bash
@@ -281,6 +291,10 @@ To draw strands, pass `Strands::segments` to `sdf::CapsuleTree`. It finds the ne
 
 `subsurface::Subsurface` replaces the diffuse term of `LightingRig::shade_beauty` for translucent bodies. Build it once per material, not per pixel. `subsurface::Skin` derives its layers from melanin, blood, oxygenation and epidermis thickness, with the presets `LIGHT`, `MEDIUM` and `DARK`. `Subsurface::new` accepts any other stack of `Layer`s in SI units, such as wax. It solves the diffusion equation per spatial frequency and stores two tables, so `Subsurface::shade` needs only lookups. Scene lengths must be in meters. Take the normal and mean curvature from `sdf::normal_and_curvature`, and the thickness from `sdf::path_inside` along the inward normal. Leave the body's own shadow out of `shadow`, because it would cut off the light behind the terminator. Compared with a random walk through the same layers, flat light skin came out 4–9% too bright. The lit side of a ball agreed within 5% at a radius of 10 mm. At 4 mm red was 9–22% too dark.
 
+`film::Film` covers a flat patch with a thin layer of one `film::Liquid` on a grid of square cells. The presets `WATER`, `SALIVA`, `MUCUS` and `SHAMPOO` hold representative SI values, and `Liquid::simple` builds a liquid whose viscosity does not depend on shear. The patch has its own frame with X to the right, Y up along the surface and Z out of it, so the direction of gravity makes it a wall, a floor or a ceiling. `Film::set_relief` adds gentle bumps, `Film::pour` adds liquid at once, and the closure of `Film::step_with` returns the thickness that lands per second. Edges are walls unless `Drains` opens them. The solver averages velocity over the depth and includes gravity, surface tension, inertia and the drag of the wall. Tests match the falling film of Nusselt and Ellis within 0.1%, the draining wall of Jeffreys within 1%, the front of a sheet on a dry wall after Huppert within 3% and the levelling of ripples within 1%. It chooses its own substeps and conserves volume up to rounding. With surface tension their number grows with the square of the cells per meter and with the root of the greatest thickness, so use cells of 1 mm or more for thick liquids. Only exactly rounded operations are used, so the thread count cannot change a bit. A failed step leaves the state unchanged. The liquid wets everything, so it does not bead, drip off or pull strings.
+
+To draw a film, add `Film::sample` to the height of the surface below it. It returns a smooth thickness and its slope at any position of the patch.
+
 `leaf::Leaves` simulates a swarm of one `leaf::Leaf` species, each leaf a rigid elliptical plate with six degrees of freedom. The presets `MAPLE`, `GINKGO`, `CAMPHOR` and `BAMBOO` hold representative SI values. `Leaves::step_with` takes the air velocity and the collider as closures, like the cloth. Leaves are scattered, so pass `WindField::sample` rather than `at_time`. The air follows the quasi-steady model of Andersen, Pesavento and Wang (2005), extended to three dimensions with the added mass of an elliptical disc. Light discs flutter and heavy ones tumble. Against three aluminium plates measured in water, the mean speed across agreed within 20%, and the sinking speed and spin within a factor of two. The default of 16 substeps per frame suits winds up to about 10 m/s. Use 64 in a storm, or light leaves tumble too slowly. The solver works on fixed groups of eight leaves and uses only exactly rounded operations, so the thread count cannot change a bit. A failed step leaves the state unchanged. Leaves do not bend, shed vortices or collide with each other. `Leaves::to_blade` maps a world position into the frame of a leaf, where `sdf::sd_leaf_y` or any other SDF can give it a shape.
 
 `gpu::Gpu` runs WGSL kernels and needs the cargo feature `wgpu`. `Gpu::open` picks a hardware GPU and compares its noise with the CPU at 1,024 points before any use. If there is no such GPU it returns an error, and the caller can use the CPU for the same bits. `Gpu::step_particles` matches `ParticleField::step` bit for bit and keeps the particles on the GPU between steps, so pass many time values at once. `Gpu::fbm3` evaluates noise at many points.
@@ -305,6 +319,7 @@ Do not use native `f32` in a kernel whose bits matter. WGSL lets each driver flu
 | `src/strand.rs` | `Fiber` presets and the solver `Strands` for threads and hair with pins, wind drag, SDF contact and friction |
 | `src/yarn.rs` | Private solver for stretch and bending along eight yarns, shared by cloth and strands |
 | `src/leaf.rs` | `Leaf` presets and the rigid-body solver `Leaves` for thin plates in wind, with SDF contact and friction |
+| `src/film.rs` | `Liquid` presets and the solver `Film` for thin layers that run, drain and level on walls, floors and ceilings |
 | `src/subsurface.rs` | `Skin` pigments, the layered diffusion solver `Subsurface` and shading of translucent bodies |
 | `src/gpu.rs` | Feature `wgpu`: `Gpu` device selection with a bit check, `Kernel` launches, batched noise and particle steps |
 | `src/gpu/*.wgsl` | Exact `f32` arithmetic on `u32`, noise, the particle step and the frame around every kernel |
@@ -318,6 +333,7 @@ Do not use native `f32` in a kernel whose bits matter. WGSL lets each driver flu
 | `examples/thread_curtain.rs` | Blows five kinds of fiber against a ball, prints timings and state hashes, and renders Beauty and Clay |
 | `examples/typhoon_leaves.rs` | Blows three kinds of leaves past a post, prints timings and state hashes, and renders Beauty and Clay |
 | `examples/skin_fingers.rs` | Renders four fingers of different skin in side light as Beauty and Clay |
+| `examples/shower_film.rs` | Pours water, mucus and shampoo down skin, prints timings and state hashes, and renders Beauty and Clay |
 | `examples/gpu_particles.rs` | Advances particles on the CPU and the GPU, prints timings and state hashes, and fails if they differ |
 | `scripts/qa_diagnostics.py` | OpenCV (`cv2`) quantitative QA & diagnostic map generator |
 | `scripts/bench.py` | Render benchmark and byte-for-byte reproducibility check across runs, thread counts and builds |
@@ -346,7 +362,7 @@ Give a multimodal reviewer such as Claude Opus 5.6 the original pair, all three 
 - Inspect frames 0, 270, 450 and 780 at 640×360 or 960×540, plus both sides of each cut, before committing to 900 frames at 4K.
 - On shared hosts use `CARGO_BUILD_JOBS=2` and `RAYON_NUM_THREADS=2`. Give jobs separate output directories and serialize heavy renders with `flock` on Linux.
 - Compare `geometry_hash` under identical settings. It tracks only the first sample’s surface ID and depth rounded to 0.1 mm in these scenes. A match is a regression check with limited coverage.
-- Run `cargo test --test render serial_and_rayon` to compare renders and particle steps using 1, 2 and 4 Rayon workers against a serial reference. The tests check both RGB buffers, surface IDs and the raw bits of depth, particle position and velocity. `cargo test --test cloth`, `cargo test --test strand`, `cargo test --test subsurface` and `cargo test --test leaf` do the same for cloth, threads, skin and leaves.
+- Run `cargo test --test render serial_and_rayon` to compare renders and particle steps using 1, 2 and 4 Rayon workers against a serial reference. The tests check both RGB buffers, surface IDs and the raw bits of depth, particle position and velocity. `cargo test --test cloth`, `cargo test --test strand`, `cargo test --test subsurface`, `cargo test --test leaf` and `cargo test --test film` do the same for cloth, threads, skin, leaves and films.
 - Run `cargo test --features wgpu --test gpu` to compare the GPU kernels with the CPU bit for bit on every adapter of the machine. Without an adapter these tests are skipped, or fail if `SYMPLECT3D_REQUIRE_GPU=1` is set.
 - When a review returns `NEEDS_FIX`, isolate the affected frame, add a regression test and rerender. Check the report and a 1:1 crop before marking `PASS`.
 

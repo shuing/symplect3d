@@ -24,7 +24,7 @@
 | Rust / Cargo | `rustc 1.85.1` / `cargo 1.85.1` |
 | FFmpeg / FFprobe | `ffmpeg 7.1.6` / `ffprobe 7.1.6` |
 | Python / OpenCV / NumPy | `Python 3.13.5` / `OpenCV 5.1.0` (`opencv-python-headless 5.1.0.95`) / `NumPy 2.5.5` |
-| `CARGO_BUILD_JOBS=2 cargo test` | **131 passed, 0 failed** · 93 项库测试 + 24 项集成测试 + 14 项文档测试 · 0 编译警告 |
+| `CARGO_BUILD_JOBS=2 cargo test` | **145 passed, 0 failed** · 103 项库测试 + 26 项集成测试 + 16 项文档测试 · 0 编译警告 |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` (Clippy, rustdoc) |
 | `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py` | **11 passed, 0 failed** |
 | `cargo test --features wgpu --test gpu` | **8 passed, 0 failed** · 在 lavapipe 和 llvmpipe 上运行，未测试真实 GPU |
@@ -170,6 +170,16 @@ RAYON_NUM_THREADS=2 cargo run --release --example skin_fingers -- 960 540 4 ./ou
 
 在这台共享主机上，每种皮肤的查找表计算约需 5 ms。以 640×360、每像素 1 个采样渲染一帧，在主机繁忙时运行 5 次，中位数为单线程 442 ms、2 线程 206 ms、4 线程 126 ms，最快分别为 225 ms、114 ms 和 71 ms。各线程数生成的 PNG 逐字节一致。
 
+### 皮肤上流淌的液体
+
+```bash
+RAYON_NUM_THREADS=2 cargo run --release --example shower_film -- 30 960 540 4 ./out/film
+```
+
+示例用两股细流把等量的水、黏液和洗发水浇到三条凹凸不平、向后倾斜 20 度的皮肤上。1 秒后，水已铺成薄膜并大部分流走，黏液和洗发水仍以厚厚的一团缓慢下滑。程序会输出每种液体每帧耗时的中位数和最短值、剩余体积，以及原始状态的哈希，哈希不得随线程数变化。最后一帧会渲染为 Beauty 和 Clay 并输出 QA 报告，如果画面中缺少任何一条皮肤则以失败退出。参数依次为帧数、宽度、高度、每像素采样数和可选的输出目录，目录中会保存两张 PNG 和 QA JSON。内置场景目前还没有使用液膜。
+
+在这台共享主机上（8 个 vCPU，平均负载约为 15），72×144 个网格推进一帧的中位数，水在单线程下为 38 ms、2 线程为 28 ms、4 线程为 24 ms，两种稠液体依次为 159–169 ms、100–116 ms 和 91–93 ms（各 24 帧）。最快的一帧在单线程下为水 30 ms、稠液体 87 ms，4 线程下为 16 ms 和 48 ms。网格为 0.5 mm 时，水每帧约需 230 个子步，稠液体约需 700 个。1、2、4 线程的状态哈希、PNG 和 QA JSON 完全一致。
+
 ### 台风中的飞叶
 
 ```bash
@@ -281,6 +291,10 @@ fn main() -> std::io::Result<()> {
 
 `subsurface::Subsurface` 用于半透明物体，替代 `LightingRig::shade_beauty` 中的漫反射项。每种材质只需创建一次，不要逐像素创建。`subsurface::Skin` 根据黑色素、血液、血氧饱和度和表皮厚度生成各层，并提供预设 `LIGHT`、`MEDIUM` 和 `DARK`。`Subsurface::new` 也接受以 SI 单位描述的任意 `Layer` 组合，例如蜡。它按空间频率求解扩散方程并保存两张查找表，因此 `Subsurface::shade` 只需查表。场景长度必须以米为单位。法线和平均曲率用 `sdf::normal_and_curvature` 计算，厚度用 `sdf::path_inside` 沿内法线方向计算。不要把物体自身的阴影计入 `shadow`，否则会截断越过明暗交界线的光。与穿过相同各层的随机游走相比，平坦的浅色皮肤偏亮 4–9%。球体受光面在半径 10 mm 时误差不超过 5%，半径 4 mm 时红色偏暗 9–22%。
 
+`film::Film` 用一种 `film::Liquid` 的薄层覆盖一块划分为正方形网格的平面。预设 `WATER`、`SALIVA`、`MUCUS` 和 `SHAMPOO` 使用有代表性的 SI 单位数值，`Liquid::simple` 用于创建黏度不随剪切变化的液体。这块平面有自己的坐标系，X 向右，Y 沿表面向上，Z 垂直表面向外，因此只需改变重力方向，它就可以是墙面、地面或天花板。`Film::set_relief` 添加平缓的起伏，`Film::pour` 一次性加入液体，传给 `Film::step_with` 的闭包返回每秒落下的液体厚度。边缘默认是挡墙，只有在 `Drains` 中打开的边才会排水。求解器对速度沿膜厚取平均，并计入重力、表面张力、惯性和壁面阻力。测试表明，与理论值相比，Nusselt 和 Ellis 降膜的误差在 0.1% 以内，Jeffreys 排液在 1% 以内，液体沿干壁下流的前沿（Huppert）在 3% 以内，波纹变平的速率在 1% 以内。子步数由求解器自动选择，体积在舍入误差范围内守恒。存在表面张力时，子步数与每米网格数的平方以及最大厚度的平方根成正比，因此较厚的液体请使用 1 mm 或更大的网格。求解器只使用精确舍入的运算，因此线程数不会改变任何一位结果。计算失败时保留原状态。液体会润湿整个表面，因此不会聚成水珠、滴落或拉丝。
+
+绘制液膜时，把 `Film::sample` 的厚度加到下方表面的高度上。它返回平面上任意位置经平滑插值的厚度及其斜率。
+
 `leaf::Leaves` 模拟由同一种 `leaf::Leaf` 组成的一群叶子，每片叶子都是具有六个自由度的椭圆形刚性薄板。预设 `MAPLE`、`GINKGO`、`CAMPHOR` 和 `BAMBOO` 使用有代表性的 SI 单位数值。`Leaves::step_with` 与布料一样，以闭包形式接收风速和碰撞体。叶子位置分散，因此请传入 `WindField::sample`，不要使用 `at_time`。空气作用力采用 Andersen、Pesavento 和 Wang（2005）的准定常模型，并扩展到三维，包含椭圆盘的附加质量。轻的圆盘会左右飘摆，重的圆盘会翻滚下落。与在水中实测的三种铝板相比，横向平均速度相差在 20% 以内，下沉速度和转速相差在两倍以内。默认每帧 16 个子步适合约 10 m/s 以内的风。在暴风中请使用 64 个子步，否则轻的叶子翻滚得太慢。求解器以固定的每组八片叶子为单位计算，只使用精确舍入的运算，因此线程数不会改变任何一位。步进失败时状态保持不变。不模拟叶片弯曲、涡脱落和叶子之间的碰撞。`Leaves::to_blade` 把世界坐标转换到叶片坐标系，可以在其中用 `sdf::sd_leaf_y` 或其他 SDF 赋予叶子形状。
 
 `gpu::Gpu` 用于运行 WGSL 内核，需要启用 cargo 特性 `wgpu`。`Gpu::open` 选择硬件 GPU，并在使用前将 1,024 个点的噪声与 CPU 结果核对。如果没有符合条件的 GPU，它会返回错误，调用方可以改用 CPU 得到相同的位。`Gpu::step_particles` 与 `ParticleField::step` 逐位一致。粒子在各步之间保留在 GPU 上，因此应一次传入多个时刻。`Gpu::fbm3` 可批量计算大量点的噪声。
@@ -305,6 +319,7 @@ fn main() -> std::io::Result<()> {
 | `src/strand.rs` | 纤维预设 `Fiber` 与线绳和头发的求解器 `Strands`（固定点、风阻、SDF 接触与摩擦） |
 | `src/yarn.rs` | 每次求解 8 根纱线拉伸和弯曲的私有求解器，由布料和线绳共用 |
 | `src/leaf.rs` | 叶片预设 `Leaf` 与风中薄板的刚体求解器 `Leaves`（SDF 接触与摩擦） |
+| `src/film.rs` | 液体预设 `Liquid` 与薄层求解器 `Film`，用于在墙面、地面和天花板上流动、排液和变平的液膜 |
 | `src/subsurface.rs` | 皮肤色素 `Skin`、多层扩散求解器 `Subsurface` 与半透明物体着色 |
 | `src/gpu.rs` | 特性 `wgpu`：带逐位核对的 GPU 选择 `Gpu`、内核 `Kernel` 的运行、批量噪声和粒子更新 |
 | `src/gpu/*.wgsl` | 基于 `u32` 的精确 `f32` 运算、噪声、粒子更新，以及每个内核共用的框架 |
@@ -318,6 +333,7 @@ fn main() -> std::io::Result<()> {
 | `examples/thread_curtain.rs` | 把五种纤维吹向一个球，输出耗时与状态哈希，并渲染为 Beauty 和 Clay |
 | `examples/typhoon_leaves.rs` | 让三种叶子飞过柱子，输出耗时与状态哈希，并渲染为 Beauty 和 Clay |
 | `examples/skin_fingers.rs` | 在侧光下将四根不同肤色的手指渲染为 Beauty 和 Clay |
+| `examples/shower_film.rs` | 把水、黏液和洗发水浇到皮肤上，输出耗时与状态哈希，并渲染为 Beauty 和 Clay |
 | `examples/gpu_particles.rs` | 分别在 CPU 和 GPU 上推进粒子，输出耗时与状态哈希，结果不同则失败 |
 | `scripts/qa_diagnostics.py` | OpenCV（`cv2`）定量质检与诊断图生成工具 |
 | `scripts/bench.py` | 渲染性能测试，并逐字节检查不同运行次数、线程数和构建之间的可复现性 |
@@ -346,7 +362,7 @@ fn main() -> std::io::Result<()> {
 - 在开始 900 帧 4K 渲染前，先以 640×360 或 960×540 检查第 0、270、450、780 帧以及每次切换前后的画面。
 - 在共享主机上设置 `CARGO_BUILD_JOBS=2` 与 `RAYON_NUM_THREADS=2`。每个任务使用独立输出目录，Linux 上可用 `flock` 串行执行高负载渲染。
 - 在相同设置下对比 `geometry_hash`。它只记录每个像素首次采样的表面 ID 和深度，在这两个场景中深度按 0.1 mm 取整。哈希一致只能验证这部分数据。
-- 运行 `cargo test --test render serial_and_rayon`，将 1、2、4 个 Rayon 线程的渲染和粒子更新结果与串行结果对比，检查两个通道的 RGB 缓冲区、表面 ID、取整前的深度以及粒子的位置和速度是否逐位一致。布料、线绳、皮肤和叶子分别用 `cargo test --test cloth`、`cargo test --test strand`、`cargo test --test subsurface` 和 `cargo test --test leaf` 做同样的检查。
+- 运行 `cargo test --test render serial_and_rayon`，将 1、2、4 个 Rayon 线程的渲染和粒子更新结果与串行结果对比，检查两个通道的 RGB 缓冲区、表面 ID、取整前的深度以及粒子的位置和速度是否逐位一致。布料、线绳、皮肤、叶子和液膜分别用 `cargo test --test cloth`、`cargo test --test strand`、`cargo test --test subsurface`、`cargo test --test leaf` 和 `cargo test --test film` 做同样的检查。
 - 运行 `cargo test --features wgpu --test gpu`，在本机的每个适配器上检查 GPU 内核与 CPU 的结果是否逐位一致。没有适配器时会跳过这些测试；设置 `SYMPLECT3D_REQUIRE_GPU=1` 后则会失败。
 - 收到 `NEEDS_FIX` 时，定位具体帧，补充回归测试并重新渲染。检查报告与原尺寸裁剪图后再标记 `PASS`。
 

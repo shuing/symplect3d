@@ -24,7 +24,7 @@
 | Rust / Cargo | `rustc 1.85.1` / `cargo 1.85.1` |
 | FFmpeg / FFprobe | `ffmpeg 7.1.6` / `ffprobe 7.1.6` |
 | Python / OpenCV / NumPy | `Python 3.13.5` / `OpenCV 5.1.0` (`opencv-python-headless 5.1.0.95`) / `NumPy 2.5.5` |
-| `CARGO_BUILD_JOBS=2 cargo test` | **131 passed, 0 failed** · ライブラリテスト 93 件 + 統合テスト 24 件 + ドキュメントテスト 14 件 · コンパイル警告 0 件 |
+| `CARGO_BUILD_JOBS=2 cargo test` | **145 passed, 0 failed** · ライブラリテスト 103 件 + 統合テスト 26 件 + ドキュメントテスト 16 件 · コンパイル警告 0 件 |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` (Clippy, rustdoc) |
 | `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py` | **11 passed, 0 failed** |
 | `cargo test --features wgpu --test gpu` | **8 passed, 0 failed** · lavapipe と llvmpipe で実行、実機の GPU は未検証 |
@@ -170,6 +170,16 @@ RAYON_NUM_THREADS=2 cargo run --release --example skin_fingers -- 960 540 4 ./ou
 
 この共有環境では、テーブルの計算は皮膚 1 種類あたり約 5 ms でした。640×360、1 サンプルの描画時間は、他の処理で混雑した状態での 5 回の中央値が 1 スレッド 442 ms、2 スレッド 206 ms、4 スレッド 126 ms、最短がそれぞれ 225 ms、114 ms、71 ms です。PNG はバイト単位で一致しました。
 
+### 肌を流れる液体
+
+```bash
+RAYON_NUM_THREADS=2 cargo run --release --example shower_film -- 30 960 540 4 ./out/film
+```
+
+後ろへ 20 度傾けた凹凸のある肌 3 枚に、水、粘液、シャンプーを同じ量だけ 2 本の筋で注ぎます。1 秒後、水は薄い膜になってほとんど流れ落ち、粘液とシャンプーは厚い塊のままゆっくり下がり続けます。液体ごとに 1 フレームあたりの計算時間の中央値と最短、残った体積、状態のハッシュを表示します。ハッシュはスレッド数によって変わってはなりません。最後のフレームを Beauty と Clay に描画して QA レポートを表示し、3 枚のどれかが写っていなければ失敗として終了します。引数はフレーム数、幅、高さ、1 画素あたりのサンプル数、出力先（省略可）で、出力先には両方の PNG と QA JSON を保存します。組み込みシーンではまだ液膜を使いません。
+
+8 vCPU に対してロードアベレージが 15 前後のこの共有環境では、72×144 セルを 1 フレーム進める時間の中央値は、水が 1 スレッドで 38 ms、2 スレッドで 28 ms、4 スレッドで 24 ms、粘液とシャンプーが同じ順に 159～169 ms、100～116 ms、91～93 ms でした（各 24 フレーム）。最短のフレームは 1 スレッドで水 30 ms、厚い液体 87 ms、4 スレッドで 16 ms と 48 ms です。セルが 0.5 mm の場合、サブステップは 1 フレームあたり水で約 230 回、厚い液体で約 700 回でした。状態のハッシュ、PNG、QA JSON は 1、2、4 スレッドで一致しました。
+
 ### 台風に舞う葉
 
 ```bash
@@ -281,6 +291,10 @@ fn main() -> std::io::Result<()> {
 
 `subsurface::Subsurface` は、半透明の物体について `LightingRig::shade_beauty` の拡散項を置き換えます。画素ごとではなく、材質ごとに 1 回だけ作成します。`subsurface::Skin` はメラニン、血液、酸素飽和度、表皮の厚さから層を組み立て、プリセットとして `LIGHT`、`MEDIUM`、`DARK` を備えます。`Subsurface::new` には、蝋など任意の `Layer` の積み重ねを SI 単位で渡せます。拡散方程式を空間周波数ごとに解いて 2 つのテーブルに保存するため、`Subsurface::shade` は表引きだけで済みます。シーンの長さはメートル単位にしてください。法線と平均曲率は `sdf::normal_and_curvature` で、厚さは内向き法線に沿った `sdf::path_inside` で求めます。物体自身の影は明暗境界の先に回り込む光を消してしまうため、`shadow` に含めないでください。同じ層を通るランダムウォークと比べると、平らな明るい肌は 4～9% 明るめでした。球の光が当たる側は、半径 10 mm では 5% 以内で一致し、半径 4 mm では赤が 9～22% 暗めでした。
 
+`film::Film` は、正方形の格子で区切った平らな面を、1 種類の `film::Liquid` の薄い層で覆います。プリセットの `WATER`、`SALIVA`、`MUCUS`、`SHAMPOO` は代表的な SI 単位の値で、`Liquid::simple` は粘度がせん断によって変わらない液体を作ります。面は独自の座標系を持ち、X が右、Y が面に沿って上、Z が面から外向きです。そのため、重力の向きを変えるだけで壁にも床にも天井にもなります。`Film::set_relief` は緩やかな凹凸を付け、`Film::pour` は液体を一度に加えます。`Film::step_with` には、1 秒間に降り注ぐ厚さを返すクロージャを渡します。縁は壁として扱われ、`Drains` で指定した辺からだけ流れ出ます。速度は膜の深さ方向に平均し、重力、表面張力、慣性、壁の抵抗を計算します。理論値との差は、Nusselt と Ellis の流下膜で 0.1% 以内、Jeffreys の排液で 1% 以内、乾いた壁を下る液の先端（Huppert）で 3% 以内、さざ波が平らになる速さで 1% 以内であることをテストで確認しています。サブステップ数は自動で決まり、体積は丸め誤差の範囲で保存されます。表面張力があると、サブステップ数は 1 m あたりのセル数の 2 乗と最大の厚さの平方根に比例して増えるため、厚い液体には 1 mm 以上のセルを使ってください。正確に丸められる演算だけを使うため、スレッド数を変えてもビット単位で同じ結果になります。計算に失敗した場合は元の状態を保持します。液体は面全体を濡らすものとして扱うため、玉になる、滴り落ちる、糸を引くといった動きは再現しません。
+
+液膜を描くには、下の面の高さに `Film::sample` の値を足します。面上の任意の位置について、滑らかに補間した厚さと傾きを返します。
+
 `leaf::Leaves` は 1 種類の `leaf::Leaf` からなる葉の群れをシミュレーションします。葉は 1 枚ずつ、6 自由度で動く楕円形の剛体の板として扱います。プリセットの `MAPLE`、`GINKGO`、`CAMPHOR`、`BAMBOO` は代表的な SI 単位の値です。`Leaves::step_with` は布と同じように風速と衝突形状をクロージャで受け取ります。葉は散らばっているため、`at_time` ではなく `WindField::sample` を渡してください。空気の力は Andersen、Pesavento、Wang（2005）の準定常モデルを 3 次元に拡張したもので、楕円板の付加質量を含みます。軽い円板はひらひらと揺れ、重い円板は回転しながら落ちます。水中で測定された 3 種類のアルミニウム板と比べると、横方向の平均の速さは 20% 以内、沈む速さと回転の速さは 2 倍以内の差に収まりました。既定の 1 フレーム 16 サブステップは風速 10 m/s 程度までに向きます。嵐の中では軽い葉の回転が遅くなりすぎるため、64 に増やしてください。葉 8 枚ごとの固定した組と正確に丸められる演算だけを使うため、スレッド数を変えてもビット単位で同じ結果になります。計算に失敗した場合は元の状態を保持します。葉のしなり、渦の放出、葉どうしの衝突は扱いません。`Leaves::to_blade` はワールド座標を葉の座標系に変換するため、そこで `sdf::sd_leaf_y` など任意の SDF を使って葉の形を与えられます。
 
 `gpu::Gpu` は WGSL カーネルを実行します。利用には cargo の feature `wgpu` が必要です。`Gpu::open` はハードウェア GPU を選び、使う前に 1,024 点のノイズを CPU の結果と照合します。該当する GPU がなければエラーを返すので、呼び出し側は CPU に切り替えれば同じビットを得られます。`Gpu::step_particles` の結果は `ParticleField::step` とビット単位で一致します。ステップ間も粒子は GPU 上に残るので、多くの時刻をまとめて渡してください。`Gpu::fbm3` は多数の点のノイズを一括で計算します。
@@ -305,6 +319,7 @@ fn main() -> std::io::Result<()> {
 | `src/strand.rs` | 繊維のプリセット `Fiber` と、糸や髪の毛のソルバー `Strands`（固定点、風の抗力、SDF との接触と摩擦） |
 | `src/yarn.rs` | 糸 8 本ずつの伸びと曲げを解く非公開のソルバー。布と糸で共用 |
 | `src/leaf.rs` | 葉のプリセット `Leaf` と、風の中の薄い板を扱う剛体ソルバー `Leaves`（SDF との接触と摩擦） |
+| `src/film.rs` | 液体のプリセット `Liquid` と、壁、床、天井を流れて平らになる薄い層のソルバー `Film` |
 | `src/subsurface.rs` | 皮膚の色素 `Skin`、多層の拡散ソルバー `Subsurface`、半透明の物体のシェーディング |
 | `src/gpu.rs` | feature `wgpu`：ビット照合つきの GPU 選択 `Gpu`、カーネル `Kernel` の実行、ノイズの一括計算、粒子の更新 |
 | `src/gpu/*.wgsl` | `u32` による正確な `f32` 演算、ノイズ、粒子の更新、各カーネルの共通の枠組み |
@@ -318,6 +333,7 @@ fn main() -> std::io::Result<()> {
 | `examples/thread_curtain.rs` | 5 種類の繊維を球に吹きつけ、所要時間と状態のハッシュを表示して Beauty と Clay に描画する例 |
 | `examples/typhoon_leaves.rs` | 3 種類の葉を柱のわきへ吹き飛ばし、所要時間と状態のハッシュを表示して Beauty と Clay に描画する例 |
 | `examples/skin_fingers.rs` | 肌の異なる 4 本の指を横からの光で Beauty と Clay に描画する例 |
+| `examples/shower_film.rs` | 水、粘液、シャンプーを肌に流し、所要時間と状態のハッシュを表示して Beauty と Clay に描画する例 |
 | `examples/gpu_particles.rs` | 粒子を CPU と GPU で進め、所要時間と状態のハッシュを表示し、結果が違えば失敗する例 |
 | `scripts/qa_diagnostics.py` | OpenCV（`cv2`）定量 QA ＆診断マップ生成スクリプト |
 | `scripts/bench.py` | レンダリングのベンチマークと、実行・スレッド数・ビルド間のバイト単位の再現性検査 |
@@ -346,7 +362,7 @@ Claude Opus 5.6 などのマルチモーダルモデルに、元の 2 枚、診�
 - 4K で 900 フレームを描画する前に、640×360 または 960×540 で 0、270、450、780 フレームと各カットの前後を確認します。
 - 共有環境では `CARGO_BUILD_JOBS=2` と `RAYON_NUM_THREADS=2` を設定します。ジョブごとに出力先を分け、Linux では `flock` で重いレンダリングを直列化します。
 - 同一条件で `geometry_hash` を比較します。対象は各画素の最初のサンプルのサーフェス ID と、この 2 シーンでは 0.1 mm 単位に丸めた深度です。一致しても、それ以外の変化は検出できません。
-- `cargo test --test render serial_and_rayon` で、Rayon の 1、2、4 スレッドによる描画と粒子の更新を逐次実行と比較します。両パスの RGB バッファ、サーフェス ID、丸め前の深度、粒子の位置と速度がビット単位で一致することを確認します。布は `cargo test --test cloth`、糸は `cargo test --test strand`、皮膚は `cargo test --test subsurface`、葉は `cargo test --test leaf` で同様に確認します。
+- `cargo test --test render serial_and_rayon` で、Rayon の 1、2、4 スレッドによる描画と粒子の更新を逐次実行と比較します。両パスの RGB バッファ、サーフェス ID、丸め前の深度、粒子の位置と速度がビット単位で一致することを確認します。布は `cargo test --test cloth`、糸は `cargo test --test strand`、皮膚は `cargo test --test subsurface`、葉は `cargo test --test leaf`、液膜は `cargo test --test film` で同様に確認します。
 - `cargo test --features wgpu --test gpu` で、その環境のすべてのアダプタについて GPU カーネルの結果が CPU とビット単位で一致することを確認します。アダプタがなければスキップします。`SYMPLECT3D_REQUIRE_GPU=1` を設定すると、スキップせずに失敗します。
 - `NEEDS_FIX` の場合は該当フレームを特定し、回帰テストを追加して再描画します。レポートと等倍画像を確認してから `PASS` にします。
 
