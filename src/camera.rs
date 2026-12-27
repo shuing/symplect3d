@@ -1,0 +1,111 @@
+//! Physically based pinhole camera with orbital and macro glide trajectories.
+
+use glam::Vec3;
+
+use crate::math::Ray;
+
+/// Camera with orthonormal basis and vertical field-of-view.
+#[derive(Debug, Clone, Copy)]
+pub struct Camera {
+    pub position: Vec3,
+    pub forward: Vec3,
+    pub right: Vec3,
+    pub up: Vec3,
+    pub tan_half_fov: f32,
+}
+
+impl Camera {
+    /// Creates a camera looking from position toward target. A coincident target
+    /// defaults to -Z. A parallel up vector gets a perpendicular replacement.
+    pub fn look_at(position: Vec3, target: Vec3, world_up: Vec3, vfov_deg: f32) -> Self {
+        let forward = (target - position).normalize_or(Vec3::NEG_Z);
+        let right = forward
+            .cross(world_up)
+            .try_normalize()
+            .unwrap_or_else(|| forward.any_orthonormal_vector());
+        let up = right.cross(forward).normalize();
+        let fov = if vfov_deg.is_finite() {
+            vfov_deg.clamp(0.01, 179.99)
+        } else {
+            45.0
+        };
+        let tan_half_fov = (0.5 * fov.to_radians()).tan();
+        Self {
+            position,
+            forward,
+            right,
+            up,
+            tan_half_fov,
+        }
+    }
+
+    /// Generates a primary world-space ray for pixel coordinates (px, py) in [0, width) x [0, height).
+    #[inline]
+    pub fn ray(&self, px: u32, py: u32, width: u32, height: u32, jitter: (f32, f32)) -> Ray {
+        let (width, height) = (width.max(1), height.max(1));
+        let aspect = width as f32 / height as f32;
+        let ndc_x = ((px as f32 + jitter.0) / width as f32) * 2.0 - 1.0;
+        let ndc_y = 1.0 - ((py as f32 + jitter.1) / height as f32) * 2.0;
+        let dir = (self.forward
+            + self.right * (ndc_x * aspect * self.tan_half_fov)
+            + self.up * (ndc_y * self.tan_half_fov))
+            .normalize();
+        Ray {
+            origin: self.position,
+            dir,
+        }
+    }
+}
+
+/// Smooth orbital camera trajectory around a focal point.
+#[derive(Debug, Clone, Copy)]
+pub struct OrbitTrajectory {
+    pub target: Vec3,
+    pub radius: f32,
+    pub height: f32,
+    pub start_angle_deg: f32,
+    pub angular_speed_deg_per_sec: f32,
+    pub vfov_deg: f32,
+}
+
+impl OrbitTrajectory {
+    pub fn camera_at(&self, time_sec: f32) -> Camera {
+        let angle = (self.start_angle_deg + self.angular_speed_deg_per_sec * time_sec).to_radians();
+        let pos = self.target
+            + Vec3::new(
+                self.radius * angle.cos(),
+                self.height,
+                self.radius * angle.sin(),
+            );
+        Camera::look_at(pos, self.target, Vec3::Y, self.vfov_deg)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coincident_targets_and_parallel_up_have_finite_orthonormal_bases() {
+        for target in [Vec3::ZERO, Vec3::Y, -Vec3::Y] {
+            let cam = Camera::look_at(Vec3::ZERO, target, Vec3::Y, f32::NAN);
+            assert!(
+                cam.forward.is_normalized() && cam.up.is_normalized() && cam.right.is_normalized()
+            );
+            assert!(cam.forward.dot(cam.right).abs() < 1e-5);
+            assert!(cam.ray(0, 0, 1, 1, (0.5, 0.5)).dir.is_normalized());
+        }
+    }
+
+    #[test]
+    fn center_ray_points_at_target() {
+        let cam = Camera::look_at(
+            Vec3::new(0.0, 2.0, -5.0),
+            Vec3::new(0.0, 2.0, 0.0),
+            Vec3::Y,
+            45.0,
+        );
+        let r = cam.ray(50, 50, 100, 100, (0.0, 0.0));
+        assert!((r.dir - Vec3::Z).length() < 1e-4);
+    }
+}

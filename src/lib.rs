@@ -1,0 +1,69 @@
+//! # symplect3d
+//!
+//! CUDA-independent procedural 3D physics and photoreal CGI rendering engine in Rust.
+//!
+//! Inspired by NVIDIA Warp's modular, composable physics-kernel design, `symplect3d`
+//! runs portably on multi-core CPUs (Rust + Rayon + SoA layouts) with zero NVIDIA/CUDA
+//! dependency, and provides a clean [backend::ComputeBackend] abstraction for a future
+//! vendor-neutral `wgpu`/WGSL GPU backend (Metal / Vulkan / DirectX 12).
+//!
+//! ## Core Invariants
+//! - **0 px Beauty/Clay Geometry Parity**: [render::render_dual] evaluates one primary ray
+//!   and at most one [sdf::Hit] per sample, passing the exact same geometry to both Beauty and Clay.
+//! - **0 Chroma Offset on Clay**: [color::clay_to_u8] guarantees `R == G == B` for every pixel.
+//! - **1-Frame Hard-Cut Timeline**: [render::TimelineSchedule] switches Beauty <=> Clay
+//!   with zero cross-fade.
+
+pub mod audio;
+pub mod backend;
+pub mod camera;
+pub mod color;
+pub mod field;
+pub mod material;
+pub mod math;
+pub mod qa;
+pub mod render;
+pub mod scenes;
+pub mod sdf;
+
+#[cfg(test)]
+mod integration_tests {
+    use crate::backend::CpuRayonBackend;
+    use crate::qa::QaReport;
+    use crate::render::{compose_split, render_dual, RenderConfig};
+    use crate::scenes::BuiltinScene;
+
+    #[test]
+    fn both_builtin_scenes_pass_parity_and_zero_chroma_clay() {
+        let backend = CpuRayonBackend::new();
+        for scene_id in BuiltinScene::all() {
+            let scene = scene_id.build();
+            let cfg = RenderConfig {
+                width: 96,
+                height: 54,
+                frame: 0,
+                fps: 30,
+                samples: 1,
+            };
+            let out = render_dual(scene.as_ref(), &backend, cfg);
+            let qa = QaReport::evaluate(scene.name(), cfg.frame, &out);
+            assert!(qa.pass, "QA failed for {}: {}", scene.name(), qa.to_json());
+            assert_eq!(qa.geometry_parity_mismatch_px, 0);
+            assert_eq!(qa.clay_max_chroma_diff, 0);
+            assert_eq!(qa.clay_non_neutral_px, 0);
+            assert!(qa.beauty_mean_luma > 5.0);
+            assert!(qa.clay_mean_luma > 5.0);
+
+            // Deterministic geometry hash on repeat render
+            let out2 = render_dual(scene.as_ref(), &backend, cfg);
+            assert_eq!(out.geometry_hash, out2.geometry_hash);
+            assert_eq!(out.beauty.rgb, out2.beauty.rgb);
+            assert_eq!(out.clay.rgb, out2.clay.rgb);
+
+            // Split comparison composition works cleanly
+            let split = compose_split(&out.beauty, &out.clay);
+            assert_eq!(split.width, 96);
+            assert_eq!(split.height, 54);
+        }
+    }
+}

@@ -1,0 +1,294 @@
+//! CLI binary for symplect3d.
+
+use std::env;
+use std::fs;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Instant;
+
+use symplect3d::audio::{audio_frame_count, synthesize_wav};
+use symplect3d::backend::{ComputeBackend, CpuRayonBackend};
+use symplect3d::qa::QaReport;
+use symplect3d::render::{
+    try_compose_split, try_render_dual, RenderConfig, RenderPass, TimelineSchedule,
+};
+use symplect3d::scenes::BuiltinScene;
+
+fn print_usage() {
+    println!(
+        "symplect3d v{} — CUDA-independent procedural 3D physics & CGI renderer
+
+USAGE:
+  symplect3d info
+  symplect3d list-scenes
+  symplect3d render [OPTIONS]
+  symplect3d audio [OPTIONS]
+
+RENDER OPTIONS:
+  --scene <name>       sunset_pole_clouds (pole, default) | snow_shore_macro (shore)
+  --pass <mode>        beauty | clay | both (default) | split | timeline
+                       timeline writes timeline_NNNN.png for a 30 s sequence
+                       with Clay at [8, 13) and [21, 25) seconds, otherwise Beauty
+  --width <px>         Width (default 640, max 32768 per side and 67108864 pixels)
+  --height <px>        Height (default 360)
+  --frame <n>          Starting frame index (default 0)
+  --frames <count>     Consecutive frames (default 1)
+  --fps <n>            Frames per second (default 30)
+  --samples <spp>      Samples per pixel (1..=16777216, default 1)
+  --out <dir>          Output directory (default ./out)
+  --qa-json <path>     QA report (qa.json becomes qa_NNNN.json for multiple frames)
+
+AUDIO OPTIONS:
+  --scene <name>       Same presets and default as render
+  --duration <sec>     Positive finite duration in seconds (default 5.0)
+  --out <path.wav>     48 kHz 24-bit stereo WAV (default ./out/ambience.wav)",
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(ErrorKind::InvalidInput, message.into())
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("symplect3d: {e}");
+            if e.kind() == ErrorKind::InvalidInput {
+                ExitCode::from(2)
+            } else {
+                ExitCode::FAILURE
+            }
+        }
+    }
+}
+
+fn run() -> io::Result<()> {
+    let args = env::args_os()
+        .skip(1)
+        .map(|arg| {
+            arg.into_string()
+                .map_err(|_| invalid("arguments must be valid UTF-8"))
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    let Some((command, options)) = args.split_first() else {
+        print_usage();
+        return Ok(());
+    };
+    if matches!(options, [flag] if flag == "--help" || flag == "-h") {
+        print_usage();
+        return Ok(());
+    }
+    match command.as_str() {
+        "-h" | "--help" | "help" => print_usage(),
+        "-V" | "--version" => println!("symplect3d {}", env!("CARGO_PKG_VERSION")),
+        "info" if options.is_empty() => {
+            let caps = CpuRayonBackend::new().capabilities();
+            println!("symplect3d v{}", env!("CARGO_PKG_VERSION"));
+            println!("Backend        : {}", caps.name);
+            println!("Worker threads : {}", caps.worker_threads);
+            println!("CUDA required  : {}", caps.cuda_required);
+            println!("Deterministic  : {}", caps.deterministic);
+            let names: Vec<_> = BuiltinScene::all().iter().map(BuiltinScene::name).collect();
+            println!("Built-in scenes: {}", names.join(", "));
+        }
+        "list-scenes" if options.is_empty() => {
+            for id in BuiltinScene::all() {
+                println!("{:<22} {}", id.name(), id.build().description());
+            }
+        }
+        "info" | "list-scenes" => return Err(invalid(format!("{command} takes no options"))),
+        "render" => cmd_render(options)?,
+        "audio" => cmd_audio(options)?,
+        other => return Err(invalid(format!("unknown subcommand {other:?}, try --help"))),
+    }
+    Ok(())
+}
+
+fn option_values(args: &[String]) -> impl Iterator<Item = io::Result<(&str, &str)>> {
+    args.chunks(2).map(|pair| {
+        let flag = pair[0].as_str();
+        match pair.get(1) {
+            Some(value) if !value.is_empty() && !value.starts_with("--") => {
+                Ok((flag, value.as_str()))
+            }
+            _ => Err(invalid(format!("missing value for {flag}"))),
+        }
+    })
+}
+
+fn parse_scene(value: &str) -> io::Result<BuiltinScene> {
+    BuiltinScene::from_name(value).ok_or_else(|| invalid(format!("unknown scene {value:?}")))
+}
+
+fn parse_uint(flag: &str, value: &str) -> io::Result<u32> {
+    value
+        .parse()
+        .map_err(|_| invalid(format!("{flag} expects an unsigned integer, got {value:?}")))
+}
+
+fn create_parent(path: &Path) -> io::Result<()> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    Ok(())
+}
+
+fn report_path(path: &Path, frame: u32, frames: u32) -> PathBuf {
+    if frames == 1 {
+        return path.to_owned();
+    }
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = path.extension().and_then(|v| v.to_str()).unwrap_or("json");
+    path.with_file_name(format!("{stem}_{frame:04}.{ext}"))
+}
+
+fn cmd_render(args: &[String]) -> io::Result<()> {
+    let mut scene_id = BuiltinScene::SunsetPoleClouds;
+    let mut pass = RenderPass::Both;
+    let mut cfg = RenderConfig {
+        width: 640,
+        height: 360,
+        frame: 0,
+        fps: 30,
+        samples: 1,
+    };
+    let mut frames = 1;
+    let mut out_dir = Path::new("out");
+    let mut qa_json = None;
+
+    for pair in option_values(args) {
+        let (flag, val) = pair?;
+        match flag {
+            "--scene" => scene_id = parse_scene(val)?,
+            "--pass" => {
+                pass = match val {
+                    "beauty" => RenderPass::Beauty,
+                    "clay" => RenderPass::Clay,
+                    "both" => RenderPass::Both,
+                    "split" => RenderPass::Split,
+                    "timeline" => RenderPass::Timeline,
+                    _ => return Err(invalid(format!("unknown --pass {val:?}"))),
+                }
+            }
+            "--width" => cfg.width = parse_uint(flag, val)?,
+            "--height" => cfg.height = parse_uint(flag, val)?,
+            "--frame" => cfg.frame = parse_uint(flag, val)?,
+            "--frames" => frames = parse_uint(flag, val)?,
+            "--fps" => cfg.fps = parse_uint(flag, val)?,
+            "--samples" => cfg.samples = parse_uint(flag, val)?,
+            "--out" => out_dir = Path::new(val),
+            "--qa-json" => qa_json = Some(Path::new(val)),
+            _ => return Err(invalid(format!("unknown render option {flag:?}"))),
+        }
+    }
+    cfg.validate()?;
+    if frames == 0 {
+        return Err(invalid("--frames must be positive"));
+    }
+    let last = cfg
+        .frame
+        .checked_add(frames - 1)
+        .ok_or_else(|| invalid("--frame plus --frames exceeds the u32 frame range"))?;
+    let schedule = if pass == RenderPass::Timeline {
+        let schedule = TimelineSchedule::for_fps(cfg.fps)
+            .ok_or_else(|| invalid("--fps is too large for the 30-second timeline"))?;
+        if last >= schedule.total_frames {
+            return Err(invalid(format!(
+                "--pass timeline requires frames 0..{}",
+                schedule.total_frames
+            )));
+        }
+        Some(schedule)
+    } else {
+        None
+    };
+    if let Some(path) = qa_json {
+        if path.file_name().is_none()
+            || path.is_dir()
+            || path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+        {
+            return Err(invalid(
+                "--qa-json requires a report filename separate from the PNGs",
+            ));
+        }
+        create_parent(path)?;
+    }
+    fs::create_dir_all(out_dir)?;
+    let scene = scene_id.build();
+    let backend = CpuRayonBackend::new();
+
+    for frame in cfg.frame..=last {
+        cfg.frame = frame;
+        let t0 = Instant::now();
+        let out = try_render_dual(scene.as_ref(), &backend, cfg)?;
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let qa = QaReport::evaluate(scene.name(), frame, &out);
+        let report = qa_json.map(|path| report_path(path, frame, frames));
+        if !qa.pass {
+            if let Some(path) = report {
+                qa.save_json(path)?;
+            }
+            return Err(io::Error::other(format!(
+                "QA failed for frame {frame}: {}",
+                qa.to_json()
+            )));
+        }
+
+        let path = |name: &str| out_dir.join(format!("{name}_{frame:04}.png"));
+        match pass {
+            RenderPass::Beauty => out.beauty.save_png(path("beauty"))?,
+            RenderPass::Clay => out.clay.save_png(path("clay"))?,
+            RenderPass::Both => {
+                out.beauty.save_png(path("beauty"))?;
+                out.clay.save_png(path("clay"))?;
+            }
+            RenderPass::Split => {
+                try_compose_split(&out.beauty, &out.clay)?.save_png(path("split"))?
+            }
+            RenderPass::Timeline => {
+                let is_clay = schedule.as_ref().is_some_and(|s| s.is_clay_frame(frame));
+                let image = if is_clay { &out.clay } else { &out.beauty };
+                image.save_png(path("timeline"))?;
+            }
+        }
+        // A successful report must only be published after all requested PNGs flush.
+        if let Some(path) = report {
+            qa.save_json(path)?;
+        }
+        println!(
+            "Rendered {} frame {frame:04} ({}x{}, {} spp) in {elapsed_ms:.1} ms | geo_hash={} | clay_max_chroma={} | pass={}",
+            scene.name(), cfg.width, cfg.height, cfg.samples, qa.geometry_hash_hex, qa.clay_max_chroma_diff, qa.pass
+        );
+    }
+    Ok(())
+}
+
+fn cmd_audio(args: &[String]) -> io::Result<()> {
+    let mut scene = BuiltinScene::SunsetPoleClouds;
+    let mut duration = 5.0;
+    let mut path = Path::new("out/ambience.wav");
+    for pair in option_values(args) {
+        let (flag, val) = pair?;
+        match flag {
+            "--scene" => scene = parse_scene(val)?,
+            "--duration" => duration = val.parse().map_err(|_| invalid("invalid --duration"))?,
+            "--out" => path = Path::new(val),
+            _ => return Err(invalid(format!("unknown audio option {flag:?}"))),
+        }
+    }
+    audio_frame_count(duration)?;
+    create_parent(path)?;
+    let t0 = Instant::now();
+    let metrics = synthesize_wav(scene.ambience(), duration, path)?;
+    println!(
+        "Synthesized {} ({duration:.2}s, {} Hz, {}-bit {}ch) in {:.1} ms | RMS={:.2} dBFS | Peak={:.2} dBFS -> {}",
+        scene.name(), metrics.sample_rate, metrics.bit_depth, metrics.channels,
+        t0.elapsed().as_secs_f64() * 1000.0, metrics.rms_dbfs, metrics.peak_dbfs, path.display()
+    );
+    Ok(())
+}

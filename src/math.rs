@@ -1,0 +1,327 @@
+//! Core math, ray, bounding-box, deterministic hashing, and procedural noise primitives.
+
+use glam::{Vec2, Vec3};
+
+/// A 3D ray with origin and unit direction.
+#[derive(Debug, Clone, Copy)]
+pub struct Ray {
+    pub origin: Vec3,
+    pub dir: Vec3,
+}
+
+impl Ray {
+    /// Use the negative Z axis if the supplied direction cannot be normalized.
+    #[inline]
+    pub fn new(origin: Vec3, dir: Vec3) -> Self {
+        Self {
+            origin,
+            dir: dir.normalize_or(Vec3::NEG_Z),
+        }
+    }
+
+    #[inline]
+    pub fn at(&self, t: f32) -> Vec3 {
+        self.origin + self.dir * t
+    }
+}
+
+/// Axis-aligned bounding box for fast spatial culling.
+#[derive(Debug, Clone, Copy)]
+pub struct Aabb {
+    pub min: Vec3,
+    pub max: Vec3,
+}
+
+impl Aabb {
+    #[inline]
+    pub fn new(min: Vec3, max: Vec3) -> Self {
+        Self { min, max }
+    }
+
+    /// Slab ray-AABB intersection returning Some((t_near, t_far)).
+    #[inline]
+    pub fn intersect(&self, ray: &Ray, t_min: f32, t_max: f32) -> Option<(f32, f32)> {
+        if !ray.origin.is_finite()
+            || !ray.dir.is_finite()
+            || ray.dir == Vec3::ZERO
+            || !self.min.is_finite()
+            || !self.max.is_finite()
+            || !self.min.cmple(self.max).all()
+            || t_min.is_nan()
+            || t_max.is_nan()
+            || t_min > t_max
+        {
+            return None;
+        }
+        let (mut near, mut far) = (t_min, t_max);
+        for axis in 0..3 {
+            let origin = ray.origin[axis];
+            let direction = ray.dir[axis];
+            if direction == 0.0 {
+                // A ray on either face stays inside this slab, including for -0.0.
+                if origin < self.min[axis] || origin > self.max[axis] {
+                    return None;
+                }
+                continue;
+            }
+            let a = (self.min[axis] - origin) / direction;
+            let b = (self.max[axis] - origin) / direction;
+            near = near.max(a.min(b));
+            far = far.min(a.max(b));
+            if far < near {
+                return None;
+            }
+        }
+        Some((near, far))
+    }
+}
+
+/// Smooth Hermite interpolation between edge0 and edge1.
+#[inline]
+pub fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    if edge0 == edge1 {
+        return if x >= edge0 { 1.0 } else { 0.0 };
+    }
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Linear interpolation.
+#[inline]
+pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+/// Deterministic 32-bit PCG-style hash for pixel/voxel seeding.
+#[inline]
+pub fn hash_u32(mut x: u32) -> u32 {
+    x = x.wrapping_mul(747796405).wrapping_add(2891336453);
+    let word = ((x >> ((x >> 28).wrapping_add(4))) ^ x).wrapping_mul(277803737);
+    (word >> 22) ^ word
+}
+
+/// Deterministic float in [0.0, 1.0) from 3D integer lattice coordinates.
+#[inline]
+pub fn hash3(ix: i32, iy: i32, iz: i32) -> f32 {
+    let h = hash_u32(
+        (ix as u32).wrapping_mul(374761393)
+            ^ (iy as u32).wrapping_mul(668265263)
+            ^ (iz as u32).wrapping_mul(2147483647),
+    );
+    (h & 0x00FF_FFFF) as f32 / 16_777_216.0
+}
+
+/// Deterministic float in [0.0, 1.0) from 2D integer lattice coordinates.
+#[inline]
+pub fn hash2(ix: i32, iy: i32) -> f32 {
+    let h = hash_u32((ix as u32).wrapping_mul(374761393) ^ (iy as u32).wrapping_mul(668265263));
+    (h & 0x00FF_FFFF) as f32 / 16_777_216.0
+}
+
+/// Smooth 2D value noise in [0.0, 1.0].
+#[inline]
+pub fn value_noise2(p: Vec2) -> f32 {
+    if !p.is_finite() {
+        return 0.0;
+    }
+    let i = p.floor();
+    let f = p - i;
+    let u = f * f * (Vec2::splat(3.0) - 2.0 * f);
+    let ix = i.x as i32;
+    let iy = i.y as i32;
+    let a = hash2(ix, iy);
+    let b = hash2(ix.wrapping_add(1), iy);
+    let c = hash2(ix, iy.wrapping_add(1));
+    let d = hash2(ix.wrapping_add(1), iy.wrapping_add(1));
+    lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y)
+}
+
+/// Smooth 3D value noise in [0.0, 1.0].
+#[inline]
+pub fn value_noise3(p: Vec3) -> f32 {
+    if !p.is_finite() {
+        return 0.0;
+    }
+    let i = p.floor();
+    let f = p - i;
+    let u = f * f * (Vec3::splat(3.0) - 2.0 * f);
+    let ix = i.x as i32;
+    let iy = i.y as i32;
+    let iz = i.z as i32;
+
+    let n000 = hash3(ix, iy, iz);
+    let n100 = hash3(ix.wrapping_add(1), iy, iz);
+    let n010 = hash3(ix, iy.wrapping_add(1), iz);
+    let n110 = hash3(ix.wrapping_add(1), iy.wrapping_add(1), iz);
+    let n001 = hash3(ix, iy, iz.wrapping_add(1));
+    let n101 = hash3(ix.wrapping_add(1), iy, iz.wrapping_add(1));
+    let n011 = hash3(ix, iy.wrapping_add(1), iz.wrapping_add(1));
+    let n111 = hash3(ix.wrapping_add(1), iy.wrapping_add(1), iz.wrapping_add(1));
+
+    let nx00 = lerp(n000, n100, u.x);
+    let nx10 = lerp(n010, n110, u.x);
+    let nx01 = lerp(n001, n101, u.x);
+    let nx11 = lerp(n011, n111, u.x);
+
+    let nxy0 = lerp(nx00, nx10, u.y);
+    let nxy1 = lerp(nx01, nx11, u.y);
+    lerp(nxy0, nxy1, u.z)
+}
+
+/// 2D fractional Brownian motion in approximately [0.0, 1.0].
+pub fn fbm2(mut p: Vec2, octaves: u32) -> f32 {
+    let mut sum = 0.0;
+    let mut amp = 0.5;
+    let mut norm = 0.0;
+    for _ in 0..octaves {
+        if amp == 0.0 {
+            break;
+        }
+        sum += amp * value_noise2(p);
+        norm += amp;
+        p = Vec2::new(p.x * 1.62 - p.y * 1.21, p.x * 1.21 + p.y * 1.62);
+        amp *= 0.5;
+    }
+    if norm > 0.0 {
+        sum / norm
+    } else {
+        0.0
+    }
+}
+
+/// 3D fractional Brownian motion in approximately [0.0, 1.0].
+pub fn fbm3(mut p: Vec3, octaves: u32) -> f32 {
+    let mut sum = 0.0;
+    let mut amp = 0.5;
+    let mut norm = 0.0;
+    for _ in 0..octaves {
+        if amp == 0.0 {
+            break;
+        }
+        sum += amp * value_noise3(p);
+        norm += amp;
+        p = p * 2.03 + Vec3::new(13.7, -7.3, 5.1);
+        amp *= 0.5;
+    }
+    if norm > 0.0 {
+        sum / norm
+    } else {
+        0.0
+    }
+}
+
+/// Structure-of-Arrays (SoA) 3D vector buffer for cache-friendly physics kernels.
+#[derive(Debug, Clone, Default)]
+pub struct Vec3SoA {
+    pub x: Vec<f32>,
+    pub y: Vec<f32>,
+    pub z: Vec<f32>,
+}
+
+impl Vec3SoA {
+    pub fn with_capacity(cap: usize) -> Self {
+        Self {
+            x: Vec::with_capacity(cap),
+            y: Vec::with_capacity(cap),
+            z: Vec::with_capacity(cap),
+        }
+    }
+
+    pub fn push(&mut self, v: Vec3) {
+        self.x.push(v.x);
+        self.y.push(v.y);
+        self.z.push(v.z);
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.x.len()
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.x.is_empty()
+    }
+
+    /// Borrow disjoint component slices for a block of particles at a time.
+    pub(crate) fn blocks_mut(&mut self) -> impl Iterator<Item = [&mut [f32]; 3]> {
+        const BLOCK: usize = 256;
+        self.x
+            .chunks_mut(BLOCK)
+            .zip(self.y.chunks_mut(BLOCK))
+            .zip(self.z.chunks_mut(BLOCK))
+            .map(|((x, y), z)| [x, y, z])
+    }
+
+    #[inline]
+    pub fn get(&self, i: usize) -> Vec3 {
+        Vec3::new(self.x[i], self.y[i], self.z[i])
+    }
+
+    #[inline]
+    pub fn set(&mut self, i: usize, v: Vec3) {
+        self.x[i] = v.x;
+        self.y[i] = v.y;
+        self.z[i] = v.z;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aabb_ray_intersection_works() {
+        let b = Aabb::new(Vec3::splat(-1.0), Vec3::splat(1.0));
+        let hit = b.intersect(&Ray::new(Vec3::new(0.0, 0.0, -5.0), Vec3::Z), 0.0, 100.0);
+        assert!(hit.is_some());
+        let (near, far) = hit.unwrap();
+        assert!((near - 4.0).abs() < 1e-4);
+        assert!((far - 6.0).abs() < 1e-4);
+
+        let miss = b.intersect(&Ray::new(Vec3::new(5.0, 5.0, -5.0), Vec3::Z), 0.0, 100.0);
+        assert!(miss.is_none());
+    }
+
+    #[test]
+    fn parallel_rays_on_box_faces_and_nearly_parallel_rays() {
+        let b = Aabb::new(-Vec3::ONE, Vec3::ONE);
+        for x in [-1.0, 1.0] {
+            let ray = Ray::new(Vec3::new(x, 0.0, -2.0), Vec3::Z);
+            assert_eq!(b.intersect(&ray, 0.0, f32::INFINITY), Some((1.0, 3.0)));
+        }
+        let outside = Ray::new(Vec3::new(2.0, 0.0, -2.0), Vec3::Z);
+        assert!(b.intersect(&outside, 0.0, f32::INFINITY).is_none());
+        let long_box = Aabb::new(-Vec3::ONE, Vec3::new(1.0, 1.0, 3e9));
+        let ray = Ray::new(Vec3::X * 2.0, Vec3::new(-1e-9, 0.0, 1.0));
+        assert!(long_box.intersect(&ray, 0.0, 2e9).is_some());
+    }
+
+    #[test]
+    fn extreme_noise_coordinates_and_equal_smoothstep_edges_are_finite() {
+        for v in [f32::MAX, f32::INFINITY, f32::NAN, i32::MAX as f32] {
+            assert!((0.0..=1.0).contains(&value_noise2(Vec2::splat(v))));
+            assert!((0.0..=1.0).contains(&value_noise3(Vec3::splat(v))));
+        }
+        assert_eq!(smoothstep(1.0, 1.0, 1.0), 1.0);
+        assert_eq!(smoothstep(1.0, 1.0, 0.5), 0.0);
+        assert_eq!(smoothstep(1.0, 0.0, 0.25), 0.84375);
+    }
+
+    #[test]
+    fn noise_is_deterministic_and_bounded() {
+        let a = fbm3(Vec3::new(1.2, -3.4, 5.6), 4);
+        let b = fbm3(Vec3::new(1.2, -3.4, 5.6), 4);
+        assert_eq!(a, b);
+        assert!((0.0..=1.0).contains(&a));
+    }
+
+    #[test]
+    fn soa_storage_round_trips() {
+        let mut soa = Vec3SoA::with_capacity(4);
+        soa.push(Vec3::new(1.0, 2.0, 3.0));
+        soa.push(Vec3::new(-4.0, 5.0, 6.0));
+        assert_eq!(soa.len(), 2);
+        assert_eq!(soa.get(1), Vec3::new(-4.0, 5.0, 6.0));
+    }
+}

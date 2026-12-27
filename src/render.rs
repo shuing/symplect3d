@@ -1,0 +1,460 @@
+//! Dual-pass Beauty & Clay renderer guaranteeing exact 0 px geometry parity
+//! and 0 chroma offset neutral grey Clay, with 1-frame hard-cut timeline support.
+
+use std::fs::File;
+use std::io::{self, BufWriter, ErrorKind};
+use std::path::Path;
+
+use glam::{DVec3, Vec3};
+
+use crate::backend::ComputeBackend;
+use crate::camera::Camera;
+use crate::color::{beauty_to_u8, clay_to_u8};
+use crate::math::Ray;
+use crate::sdf::Hit;
+
+/// Which pass(es) to output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenderPass {
+    Beauty,
+    Clay,
+    Both,
+    Split,
+    /// One image per frame selected by a [TimelineSchedule].
+    Timeline,
+}
+
+/// 1-frame hard-cut Beauty <=> Clay schedule (e.g. Clay windows at [240..390) and [630..750)).
+#[derive(Debug, Clone)]
+pub struct TimelineSchedule {
+    pub fps: u32,
+    pub total_frames: u32,
+    /// Inclusive-start, exclusive-end frame ranges rendered as Clay.
+    pub clay_windows: Vec<(u32, u32)>,
+}
+
+impl TimelineSchedule {
+    pub fn default_30s() -> Self {
+        Self::for_fps(30).expect("30 fps fits the 30-second schedule")
+    }
+
+    /// A 30-second sequence with Clay from 8 to 13 and 21 to 25 seconds.
+    /// Window ends are exclusive, including when rendering a subsequence.
+    pub fn for_fps(fps: u32) -> Option<Self> {
+        if fps == 0 {
+            return None;
+        }
+        Some(Self {
+            fps,
+            total_frames: fps.checked_mul(30)?,
+            clay_windows: vec![(8 * fps, 13 * fps), (21 * fps, 25 * fps)],
+        })
+    }
+
+    /// Returns true if frame is a Clay frame, false for Beauty.
+    /// Transitions occur cleanly in 1 frame (hard cut, zero cross-fade).
+    #[inline]
+    pub fn is_clay_frame(&self, frame: u32) -> bool {
+        self.clay_windows
+            .iter()
+            .any(|&(start, end)| frame >= start && frame < end)
+    }
+
+    /// Frame timestamp in seconds.
+    #[inline]
+    pub fn time_sec(&self, frame: u32) -> f32 {
+        frame as f32 / self.fps.max(1) as f32
+    }
+}
+
+/// First sample of each pixel, shared identically by Beauty and Clay.
+/// Misses use zero for both fields. Other samples contribute to RGB only.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PixelGeometry {
+    pub surface_id: u16,
+    pub depth: f32,
+}
+
+/// Rendered 8-bit RGB image buffer.
+#[derive(Debug, Clone)]
+pub struct ImageBuffer {
+    pub width: u32,
+    pub height: u32,
+    /// Tightly packed RGB8 bytes (len == width * height * 3).
+    pub rgb: Vec<u8>,
+}
+
+impl ImageBuffer {
+    /// Allocates a black image. Use [Self::try_new] for untrusted dimensions.
+    pub fn new(width: u32, height: u32) -> Self {
+        Self::try_new(width, height).expect("invalid RGB image size")
+    }
+
+    pub fn try_new(width: u32, height: u32) -> io::Result<Self> {
+        let pixels = pixel_count(width, height)?;
+        Ok(Self {
+            width,
+            height,
+            rgb: vec![0; pixels * 3],
+        })
+    }
+
+    pub(crate) fn validate(&self) -> io::Result<()> {
+        if self.rgb.len() != pixel_count(self.width, self.height)? * 3 {
+            return Err(invalid("RGB length does not match the image dimensions"));
+        }
+        Ok(())
+    }
+
+    /// Writes the RGB8 buffer as a lossless PNG file.
+    pub fn save_png<P: AsRef<Path>>(&self, path: P) -> std::io::Result<()> {
+        self.validate()?;
+        let file = File::create(path)?;
+        let writer = BufWriter::new(file);
+        let mut encoder = png::Encoder::new(writer, self.width, self.height);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut png_writer = encoder.write_header().map_err(io::Error::other)?;
+        png_writer
+            .write_image_data(&self.rgb)
+            .map_err(io::Error::other)?;
+        png_writer.finish().map_err(io::Error::other)
+    }
+}
+
+/// Paired Beauty + Clay render output with shared exact geometry buffer and hash.
+#[derive(Debug, Clone)]
+pub struct DualRenderOutput {
+    pub beauty: ImageBuffer,
+    pub clay: ImageBuffer,
+    pub geometry: Vec<PixelGeometry>,
+    pub geometry_hash: u64,
+}
+
+/// Rendering configuration.
+#[derive(Debug, Clone, Copy)]
+pub struct RenderConfig {
+    pub width: u32,
+    pub height: u32,
+    pub frame: u32,
+    pub fps: u32,
+    pub samples: u32,
+}
+
+fn invalid(msg: &'static str) -> io::Error {
+    io::Error::new(ErrorKind::InvalidInput, msg)
+}
+
+fn pixel_count(width: u32, height: u32) -> io::Result<usize> {
+    if width == 0 || height == 0 {
+        return Err(invalid("--width and --height must be positive"));
+    }
+    // Bound memory before allocating the two RGB buffers and the shared hit buffer.
+    let pixels = u64::from(width) * u64::from(height);
+    if width > 32_768 || height > 32_768 || pixels > 8192 * 8192 {
+        return Err(invalid("image exceeds 32768 per side or 67108864 pixels"));
+    }
+    Ok(pixels as usize)
+}
+
+impl RenderConfig {
+    /// Checks dimensions, timing and the precision limit for f32 sample indices.
+    pub fn validate(&self) -> io::Result<()> {
+        pixel_count(self.width, self.height)?;
+        if self.fps == 0 {
+            return Err(invalid("--fps must be positive"));
+        }
+        if !(1..=1 << 24).contains(&self.samples) {
+            return Err(invalid("--samples must be between 1 and 16777216"));
+        }
+        Ok(())
+    }
+
+    pub fn time_sec(&self) -> f32 {
+        self.frame as f32 / self.fps.max(1) as f32
+    }
+}
+
+/// Trait implemented by every procedural 3D scene in symplect3d.
+///
+/// The split between `trace_primary` and `shade_pair` enforces
+/// the **0 px geometry parity** invariant by construction: both passes consume
+/// the exact same `Option<Hit>` from a single primary ray evaluation.
+pub trait Scene: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn description(&self) -> &'static str;
+    fn camera(&self, time_sec: f32) -> Camera;
+
+    /// Evaluates primary geometry intersection for a ray at time_sec.
+    fn trace_primary(&self, ray: &Ray, time_sec: f32) -> Option<Hit>;
+
+    /// Shades linear Beauty RGB given the primary ray and its exact geometry hit.
+    fn shade_beauty(&self, ray: &Ray, hit: Option<&Hit>, time_sec: f32) -> Vec3;
+
+    /// Shades scalar neutral Clay luminance given the primary ray and its exact geometry hit.
+    fn shade_clay(&self, ray: &Ray, hit: Option<&Hit>, time_sec: f32) -> f32;
+
+    /// Shade the same sample twice. Override to share expensive work such as shadows.
+    fn shade_pair(&self, ray: &Ray, hit: Option<&Hit>, time_sec: f32) -> (Vec3, f32) {
+        (
+            self.shade_beauty(ray, hit, time_sec),
+            self.shade_clay(ray, hit, time_sec),
+        )
+    }
+}
+
+/// Deterministic subpixel offsets. Preserve the center and the balanced 2×2 grid
+/// for 1 and 4 spp. All other counts use a base-2/base-3 Halton sequence.
+fn sample_offset(s: u32, spp: u32) -> (f32, f32) {
+    match spp {
+        1 => (0.5, 0.5),
+        4 => (0.25 + 0.5 * (s % 2) as f32, 0.25 + 0.5 * (s / 2) as f32),
+        _ => {
+            let mut n = s + 1;
+            let x = n.reverse_bits() as f32 / 4_294_967_296.0;
+            let mut y = 0.0_f64;
+            let mut weight = 1.0 / 3.0;
+            while n > 0 {
+                y += f64::from(n % 3) * weight;
+                weight /= 3.0;
+                n /= 3;
+            }
+            (x, (y as f32).min(1.0 - f32::EPSILON / 2.0))
+        }
+    }
+}
+
+/// Renders both passes with identical primary hits. Panics on invalid input or
+/// non-finite scene output. Use [try_render_dual] to handle these errors.
+pub fn render_dual<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
+    scene: &S,
+    backend: &B,
+    cfg: RenderConfig,
+) -> DualRenderOutput {
+    try_render_dual(scene, backend, cfg).expect("dual render failed")
+}
+
+/// Validates the configuration and renders directly into disjoint output rows.
+/// Each primary ray is traced exactly once, including misses and multisampling.
+pub fn try_render_dual<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
+    scene: &S,
+    backend: &B,
+    cfg: RenderConfig,
+) -> io::Result<DualRenderOutput> {
+    cfg.validate()?;
+    let time_sec = cfg.time_sec();
+    let cam = scene.camera(time_sec);
+    let offsets: Vec<_> = (0..cfg.samples)
+        .map(|s| sample_offset(s, cfg.samples))
+        .collect();
+    let inv_spp = 1.0 / f64::from(cfg.samples);
+    let w = cfg.width as usize;
+    let mut beauty = ImageBuffer::try_new(cfg.width, cfg.height)?;
+    let mut clay = ImageBuffer::try_new(cfg.width, cfg.height)?;
+    let mut geometry = vec![PixelGeometry::default(); w * cfg.height as usize];
+
+    let mut rows: Vec<_> = beauty
+        .rgb
+        .chunks_exact_mut(w * 3)
+        .zip(clay.rgb.chunks_exact_mut(w * 3))
+        .zip(geometry.chunks_exact_mut(w))
+        .collect();
+    backend.try_for_each_mut(&mut rows, |y, ((beauty_row, clay_row), geo_row)| {
+        let py = y as u32;
+        for (x, geo) in geo_row.iter_mut().enumerate() {
+            let px = x as u32;
+            // A long run of bright, finite f32 samples must not overflow the average.
+            let mut beauty_acc = DVec3::ZERO;
+            let mut clay_acc = 0.0f64;
+            for (s, &jitter) in offsets.iter().enumerate() {
+                let ray = cam.ray(px, py, cfg.width, cfg.height, jitter);
+                if !ray.origin.is_finite() || !ray.dir.is_finite() {
+                    return Err(io::Error::new(
+                        ErrorKind::InvalidData,
+                        "non-finite camera ray",
+                    ));
+                }
+                let hit = scene.trace_primary(&ray, time_sec);
+                if let Some(h) = hit {
+                    if !h.t.is_finite()
+                        || h.t < 0.0
+                        || !h.position.is_finite()
+                        || !h.normal.is_finite()
+                    {
+                        return Err(io::Error::new(
+                            ErrorKind::InvalidData,
+                            "invalid primary hit",
+                        ));
+                    }
+                    if s == 0 {
+                        *geo = PixelGeometry {
+                            surface_id: h.surface_id,
+                            depth: h.t,
+                        };
+                    }
+                }
+                let (rgb, luma) = scene.shade_pair(&ray, hit.as_ref(), time_sec);
+                beauty_acc += rgb.as_dvec3();
+                clay_acc += f64::from(luma);
+            }
+            if !beauty_acc.is_finite() || !clay_acc.is_finite() {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidData,
+                    "non-finite shading result",
+                ));
+            }
+            let i = x * 3;
+            beauty_row[i..i + 3].copy_from_slice(&beauty_to_u8(
+                (beauty_acc * inv_spp).as_vec3(),
+                px,
+                py,
+                cfg.frame,
+            ));
+            clay_row[i..i + 3].copy_from_slice(&clay_to_u8(
+                (clay_acc * inv_spp) as f32,
+                px,
+                py,
+                cfg.frame,
+            ));
+        }
+        Ok(())
+    })?;
+    let geometry_hash = hash_geometry(&geometry);
+    Ok(DualRenderOutput {
+        beauty,
+        clay,
+        geometry,
+        geometry_hash,
+    })
+}
+
+/// Left half Beauty, right half Clay. Panics on invalid images or a size mismatch.
+pub fn compose_split(beauty: &ImageBuffer, clay: &ImageBuffer) -> ImageBuffer {
+    try_compose_split(beauty, clay).expect("incompatible split images")
+}
+
+/// Checked split composition. Omit the two-pixel divider on images narrower than four pixels.
+pub fn try_compose_split(beauty: &ImageBuffer, clay: &ImageBuffer) -> io::Result<ImageBuffer> {
+    beauty.validate()?;
+    clay.validate()?;
+    if (beauty.width, beauty.height) != (clay.width, clay.height) {
+        return Err(invalid("split images have different dimensions"));
+    }
+    let mut out = beauty.clone();
+    let stride = beauty.width as usize * 3;
+    let mid = (beauty.width / 2) as usize * 3;
+    for (row, right) in out
+        .rgb
+        .chunks_exact_mut(stride)
+        .zip(clay.rgb.chunks_exact(stride))
+    {
+        row[mid..].copy_from_slice(&right[mid..]);
+        if beauty.width >= 4 {
+            row[mid - 3..mid + 3].fill(220);
+        }
+    }
+    Ok(out)
+}
+
+/// Deterministic 64-bit FNV-1a hash over the shared primary geometry buffer.
+pub fn hash_geometry(geo: &[PixelGeometry]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for g in geo {
+        for b in g.surface_id.to_le_bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        // Quantize depth to 0.1 mm for deterministic hash
+        let q = (g.depth * 10_000.0).round() as u32;
+        for b in q.to_le_bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    }
+    h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn halton_offsets_stay_inside_the_pixel_and_do_not_repeat() {
+        use std::collections::HashSet;
+        assert_eq!(sample_offset(0, 1), (0.5, 0.5));
+        for spp in [2, 3, 4, 5, 7, 13, 64, 1025] {
+            let mut offsets = HashSet::new();
+            for i in 0..spp {
+                let (x, y) = sample_offset(i, spp);
+                assert!((0.0..1.0).contains(&x) && (0.0..1.0).contains(&y));
+                assert!(offsets.insert((x.to_bits(), y.to_bits())));
+                assert_eq!(sample_offset(i, spp), (x, y));
+            }
+        }
+        let (x, y) = sample_offset((1 << 24) - 1, 1 << 24);
+        assert!((0.0..1.0).contains(&x) && (0.0..1.0).contains(&y));
+    }
+
+    #[test]
+    fn split_preserves_both_sides_with_odd_and_small_widths() {
+        for width in 1..=7 {
+            let mut b = ImageBuffer::new(width, 2);
+            b.rgb.fill(47);
+            let mut c = ImageBuffer::new(width, 2);
+            c.rgb.fill(82);
+            let split = try_compose_split(&b, &c).unwrap();
+            for (i, pixel) in split.rgb.chunks_exact(3).enumerate() {
+                let x = i as u32 % width;
+                let mid = width / 2;
+                let value = if width >= 4 && (x == mid || x + 1 == mid) {
+                    220
+                } else if x < mid {
+                    47
+                } else {
+                    82
+                };
+                assert_eq!(pixel, [value; 3]);
+            }
+            c.height = 1;
+            assert!(try_compose_split(&b, &c).is_err());
+        }
+    }
+
+    #[test]
+    fn geometry_hash_tracks_identity_and_quantized_depth() {
+        let hash = |surface_id, depth| hash_geometry(&[PixelGeometry { surface_id, depth }]);
+        assert_eq!(hash(3, 1.0), hash(3, 1.00001));
+        assert_ne!(hash(3, 1.0), hash(3, 1.0001));
+        assert_ne!(hash(3, 1.0), hash(2, 1.0));
+    }
+
+    #[test]
+    fn timeline_scales_windows_and_rejects_invalid_rates() {
+        assert!(TimelineSchedule::for_fps(0).is_none());
+        assert!(TimelineSchedule::for_fps(u32::MAX).is_none());
+        for fps in [1, 24, 30, 60] {
+            let schedule = TimelineSchedule::for_fps(fps).unwrap();
+            assert_eq!(schedule.total_frames, fps * 30);
+            for frame in 0..schedule.total_frames {
+                assert_eq!(
+                    schedule.is_clay_frame(frame),
+                    matches!(frame / fps, 8..=12 | 21..=24)
+                );
+            }
+            assert_eq!(schedule.time_sec(8 * fps), 8.0);
+        }
+    }
+
+    #[test]
+    fn hard_cut_schedule_switches_in_exactly_one_frame() {
+        let sched = TimelineSchedule::default_30s();
+        assert!(!sched.is_clay_frame(239));
+        assert!(sched.is_clay_frame(240));
+        assert!(sched.is_clay_frame(389));
+        assert!(!sched.is_clay_frame(390));
+        assert!(!sched.is_clay_frame(629));
+        assert!(sched.is_clay_frame(630));
+        assert!(sched.is_clay_frame(749));
+        assert!(!sched.is_clay_frame(750));
+    }
+}

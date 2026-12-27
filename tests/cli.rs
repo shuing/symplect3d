@@ -1,0 +1,223 @@
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("symplect3d-{}-{stamp}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn run(&self, args: &[&str], code: i32) -> Output {
+        let output = Command::new(env!("CARGO_BIN_EXE_symplect3d"))
+            .current_dir(&self.0)
+            .env("RAYON_NUM_THREADS", "2")
+            .args(args)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(code), "{args:?}: {stderr}");
+        assert!(!stderr.contains("panicked"), "{stderr}");
+        if code != 0 {
+            assert!(stderr.starts_with("symplect3d:"), "{stderr}");
+        }
+        output
+    }
+
+    fn read(&self, name: &str) -> Vec<u8> {
+        fs::read(self.0.join(name)).unwrap()
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn help_version_info_and_scene_list() {
+    let dir = Scratch::new();
+    for (args, text) in [
+        (vec!["render", "--help"], "timeline"),
+        (vec!["audio", "-h"], "--duration"),
+        (vec!["--version"], env!("CARGO_PKG_VERSION")),
+        (vec!["info"], "CUDA required  : false"),
+        (vec!["list-scenes"], "snow_shore_macro"),
+    ] {
+        let result = dir.run(&args, 0);
+        assert!(String::from_utf8_lossy(&result.stdout).contains(text));
+    }
+}
+
+#[test]
+fn invalid_arguments_fail_before_any_files_are_written() {
+    let dir = Scratch::new();
+    for flag in ["--width", "--height", "--fps", "--frames", "--samples"] {
+        for value in ["0", "-1", "oops", "4294967296"] {
+            let output = dir.run(&["render", flag, value], 2);
+            assert!(String::from_utf8_lossy(&output.stderr).contains(flag));
+        }
+    }
+    for args in [
+        vec!["render", "--width", "4294967295", "--height", "4294967295"],
+        vec!["render", "--width", "32768", "--height", "32768"],
+        vec!["render", "--samples", "4294967295"],
+        vec!["render", "--frame", "4294967295", "--frames", "2"],
+        vec!["render", "--pass", "timeline", "--frame", "900"],
+        vec!["render", "--pass", "timeline", "--fps", "4294967295"],
+        vec!["render", "--pass", "bad"],
+        vec!["render", "--scene", "bad"],
+        vec!["render", "--unknown", "test"],
+        vec!["render", "--out", "--fps", "4"],
+        vec!["render", "--qa-json", "out/beauty_0000.png"],
+        vec!["audio", "--duration"],
+        vec!["audio", "--scene", "bad"],
+        vec!["info", "--unknown"],
+        vec!["unknown"],
+    ] {
+        dir.run(&args, 2);
+    }
+    for value in ["0", "-0.1", "NaN", "inf", "-inf", "1e20", "oops", "1e-10"] {
+        dir.run(&["audio", "--duration", value], 2);
+    }
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+}
+
+#[test]
+fn timeline_matches_standalone_frames_at_all_four_cuts_and_keeps_each_report() {
+    let dir = Scratch::new();
+    for (fps, boundary, enters_clay) in [
+        (30, 240, true),
+        (30, 390, false),
+        (24, 504, true),
+        (24, 600, false),
+    ] {
+        let first = boundary - 1;
+        for pass in ["both", "timeline"] {
+            dir.run(
+                &[
+                    "render",
+                    "--pass",
+                    pass,
+                    "--width",
+                    "8",
+                    "--height",
+                    "4",
+                    "--fps",
+                    &fps.to_string(),
+                    "--frame",
+                    &first.to_string(),
+                    "--frames",
+                    "2",
+                    "--out",
+                    pass,
+                    "--qa-json",
+                    &format!("{pass}/reports/qa.json"),
+                ],
+                0,
+            );
+        }
+        for frame in [first, boundary] {
+            let beauty = dir.read(&format!("both/beauty_{frame:04}.png"));
+            let clay = dir.read(&format!("both/clay_{frame:04}.png"));
+            let selected = dir.read(&format!("timeline/timeline_{frame:04}.png"));
+            assert_ne!(beauty, clay);
+            let is_clay = (frame == boundary) == enters_clay;
+            assert_eq!(selected, if is_clay { clay } else { beauty });
+            let report = dir.read(&format!("timeline/reports/qa_{frame:04}.json"));
+            assert_eq!(
+                report,
+                dir.read(&format!("both/reports/qa_{frame:04}.json"))
+            );
+            assert!(String::from_utf8(report)
+                .unwrap()
+                .contains(&format!("\"frame\": {frame},")));
+        }
+    }
+    assert_eq!(fs::read_dir(dir.0.join("timeline")).unwrap().count(), 9);
+}
+
+#[test]
+fn render_modes_handle_multisampling_and_the_last_u32_frame() {
+    let dir = Scratch::new();
+    for pass in ["beauty", "clay", "split"] {
+        dir.run(
+            &[
+                "render",
+                "--scene",
+                "shore",
+                "--width",
+                "5",
+                "--height",
+                "3",
+                "--frame",
+                "4294967295",
+                "--fps",
+                "1",
+                "--samples",
+                "7",
+                "--pass",
+                pass,
+                "--out",
+                "images",
+                "--qa-json",
+                "report.json",
+            ],
+            0,
+        );
+        let image = dir.read(&format!("images/{pass}_4294967295.png"));
+        assert_eq!(&image[..8], b"\x89PNG\r\n\x1a\n");
+    }
+    assert_eq!(fs::read_dir(dir.0.join("images")).unwrap().count(), 3);
+    assert!(String::from_utf8(dir.read("report.json"))
+        .unwrap()
+        .contains("\"pass\": true"));
+}
+
+#[test]
+fn short_audio_has_exact_length_and_io_errors_are_reported() {
+    let dir = Scratch::new();
+    dir.run(
+        &[
+            "audio",
+            "--scene",
+            "shore",
+            "--duration",
+            "0.01",
+            "--out",
+            "surf.wav",
+        ],
+        0,
+    );
+    assert_eq!(dir.read("surf.wav").len(), 44 + 480 * 6);
+    dir.run(&["render", "--out", "surf.wav"], 1);
+    dir.run(&["audio", "--out", "surf.wav/child.wav"], 1);
+}
+
+#[test]
+fn failed_png_write_does_not_publish_a_success_report() {
+    let dir = Scratch::new();
+    fs::create_dir_all(dir.0.join("out/beauty_0000.png")).unwrap();
+    dir.run(
+        &[
+            "render",
+            "--width",
+            "2",
+            "--height",
+            "1",
+            "--qa-json",
+            "report.json",
+        ],
+        1,
+    );
+    assert!(!dir.0.join("report.json").exists());
+}

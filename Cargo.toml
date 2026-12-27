@@ -1,0 +1,23 @@
+[package]
+name = "symplect3d"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+description = "CUDA-independent procedural 3D physics and photoreal CGI rendering engine in Rust (portable CPU + future vendor-neutral wgpu)"
+repository = "https://github.com/tuzuminami/symplect3d"
+homepage = "https://github.com/tuzuminami/symplect3d"
+readme = "README.md"
+keywords = ["3d", "renderer", "procedural", "physics", "cgi"]
+categories = ["graphics", "rendering", "simulation"]
+
+[dependencies]
+crc32fast = "1"
+glam = { version = "0.30", default-features = false, features = ["std"] }
+png = "0.17"
+rayon = "1.12"
+
+[profile.release]
+opt-level = 3
+codegen-units = 4
+lto = "thin"
