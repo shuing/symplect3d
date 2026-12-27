@@ -1,0 +1,1157 @@
+//! Leaves and other thin plates that flutter, tumble and fly in the wind.
+//!
+//! A [Leaf] holds the physical properties of a species in SI units. [Leaves] is a swarm of
+//! them, each a rigid elliptical plate with six degrees of freedom. [Leaves::step_with]
+//! takes any air velocity field and any SDF as closures, so the same wind and geometry can
+//! drive leaves, cloth, particles and renders.
+//!
+//! The air acts through the quasi-steady model of falling plates by Andersen, Pesavento and
+//! Wang (J. Fluid Mech. 541, 2005), extended here to three dimensions:
+//! - The air that a blade pushes aside moves with it. This added mass follows from the
+//!   potential flow around an elliptical disc, and it turns the blade broadside to the wind.
+//! - Drag acts strongly through the blade and weakly along it, so an inclined blade glides.
+//! - Rotation adds lift, so a tumbling blade drifts sideways. Drag slows the rotation.
+//!
+//! Light blades flutter and heavy ones tumble, as in the experiments. The model knows no
+//! vortices, so expect mean speeds of the right size rather than the exact path of a leaf.
+//!
+//! The solver works on fixed groups of eight leaves and uses only `+ - * /` and `sqrt`,
+//! which IEEE 754 rounds exactly. Its output bits do not depend on the thread count.
+
+use std::array::from_fn;
+use std::f64::consts::{FRAC_PI_2, PI};
+
+use glam::{Quat, Vec3};
+
+use crate::backend::ComputeBackend;
+use crate::math::Vec3SoA;
+use crate::sdf::{checked_normal, SdfSample};
+
+/// Leaves solved in lockstep. Fixed, so that no host property can change the result.
+const LANES: usize = 8;
+type Lane = [f32; LANES];
+
+/// Mean of |s|³ over an ellipse of half-width 1, divided by the mean of s², where s is the
+/// distance from the axis of rotation. Drag grows with the square of the speed, so its
+/// torque follows |s|³. The value is 32 / (15 π).
+const RIM_SPEED: f32 = 0.679_061_1;
+
+/// Share of the wind speed that adds to the damping of the spin. The paper gives no value,
+/// so this one is fitted. At 0.1 the measured plates move at about the right speed and heavy
+/// discs tumble. At 0.25 some heavy discs only swing.
+const WAKE_DAMPING: f32 = 0.1;
+
+/// Leaves per parallel task.
+const BLOCK: usize = 8 * LANES;
+
+/// Physical properties of a leaf of size 1 in SI units. Its outline is an ellipse.
+///
+/// The presets are representative values for telling species apart, not measurements. Use
+/// struct update syntax to adjust them, for example to add the weight of rain.
+///
+/// ```
+/// use symplect3d::leaf::Leaf;
+///
+/// let soaked = Leaf { area_density: 0.12, ..Leaf::MAPLE };
+/// assert!(soaked.terminal_speed(9.81, 1.2) > Leaf::MAPLE.terminal_speed(9.81, 1.2));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Leaf {
+    /// Length from the base to the tip in m, along the X axis of the blade.
+    pub length: f32,
+    /// Width in m, along the Z axis of the blade.
+    pub width: f32,
+    /// Thickness in m. Colliders keep the middle of the blade half of this away.
+    pub thickness: f32,
+    /// Mass per area in kg/m².
+    pub area_density: f32,
+    /// Drag coefficient for air moving through the blade, along its Y axis. The lift of an
+    /// inclined blade follows from it.
+    pub normal_drag: f32,
+    /// Drag coefficient for air moving along the blade.
+    pub edge_drag: f32,
+    /// Lift coefficient of the rotation about an axis within the blade. Fits to measured
+    /// plates range from 1.0 to 1.4.
+    pub spin_lift: f32,
+    /// Coulomb friction coefficient against colliders.
+    pub friction: f32,
+}
+
+impl Leaf {
+    /// Small, light and dry, like the Japanese maple in autumn.
+    pub const MAPLE: Self = Self {
+        length: 0.055,
+        width: 0.050,
+        thickness: 0.15e-3,
+        area_density: 0.05,
+        normal_drag: 1.2,
+        edge_drag: 0.12,
+        spin_lift: 1.1,
+        friction: 0.5,
+    };
+    /// A broad, fleshy fan.
+    pub const GINKGO: Self = Self {
+        length: 0.055,
+        width: 0.075,
+        thickness: 0.3e-3,
+        area_density: 0.11,
+        ..Self::MAPLE
+    };
+    /// Green, glossy and heavy, torn from an evergreen camphor tree.
+    pub const CAMPHOR: Self = Self {
+        length: 0.09,
+        width: 0.042,
+        thickness: 0.25e-3,
+        area_density: 0.14,
+        friction: 0.4,
+        ..Self::MAPLE
+    };
+    /// Long and narrow, so it spins quickly about its length.
+    pub const BAMBOO: Self = Self {
+        length: 0.12,
+        width: 0.014,
+        thickness: 0.12e-3,
+        area_density: 0.06,
+        ..Self::MAPLE
+    };
+
+    /// Speed in m/s at which a blade sinks flat through still air.
+    pub fn terminal_speed(&self, gravity: f32, air_density: f32) -> f32 {
+        (2.0 * self.area_density * gravity / (air_density * self.normal_drag)).sqrt()
+    }
+
+    fn validate(&self) -> Result<(), &'static str> {
+        let positive = [self.length, self.width, self.area_density];
+        let nonnegative = [
+            self.thickness,
+            self.normal_drag,
+            self.edge_drag,
+            self.spin_lift,
+            self.friction,
+        ];
+        if positive.iter().all(|v| v.is_finite() && *v > 0.0)
+            && nonnegative.iter().all(|v| v.is_finite() && *v >= 0.0)
+        {
+            Ok(())
+        } else {
+            Err("leaf needs a finite positive outline and density, and no negative values")
+        }
+    }
+}
+
+/// Time step and environment of [Leaves::step_with]. The default is one frame at 30 fps.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LeafStep {
+    /// Duration of the whole step in seconds.
+    pub dt: f32,
+    /// Solver substeps within `dt`. The default of 2 ms each suits winds up to about 10 m/s.
+    /// In a storm light leaves then tumble too slowly, so use 0.5 ms at 30 m/s. Against
+    /// 0.13 ms the mean speed of the blade tips was within 15% in both cases.
+    pub substeps: u32,
+    /// Gravity in m/s².
+    pub gravity: Vec3,
+    /// Air density in kg/m³. Zero gives a vacuum.
+    pub air_density: f32,
+}
+
+impl Default for LeafStep {
+    fn default() -> Self {
+        Self {
+            dt: 1.0 / 30.0,
+            substeps: 16,
+            gravity: Vec3::NEG_Y * 9.81,
+            air_density: 1.2,
+        }
+    }
+}
+
+/// A swarm of leaves of one species, each with its own size.
+///
+/// ```
+/// use symplect3d::backend::CpuRayonBackend;
+/// use symplect3d::glam::{Quat, Vec3};
+/// use symplect3d::leaf::{Leaf, LeafStep, Leaves};
+/// use symplect3d::sdf::SdfSample;
+///
+/// // Drop a maple leaf, tilted by a tenth of a radian, onto the ground in a light breeze.
+/// let mut leaves = Leaves::new(Leaf::MAPLE)?;
+/// leaves.push(Vec3::Y, Vec3::ZERO, Quat::from_rotation_z(0.1), 1.0)?;
+/// let ground = |p: Vec3| SdfSample::new(p.y, 0);
+/// for _ in 0..180 {
+///     leaves.step_with(&CpuRayonBackend::new(), LeafStep::default(), |_| Vec3::X, ground)?;
+/// }
+/// // It has landed downwind.
+/// assert!(leaves.positions.get(0).y < 0.04, "{}", leaves.positions.get(0));
+/// assert!(leaves.positions.get(0).x > 1.0, "{}", leaves.positions.get(0));
+/// # Ok::<(), &'static str>(())
+/// ```
+#[derive(Debug, Clone)]
+pub struct Leaves {
+    /// Centers of the blades in m.
+    pub positions: Vec3SoA,
+    pub velocities: Vec3SoA,
+    /// Angular velocities in rad/s along the axes of the world.
+    pub spins: Vec3SoA,
+    /// Unit quaternions as `[x, y, z, w]`, from the axes of the blade to the world.
+    orientations: Vec<[f32; 4]>,
+    sizes: Vec<f32>,
+    leaf: Leaf,
+}
+
+impl Leaves {
+    /// An empty swarm.
+    pub fn new(leaf: Leaf) -> Result<Self, &'static str> {
+        leaf.validate()?;
+        Ok(Self {
+            positions: Vec3SoA::default(),
+            velocities: Vec3SoA::default(),
+            spins: Vec3SoA::default(),
+            orientations: Vec::new(),
+            sizes: Vec::new(),
+            leaf,
+        })
+    }
+
+    /// Adds a leaf without spin. `size` between 0.01 and 100 scales its outline but not its
+    /// thickness or mass per area. `orientation` turns the blade out of the XZ plane.
+    pub fn push(
+        &mut self,
+        position: Vec3,
+        velocity: Vec3,
+        orientation: Quat,
+        size: f32,
+    ) -> Result<(), &'static str> {
+        let turn = orientation.to_array();
+        let length = turn.iter().map(|v| v * v).sum::<f32>().sqrt();
+        if !position.is_finite() || !velocity.is_finite() {
+            return Err("leaf position and velocity must be finite");
+        }
+        if !length.is_finite() || length < 1e-6 || !(0.01..=100.0).contains(&size) {
+            return Err("leaf needs a valid orientation and a size between 0.01 and 100");
+        }
+        self.positions.push(position);
+        self.velocities.push(velocity);
+        self.spins.push(Vec3::ZERO);
+        self.orientations.push(turn.map(|v| v / length));
+        self.sizes.push(size);
+        Ok(())
+    }
+
+    pub fn len(&self) -> usize {
+        self.sizes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.sizes.is_empty()
+    }
+
+    pub fn leaf(&self) -> &Leaf {
+        &self.leaf
+    }
+
+    pub fn size(&self, i: usize) -> f32 {
+        self.sizes[i]
+    }
+
+    /// Rotation from the axes of the blade to the world.
+    pub fn orientation(&self, i: usize) -> Quat {
+        Quat::from_array(self.orientations[i])
+    }
+
+    /// Unit normal of the upper side of the blade.
+    pub fn normal(&self, i: usize) -> Vec3 {
+        rotate(self.orientations[i], [0.0, 1.0, 0.0]).into()
+    }
+
+    /// Maps a world position into the frame of a blade, with its center at the origin, its
+    /// tip along X and its normal along Y. Lengths stay in m, so an SDF in this frame is
+    /// also a distance in the world.
+    #[inline]
+    pub fn to_blade(&self, i: usize, p: Vec3) -> Vec3 {
+        let q = self.orientations[i];
+        rotate(inverse(q), (p - self.positions.get(i)).to_array()).into()
+    }
+
+    /// FNV-1a hash of the raw state bits, for reproducibility checks.
+    pub fn state_hash(&self) -> u64 {
+        [&self.positions, &self.velocities, &self.spins]
+            .into_iter()
+            .flat_map(|v| [&v.x, &v.y, &v.z])
+            .flatten()
+            .chain(self.orientations.iter().flatten())
+            .flat_map(|v| v.to_bits().to_le_bytes())
+            .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+            })
+    }
+
+    /// Advances all leaves by `step.dt`.
+    ///
+    /// `air` returns the air velocity in m/s. It is sampled once per leaf per step at the
+    /// center of the blade. Leaves are scattered, so pass
+    /// [WindField::sample](crate::field::WindField::sample) rather than `at_time`.
+    ///
+    /// `collider` is a static SDF in world space that never overestimates the distance.
+    /// Leaves far from it need one evaluation per step. Near a surface each substep tests
+    /// the center and the four ends of the blade, so the rim between them can dip in. Leaves
+    /// do not bounce, and friction holds them back. Use a distance of `f32::INFINITY` for open space. A NaN or negative
+    /// infinity fails the step. Colliders thinner than the distance travelled in one
+    /// substep can be missed, and leaves pass through each other. Both closures must be
+    /// pure to keep the result reproducible.
+    ///
+    /// The state stays unchanged if the input is invalid or a result is not finite.
+    pub fn step_with<B, A, C>(
+        &mut self,
+        backend: &B,
+        step: LeafStep,
+        air: A,
+        collider: C,
+    ) -> Result<(), &'static str>
+    where
+        B: ComputeBackend + ?Sized,
+        A: Fn(Vec3) -> Vec3 + Send + Sync,
+        C: Fn(Vec3) -> SdfSample + Send + Sync,
+    {
+        if !step.dt.is_finite() || step.dt < 0.0 || step.substeps == 0 {
+            return Err("dt must be finite and nonnegative, with one or more substeps");
+        }
+        if !step.gravity.is_finite() || !step.air_density.is_finite() || step.air_density < 0.0 {
+            return Err("gravity and air density must be finite, and air density nonnegative");
+        }
+        for field in [&self.positions, &self.velocities, &self.spins] {
+            if [field.x.len(), field.y.len(), field.z.len()] != [self.len(); 3] {
+                return Err("leaf component lengths differ");
+            }
+        }
+        if step.dt == 0.0 || self.is_empty() {
+            return Ok(());
+        }
+        let solver = Solver::new(&self.leaf, &step)?;
+        let mut next = self.clone();
+        let mut blocks: Vec<_> = next
+            .positions
+            .chunks_mut(0, BLOCK)
+            .zip(next.velocities.chunks_mut(0, BLOCK))
+            .zip(next.spins.chunks_mut(0, BLOCK))
+            .zip(next.orientations.chunks_mut(BLOCK))
+            .zip(self.sizes.chunks(BLOCK))
+            .map(|((((p, v), w), q), size)| (p, v, w, q, size))
+            .collect();
+        backend.try_for_each_mut(&mut blocks, |_, (p, v, w, q, sizes)| {
+            for first in (0..sizes.len()).step_by(LANES) {
+                let count = LANES.min(sizes.len() - first);
+                let mut flight = Flight::default();
+                for l in 0..count {
+                    let i = first + l;
+                    let center = Vec3::new(p[0][i], p[1][i], p[2][i]);
+                    let wind = air(center);
+                    if !wind.is_finite() {
+                        return Err("non-finite air velocity");
+                    }
+                    let velocity = Vec3::new(v[0][i], v[1][i], v[2][i]);
+                    let spin = [w[0][i], w[1][i], w[2][i]];
+                    solver.load(&mut flight, l, center, velocity, spin, q[i], sizes[i], wind)?;
+                }
+                for _ in 0..step.substeps {
+                    solver.advance(&mut flight);
+                    for l in 0..count {
+                        // Never clear for NaN, which the contact turns into an error.
+                        let clear = flight.gap[l] > flight.reach[l];
+                        if !clear {
+                            solver.touch(&mut flight, l, &collider)?;
+                        }
+                    }
+                }
+                for l in 0..count {
+                    let i = first + l;
+                    let turn: [f32; 4] = from_fn(|c| flight.turn[c][l]);
+                    let velocity = rotate(turn, from_fn(|c| flight.velocity[c][l]));
+                    let spin = rotate(turn, from_fn(|c| flight.spin[c][l]));
+                    let mut finite = turn.iter().all(|v| v.is_finite());
+                    for c in 0..3 {
+                        p[c][i] = flight.start[c][l] + flight.moved[c][l];
+                        v[c][i] = velocity[c] + flight.wind[c][l];
+                        w[c][i] = spin[c];
+                        finite &= [p[c][i], v[c][i], w[c][i]].iter().all(|v| v.is_finite());
+                    }
+                    q[i] = turn;
+                    if !finite {
+                        return Err("non-finite leaf update");
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        *self = next;
+        Ok(())
+    }
+}
+
+type V3 = [f32; 3];
+
+#[inline(always)]
+fn dot(a: V3, b: V3) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+#[inline(always)]
+fn cross(a: V3, b: V3) -> V3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// Rotates by a unit quaternion. Written out, because glam uses different instructions
+/// and rounding on different platforms.
+#[inline(always)]
+fn rotate([x, y, z, w]: [f32; 4], v: V3) -> V3 {
+    let axis = [x, y, z];
+    let t = cross(axis, v).map(|c| c + c);
+    let u = cross(axis, t);
+    from_fn(|c| v[c] + w * t[c] + u[c])
+}
+
+#[inline(always)]
+fn inverse([x, y, z, w]: [f32; 4]) -> [f32; 4] {
+    [-x, -y, -z, w]
+}
+
+/// Added mass of an elliptical disc with semi-axes `a` and `b` in a fluid of unit density,
+/// for broadside motion and for rotation about the `a` and the `b` axis. These are the
+/// flat limits of the potential flow around an ellipsoid (Lamb, Hydrodynamics, ch. 5).
+fn added_mass(a: f64, b: f64) -> [f64; 3] {
+    let (long, short) = (a.max(b), a.min(b));
+    let ratio = short / long;
+    let k2 = 1.0 - ratio * ratio;
+    // Complete elliptic integrals K and E from the arithmetic-geometric mean.
+    let (mut x, mut y, mut sum, mut weight) = (1.0, ratio, 0.5 * k2, 0.5);
+    for _ in 0..12 {
+        let c = 0.5 * (x - y);
+        weight *= 2.0;
+        sum += weight * c * c;
+        (x, y) = (0.5 * (x + y), (x * y).sqrt());
+    }
+    let k = FRAC_PI_2 / x;
+    let e = k * (1.0 - sum);
+    // (K - E) / k², which tends to K / 2 for a circle.
+    let share = if k2 > 1e-12 { k * sum / k2 } else { 0.5 * k };
+    let along_long = 2.0 * short * share / (long * long);
+    let along_short = 2.0 * e / short - along_long;
+    let broadside = 4.0 / 3.0 * PI * long * short * short / e;
+    let turning = 8.0 / 15.0 * PI * long * short;
+    let about_long = turning * short * short / (along_long + 2.0 * along_short);
+    let about_short = turning * long * long / (along_short + 2.0 * along_long);
+    if a >= b {
+        [broadside, about_long, about_short]
+    } else {
+        [broadside, about_short, about_long]
+    }
+}
+
+/// Eight leaves in the axes of their blades. Unused lanes stay at zero mass and hold NaN
+/// that nothing reads.
+#[derive(Clone, Copy, Default)]
+struct Flight {
+    /// Relative to the air.
+    velocity: [Lane; 3],
+    spin: [Lane; 3],
+    turn: [Lane; 4],
+    start: [Lane; 3],
+    /// Way since the start of the step in world space. Adding it up apart from the
+    /// position loses fewer bits far from the origin.
+    moved: [Lane; 3],
+    wind: [Lane; 3],
+    size: Lane,
+    /// Mass for motion through the blade and moments of inertia, with the added mass of
+    /// the air. Everything is per mass of the leaf.
+    mass: Lane,
+    inertia: [Lane; 3],
+    /// No collider is closer to the center than this.
+    gap: Lane,
+    reach: Lane,
+}
+
+/// Constants of one step for a leaf of size 1, per mass of the leaf.
+struct Solver {
+    substep: f32,
+    /// Velocity gained from gravity per substep.
+    fall: V3,
+    /// Half the length and half the width.
+    half: [f32; 2],
+    clearance: f32,
+    friction: f32,
+    /// Moments of inertia of the leaf alone.
+    inertia: V3,
+    /// Mean speed of the blade per spin, weighted by the torque of the drag.
+    rim: V3,
+    /// Added mass and added moments of inertia about the length and the width.
+    added: [f32; 3],
+    /// Momentum lost per substep, speed and velocity.
+    normal_drag: f32,
+    edge_drag: f32,
+    /// Lift per substep, velocity and spin about the length and the width.
+    lift: [f32; 2],
+}
+
+impl Solver {
+    fn new(leaf: &Leaf, step: &LeafStep) -> Result<Self, &'static str> {
+        let substep = step.dt / step.substeps as f32;
+        let half = [0.5 * leaf.length, 0.5 * leaf.width];
+        let [a, b] = half.map(f64::from);
+        // Mass of the air over the blade up to unit height, per mass of the leaf.
+        let air = f64::from(step.air_density) / f64::from(leaf.area_density);
+        let added = added_mass(a, b).map(|m| (m * air / (PI * a * b)) as f32);
+        let drag = 0.5 * air as f32 * substep;
+        let about = |x: f32, y: f32| 0.25 * (x * x + y * y);
+        let lift = leaf.spin_lift * air as f32 * substep;
+        let solver = Self {
+            substep,
+            fall: (step.gravity * substep).to_array(),
+            half,
+            clearance: 0.5 * leaf.thickness,
+            friction: leaf.friction,
+            inertia: [
+                about(half[1], 0.0),
+                about(half[0], half[1]),
+                about(half[0], 0.0),
+            ],
+            rim: [half[1], half[0].max(half[1]), half[0]].map(|r| RIM_SPEED * r),
+            added,
+            normal_drag: drag * leaf.normal_drag,
+            edge_drag: drag * leaf.edge_drag,
+            lift: [lift * half[1], lift * half[0]],
+        };
+        let coefficients = [solver.normal_drag, solver.edge_drag];
+        let finite = |v: &[f32]| v.iter().all(|v| v.is_finite());
+        if finite(&coefficients)
+            && finite(&solver.fall)
+            && finite(&solver.added)
+            && finite(&solver.lift)
+        {
+            Ok(solver)
+        } else {
+            Err("leaf solver coefficients out of range")
+        }
+    }
+
+    /// Places a leaf into one lane.
+    #[allow(clippy::too_many_arguments)]
+    fn load(
+        &self,
+        flight: &mut Flight,
+        l: usize,
+        center: Vec3,
+        velocity: Vec3,
+        spin: V3,
+        turn: [f32; 4],
+        size: f32,
+        wind: Vec3,
+    ) -> Result<(), &'static str> {
+        let area = size * size;
+        let about_length = area * (self.inertia[0] + size * self.added[1]);
+        let about_width = area * (self.inertia[2] + size * self.added[2]);
+        let inertia = [about_length, area * self.inertia[1], about_width];
+        if inertia.iter().any(|v| !v.is_normal()) {
+            return Err("leaf moments of inertia out of range");
+        }
+        let velocity = rotate(inverse(turn), (velocity - wind).to_array());
+        let spin = rotate(inverse(turn), spin);
+        for c in 0..3 {
+            flight.velocity[c][l] = velocity[c];
+            flight.spin[c][l] = spin[c];
+            flight.start[c][l] = center[c];
+            flight.wind[c][l] = wind[c];
+            flight.inertia[c][l] = inertia[c];
+        }
+        for (lane, turn) in flight.turn.iter_mut().zip(turn) {
+            lane[l] = turn;
+        }
+        flight.size[l] = size;
+        flight.mass[l] = 1.0 + size * self.added[0];
+        flight.reach[l] = size * self.half[0].max(self.half[1]) + self.clearance;
+        Ok(())
+    }
+
+    /// One substep in open air. The loop has no branches or calls, so it vectorizes.
+    fn advance(&self, f: &mut Flight) {
+        let h = self.substep;
+        for l in 0..LANES {
+            let turn: [f32; 4] = from_fn(|c| f.turn[c][l]);
+            let u: V3 = from_fn(|c| f.velocity[c][l]);
+            let w: V3 = from_fn(|c| f.spin[c][l]);
+            let (size, mass) = (f.size[l], f.mass[l]);
+            let inertia: V3 = from_fn(|c| f.inertia[c][l]);
+
+            let fall = rotate(inverse(turn), self.fall);
+            let v = [u[0] + fall[0], u[1] + fall[1] / mass, u[2] + fall[2]];
+
+            // The lift of the rotation stands at right angles to the motion and does no work.
+            // The implicit midpoint rule keeps that exact, even at an extreme spin.
+            let tx = 0.5 * self.lift[0] * size * w[0];
+            let tz = 0.5 * self.lift[1] * size * w[2];
+            let r = [
+                v[0] - tz * v[1],
+                mass * v[1] + tz * v[0] - tx * v[2],
+                v[2] + tx * v[1],
+            ];
+            let d = 1.0 / (mass + tx * tx + tz * tz);
+            let ux = ((mass + tx * tx) * r[0] - tz * r[1] + tx * tz * r[2]) * d;
+            let uy = (tz * r[0] + r[1] - tx * r[2]) * d;
+            let uz = (tx * tz * r[0] + tx * r[1] + (mass + tz * tz) * r[2]) * d;
+
+            // The moment of the added mass turns the blade broadside to its motion.
+            let moment = h * size * self.added[0] * u[1];
+            let ax = inertia[0] * w[0] + moment * u[2];
+            let ay = inertia[1] * w[1];
+            let az = inertia[2] * w[2] - moment * u[0];
+
+            // Implicit drag, which only ever takes energy from the motion.
+            let speed = (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt();
+            let (through, along) = (self.normal_drag, self.edge_drag);
+            let slide = 1.0 / (1.0 + along * speed);
+            let (ux, uz) = (ux * slide, uz * slide);
+            let uy = mass * uy / (mass + through * speed);
+            let area = size * size;
+            let calm = WAKE_DAMPING * speed;
+            let arms: V3 = from_fn(|c| self.inertia[c] * area);
+            let rims: V3 = from_fn(|c| self.rim[c] * size * w[c].abs());
+            let wx = ax / (inertia[0] + through * arms[0] * (calm + rims[0]));
+            let wy = ay / (inertia[1] + along * arms[1] * (speed + rims[1]));
+            let wz = az / (inertia[2] + through * arms[2] * (calm + rims[2]));
+
+            // Turn the blade about its spin at the middle of the substep. Both momenta keep
+            // their direction in the world, so they turn the other way in its axes.
+            let w = [wx, wy, wz];
+            let p = [ux, mass * uy, uz];
+            let a: V3 = from_fn(|c| inertia[c] * w[c]);
+            let gyro = cross(a, w);
+            let half: V3 = from_fn(|c| 0.5 * h * (w[c] + 0.5 * h * gyro[c] / inertia[c]));
+            let k = 2.0 / (1.0 + dot(half, half));
+            let back = |v: V3| -> V3 {
+                let t = cross(v, half);
+                let u = cross(t, half);
+                from_fn(|c| v[c] + k * (t[c] + u[c]))
+            };
+            let (p, a) = (back(p), back(a));
+            let u = [p[0], p[1] / mass, p[2]];
+            let axis = [turn[0], turn[1], turn[2]];
+            let side = cross(axis, half);
+            let next = [
+                turn[3] * half[0] + axis[0] + side[0],
+                turn[3] * half[1] + axis[1] + side[1],
+                turn[3] * half[2] + axis[2] + side[2],
+                turn[3] - dot(axis, half),
+            ];
+            let norm = next[0] * next[0] + next[1] * next[1] + next[2] * next[2];
+            let scale = 1.0 / (norm + next[3] * next[3]).sqrt();
+            let turn = [
+                next[0] * scale,
+                next[1] * scale,
+                next[2] * scale,
+                next[3] * scale,
+            ];
+
+            let world = rotate(turn, u);
+            let way: V3 = from_fn(|c| h * (f.wind[c][l] + world[c]));
+            for c in 0..3 {
+                f.velocity[c][l] = u[c];
+                f.spin[c][l] = a[c] / inertia[c];
+                f.moved[c][l] += way[c];
+            }
+            for (lane, turn) in f.turn.iter_mut().zip(turn) {
+                lane[l] = turn;
+            }
+            f.gap[l] -= dot(way, way).sqrt();
+        }
+    }
+
+    /// Measures the distance to the collider again. Pushes the center and the four ends of
+    /// the blade out of it, stops their approach and applies Coulomb friction.
+    fn touch(
+        &self,
+        f: &mut Flight,
+        l: usize,
+        collider: &impl Fn(Vec3) -> SdfSample,
+    ) -> Result<(), &'static str> {
+        let start: V3 = from_fn(|c| f.start[c][l]);
+        let mut moved: V3 = from_fn(|c| f.moved[c][l]);
+        let position =
+            |moved: V3, arm: V3| Vec3::from_array(from_fn(|c| start[c] + (moved[c] + arm[c])));
+        let distance = collider(position(moved, [0.0; 3])).dist;
+        if distance.is_nan() || distance == f32::NEG_INFINITY {
+            return Err("invalid leaf collider distance");
+        }
+        f.gap[l] = distance;
+        if distance > f.reach[l] {
+            return Ok(());
+        }
+
+        let turn: [f32; 4] = from_fn(|c| f.turn[c][l]);
+        let wind = rotate(inverse(turn), from_fn(|c| f.wind[c][l]));
+        let mut u: V3 = from_fn(|c| f.velocity[c][l]);
+        let mut w: V3 = from_fn(|c| f.spin[c][l]);
+        let inverse_mass = [1.0, 1.0 / f.mass[l], 1.0];
+        let inverse_inertia: V3 = from_fn(|c| 1.0 / f.inertia[c][l]);
+        let (a, b) = (f.size[l] * self.half[0], f.size[l] * self.half[1]);
+        for r in [
+            [0.0; 3],
+            [a, 0.0, 0.0],
+            [-a, 0.0, 0.0],
+            [0.0, 0.0, b],
+            [0.0, 0.0, -b],
+        ] {
+            let point = position(moved, rotate(turn, r));
+            let distance = collider(point).dist;
+            if !distance.is_finite() {
+                return Err("invalid leaf collider distance");
+            }
+            let depth = self.clearance - distance;
+            if depth <= 0.0 {
+                continue;
+            }
+            let normal = checked_normal(point, 5e-4, collider)
+                .ok_or("non-finite leaf contact normal")?
+                .to_array();
+            for c in 0..3 {
+                moved[c] += normal[c] * depth;
+            }
+            // Velocity gained per impulse along a direction, and an impulse at this point.
+            let gain = |d: V3| -> f32 {
+                let arm = cross(r, d);
+                (0..3)
+                    .map(|c| d[c] * d[c] * inverse_mass[c] + arm[c] * arm[c] * inverse_inertia[c])
+                    .sum()
+            };
+            let mut push = |d: V3, impulse: f32| {
+                let arm = cross(r, d);
+                for c in 0..3 {
+                    u[c] += d[c] * impulse * inverse_mass[c];
+                    w[c] += arm[c] * impulse * inverse_inertia[c];
+                }
+                let swing = cross(w, r);
+                let velocity: V3 = from_fn(|c| wind[c] + u[c] + swing[c]);
+                velocity
+            };
+            let normal = rotate(inverse(turn), normal);
+            let approach = -dot(push(normal, 0.0), normal);
+            if approach <= 0.0 {
+                continue;
+            }
+            let impulse = approach / gain(normal);
+            let slip = push(normal, impulse);
+            let along = dot(slip, normal);
+            let slip: V3 = from_fn(|c| slip[c] - normal[c] * along);
+            let speed = dot(slip, slip).sqrt();
+            if speed > 0.0 {
+                let direction = slip.map(|v| v / speed);
+                let stop = speed / gain(direction);
+                let grip = -stop.min(self.friction * impulse);
+                push(direction, grip);
+                // The blade has already moved at its old speed. Take that slip back, or a
+                // resting leaf would creep downhill.
+                let slip = from_fn(|c| direction[c] * grip * inverse_mass[c] * self.substep);
+                let slip = rotate(turn, slip);
+                for c in 0..3 {
+                    moved[c] += slip[c];
+                }
+            }
+        }
+        for c in 0..3 {
+            f.velocity[c][l] = u[c];
+            f.spin[c][l] = w[c];
+            f.moved[c][l] = moved[c];
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::CpuRayonBackend;
+    use crate::sdf::sd_cylinder_y;
+
+    const STILL: fn(Vec3) -> Vec3 = |_| Vec3::ZERO;
+    const OPEN: fn(Vec3) -> SdfSample = |_| SdfSample::new(f32::INFINITY, 0);
+
+    fn one(leaf: Leaf, orientation: Quat) -> Leaves {
+        let mut leaves = Leaves::new(leaf).unwrap();
+        leaves
+            .push(Vec3::ZERO, Vec3::ZERO, orientation, 1.0)
+            .unwrap();
+        leaves
+    }
+
+    fn run(leaves: &mut Leaves, step: LeafStep, steps: usize) {
+        for _ in 0..steps {
+            leaves
+                .step_with(&CpuRayonBackend, step, STILL, OPEN)
+                .unwrap();
+        }
+    }
+
+    fn close(actual: impl Into<f64>, expected: impl Into<f64>, tolerance: f64) {
+        let (actual, expected) = (actual.into(), expected.into());
+        assert!(
+            (actual / expected - 1.0).abs() < tolerance,
+            "{actual} instead of {expected}"
+        );
+    }
+
+    #[test]
+    fn added_mass_matches_the_disc_and_the_long_strip() {
+        // Lamb gives 8/3 and 16/45 for a circular disc.
+        for radius in [0.02, 1.0, 3.0] {
+            for b in [radius, radius * (1.0 - 1e-9), radius * (1.0 + 1e-7)] {
+                let [push, about_a, about_b] = added_mass(radius, b);
+                close(push, 8.0 / 3.0 * radius.powi(3), 1e-6);
+                close(about_a, 16.0 / 45.0 * radius.powi(5), 1e-6);
+                close(about_b, 16.0 / 45.0 * radius.powi(5), 1e-6);
+            }
+        }
+        // Integrate the plane flow around each chord of a very long ellipse.
+        let (a, b) = (1.0_f64, 1e-4_f64);
+        let [push, about_a, about_b] = added_mass(a, b);
+        close(push, 4.0 / 3.0 * PI * a * b * b, 1e-5);
+        close(about_a, 2.0 / 15.0 * PI * a * b.powi(4), 1e-5);
+        close(about_b, 4.0 / 15.0 * PI * a.powi(3) * b * b, 1e-5);
+        assert_eq!(added_mass(b, a), [push, about_b, about_a]);
+    }
+
+    #[test]
+    fn flat_and_upright_blades_reach_their_terminal_speed() {
+        let leaf = Leaf::CAMPHOR;
+        let edge = Leaf {
+            normal_drag: leaf.edge_drag,
+            ..leaf
+        };
+        for (down, sinking) in [(Vec3::NEG_Y, leaf), (Vec3::X, edge), (Vec3::NEG_Z, edge)] {
+            let mut leaves = one(leaf, Quat::IDENTITY);
+            let step = LeafStep {
+                gravity: down * 9.81,
+                ..LeafStep::default()
+            };
+            run(&mut leaves, step, 90);
+            let speed = leaves.velocities.get(0).dot(down);
+            close(speed, sinking.terminal_speed(9.81, 1.2), 2e-3);
+            // Edge-on flight is unstable, but here nothing disturbs the blade.
+            assert_eq!(leaves.spins.get(0), Vec3::ZERO);
+        }
+        // At rest only the added mass of the air slows the start.
+        let mut leaves = one(leaf, Quat::IDENTITY);
+        let step = LeafStep {
+            dt: 1e-4,
+            ..LeafStep::default()
+        };
+        run(&mut leaves, step, 1);
+        let [a, b] = [0.045_f64, 0.021];
+        let mass = 1.0 + 1.2 / 0.14 * added_mass(a, b)[0] / (PI * a * b);
+        close(-leaves.velocities.y[0], 9.81e-4 / mass, 2e-3);
+    }
+
+    /// Energy of the motion relative to the wind per mass, with the added mass of the air.
+    fn energy(leaves: &Leaves, step: &LeafStep, wind: Vec3) -> f32 {
+        let solver = Solver::new(&leaves.leaf, step).unwrap();
+        (0..leaves.len())
+            .map(|i| {
+                let mut f = Flight::default();
+                let (p, v) = (leaves.positions.get(i), leaves.velocities.get(i));
+                let (w, q) = (leaves.spins.get(i).to_array(), leaves.orientations[i]);
+                solver
+                    .load(&mut f, 0, p, v, w, q, leaves.sizes[i], wind)
+                    .unwrap();
+                let u: V3 = from_fn(|c| f.velocity[c][0]);
+                let turning: f32 = (0..3).map(|c| f.inertia[c][0] * f.spin[c][0].powi(2)).sum();
+                0.5 * (u[0] * u[0] + f.mass[0] * u[1] * u[1] + u[2] * u[2] + turning)
+            })
+            .sum()
+    }
+
+    #[test]
+    fn a_spinning_blade_in_a_vacuum_keeps_its_energy_and_angular_momentum() {
+        let mut leaves = one(Leaf::CAMPHOR, Quat::from_xyzw(0.3, -0.2, 0.5, 0.8));
+        leaves.velocities.set(0, Vec3::new(3.0, 4.0, -1.0));
+        leaves.spins.set(0, Vec3::new(9.0, 14.0, -6.0));
+        let step = LeafStep {
+            air_density: 0.0,
+            ..LeafStep::default()
+        };
+        let momentum = |leaves: &Leaves| {
+            let q = leaves.orientations[0];
+            let [x, y, z] = rotate(inverse(q), leaves.spins.get(0).to_array());
+            let (a2, b2) = (0.045_f32.powi(2), 0.021_f32.powi(2));
+            Vec3::from_array(rotate(q, [b2 * x, (a2 + b2) * y, a2 * z]))
+        };
+        let before = momentum(&leaves);
+        let spin_energy = |leaves: &Leaves| {
+            energy(leaves, &step, Vec3::ZERO) - 0.5 * leaves.velocities.get(0).length_squared()
+        };
+        let start = spin_energy(&leaves);
+        run(&mut leaves, step, 60);
+        assert!((momentum(&leaves) - before).length() < 2e-4 * before.length());
+        close(spin_energy(&leaves), start, 0.01);
+        // The center follows the parabola of a thrown stone.
+        let expected = Vec3::new(6.0, 8.0 - 0.5 * 9.81 * 4.0, -2.0);
+        assert!((leaves.positions.get(0) - expected).length() < 0.03);
+    }
+
+    #[test]
+    fn steady_wind_never_feeds_energy_into_the_relative_motion() {
+        let mut leaves = Leaves::new(Leaf::MAPLE).unwrap();
+        for i in 0..24 {
+            let s = i as f32;
+            let turn = Quat::from_xyzw(0.3 - 0.1 * s, 0.7, 0.05 * s, 0.4);
+            leaves
+                .push(Vec3::X * s, Vec3::ZERO, turn, 0.6 + 0.05 * s)
+                .unwrap();
+            leaves.spins.set(i, Vec3::new(30.0 - 3.0 * s, 5.0, 2.0 * s));
+        }
+        // From a breeze to twice the wind of a strong typhoon.
+        for speed in [3.0, 30.0, 100.0] {
+            let step = LeafStep {
+                gravity: Vec3::ZERO,
+                ..LeafStep::default()
+            };
+            let wind = Vec3::new(0.8, 0.0, 0.6) * speed;
+            let mut leaves = leaves.clone();
+            let start = energy(&leaves, &step, wind);
+            let mut last = start;
+            for _ in 0..30 {
+                leaves
+                    .step_with(&CpuRayonBackend, step, |_| wind, OPEN)
+                    .unwrap();
+                let now = energy(&leaves, &step, wind);
+                assert!(now < last, "{now} after {last} at {speed} m/s");
+                last = now;
+            }
+            // The leaves now drift with the wind.
+            assert!(last < 0.1 * start, "{last} of {start}");
+        }
+    }
+
+    #[test]
+    fn a_uniform_wind_only_carries_the_flight_along() {
+        let turn = Quat::from_xyzw(0.1, 0.0, 0.05, 1.0);
+        let mut still = one(Leaf::GINKGO, turn);
+        let mut carried = still.clone();
+        let wind = Vec3::new(8.0, 0.0, -4.0);
+        carried.velocities.set(0, wind);
+        for _ in 0..15 {
+            let step = LeafStep::default();
+            still
+                .step_with(&CpuRayonBackend, step, STILL, OPEN)
+                .unwrap();
+            carried
+                .step_with(&CpuRayonBackend, step, |_| wind, OPEN)
+                .unwrap();
+        }
+        let drift = carried.positions.get(0) - still.positions.get(0);
+        assert!((drift - wind * 0.5).length() < 1e-3, "{drift}");
+        assert!((carried.normal(0) - still.normal(0)).length() < 1e-2);
+    }
+
+    #[test]
+    fn light_discs_flutter_and_heavy_discs_tumble() {
+        // Field et al. (Nature 388, 1997) found this order with rising moment of inertia.
+        for (inertia, tumbles) in [(0.003, false), (0.04, true), (0.3, true)] {
+            let disc = Leaf {
+                length: 0.05,
+                width: 0.05,
+                // The ratio of the moment of inertia to air density and diameter⁵.
+                area_density: inertia * 64.0 / std::f32::consts::PI * 1.2 * 0.05,
+                ..Leaf::MAPLE
+            };
+            let mut leaves = one(disc, Quat::from_rotation_z(0.2));
+            let (mut flips, mut up, mut tilted) = (0, true, false);
+            for _ in 0..240 {
+                run(&mut leaves, LeafStep::default(), 1);
+                let y = leaves.normal(0).y;
+                flips += usize::from((y > 0.0) != up);
+                up = y > 0.0;
+                tilted |= y < 0.9;
+            }
+            assert!(tilted, "{inertia}: falls flat");
+            assert_eq!(flips > 20, tumbles, "{inertia}: {flips} flips");
+            assert!(tumbles || flips == 0, "{inertia}: {flips} flips");
+        }
+    }
+
+    #[test]
+    fn plates_in_water_move_about_as_fast_as_measured() {
+        // Tables 1 and 4 of Andersen et al.: thickness in mm, width per thickness, lift and
+        // drag coefficients, then speed across and down in cm/s and spin in rad/s.
+        for [thickness, ratio, spin_lift, edge_drag, across, down, spin] in [
+            [1.62, 5.0, 1.4, 0.28, 14.2, 8.1, 25.5],
+            [0.81, 8.0, 1.0, 0.13, 15.9, 11.5, 14.5],
+            [0.81, 14.0, 1.1, 0.08, 19.8, 9.0, 6.8],
+        ] {
+            let thickness = thickness * 1e-3_f32;
+            let plate = Leaf {
+                // A long ellipse with the same radius of gyration as the rectangle.
+                length: thickness * ratio * 40.0,
+                width: thickness * ratio * 2.0 / 3.0_f32.sqrt(),
+                thickness,
+                area_density: 2700.0 * thickness,
+                normal_drag: 2.0,
+                edge_drag,
+                spin_lift,
+                friction: 0.0,
+            };
+            let step = LeafStep {
+                dt: 0.01,
+                gravity: Vec3::NEG_Y * 9.81 * (1.0 - 1.0 / 2.7),
+                air_density: 1000.0,
+                ..LeafStep::default()
+            };
+            let mut leaves = one(plate, Quat::from_rotation_x(0.7));
+            run(&mut leaves, step, 200);
+            let mut mean = [0.0_f64; 3];
+            for _ in 0..400 {
+                run(&mut leaves, step, 1);
+                let (v, w) = (leaves.velocities.get(0), leaves.spins.get(0));
+                for (mean, v) in mean.iter_mut().zip([v.z.abs(), -v.y, w.x.abs()]) {
+                    *mean += f64::from(v) / 400.0;
+                }
+            }
+            close(100.0 * mean[0], across, 0.2);
+            for (value, measured) in [(100.0 * mean[1], down), (mean[2], spin)] {
+                let factor = value / f64::from(measured);
+                assert!((0.5..2.0).contains(&factor), "{value} against {measured}");
+            }
+        }
+    }
+
+    #[test]
+    fn friction_holds_a_leaf_on_a_gentle_slope_only() {
+        for (slope, holds) in [(0.35_f32, true), (0.7, false)] {
+            let turn = Quat::from_rotation_z(-slope);
+            let up = turn * Vec3::Y;
+            let mut leaves = one(Leaf::MAPLE, turn);
+            leaves.positions.set(0, up * 0.5 * Leaf::MAPLE.thickness);
+            let step = LeafStep {
+                air_density: 0.0,
+                ..LeafStep::default()
+            };
+            for _ in 0..30 {
+                leaves
+                    .step_with(&CpuRayonBackend, step, STILL, |p| {
+                        SdfSample::new(p.dot(up), 0)
+                    })
+                    .unwrap();
+            }
+            let speed = leaves.velocities.get(0).length();
+            if holds {
+                assert!(speed < 1e-3, "{speed}");
+                assert!(leaves.positions.get(0).length() < 2e-3);
+            } else {
+                close(speed, 9.81 * (slope.sin() - 0.5 * slope.cos()), 0.02);
+            }
+            assert!(leaves.normal(0).dot(up) > 0.999);
+        }
+    }
+
+    #[test]
+    fn leaves_blown_against_a_post_stay_outside_and_settle_on_the_ground() {
+        let mut leaves = Leaves::new(Leaf::GINKGO).unwrap();
+        for i in 0..20 {
+            let s = i as f32;
+            let turn = Quat::from_xyzw(0.2 * s - 1.0, 0.3, 0.1, 0.5);
+            let start = Vec3::new(-0.5, 0.3 + 0.03 * s, 0.01 * (s - 10.0));
+            leaves.push(start, Vec3::X * 4.0, turn, 1.0).unwrap();
+        }
+        let scene = |p: Vec3| {
+            let post = sd_cylinder_y(p, 0.12, 2.0);
+            SdfSample::new(p.y, 0).union(SdfSample::new(post, 1))
+        };
+        let mut hits = 0;
+        for frame in 0..240 {
+            // The wind dies down after a second.
+            let air = |_| Vec3::X * if frame < 30 { 8.0 } else { 0.0 };
+            leaves
+                .step_with(&CpuRayonBackend, LeafStep::default(), air, scene)
+                .unwrap();
+            for i in 0..leaves.len() {
+                let center = leaves.positions.get(i);
+                let turn = leaves.orientation(i);
+                for end in [Vec3::ZERO, Vec3::X * 0.0275, Vec3::Z * 0.0375] {
+                    for p in [center + turn * end, center - turn * end] {
+                        assert!(scene(p).dist > -2e-3, "{p} in frame {frame}");
+                    }
+                }
+                hits += usize::from(sd_cylinder_y(center, 0.12, 2.0) < 0.03);
+            }
+        }
+        assert!(hits > 10);
+        for i in 0..leaves.len() {
+            assert!(leaves.positions.y[i] < 0.01, "{}", leaves.positions.y[i]);
+            assert!(leaves.velocities.get(i).length() < 0.02);
+        }
+    }
+
+    #[test]
+    fn invalid_input_leaves_the_state_unchanged() {
+        for leaf in [
+            Leaf {
+                length: 0.0,
+                ..Leaf::MAPLE
+            },
+            Leaf {
+                area_density: f32::NAN,
+                ..Leaf::MAPLE
+            },
+            Leaf {
+                friction: -0.1,
+                ..Leaf::MAPLE
+            },
+        ] {
+            assert!(Leaves::new(leaf).is_err());
+        }
+        let mut leaves = Leaves::new(Leaf::MAPLE).unwrap();
+        let (up, zero) = (Quat::IDENTITY, Vec3::ZERO);
+        assert!(leaves.push(Vec3::NAN, zero, up, 1.0).is_err());
+        assert!(leaves
+            .push(zero, zero, Quat::from_array([0.0; 4]), 1.0)
+            .is_err());
+        assert!(leaves.push(zero, zero, up, 0.0).is_err());
+        assert!(leaves.is_empty());
+        for i in 0..150 {
+            leaves.push(Vec3::X * i as f32, zero, up, 1.0).unwrap();
+        }
+        let before = leaves.state_hash();
+        let step = LeafStep::default();
+        for bad in [
+            LeafStep { dt: -1.0, ..step },
+            LeafStep {
+                substeps: 0,
+                ..step
+            },
+            LeafStep {
+                air_density: f32::INFINITY,
+                ..step
+            },
+        ] {
+            assert!(leaves
+                .step_with(&CpuRayonBackend, bad, STILL, OPEN)
+                .is_err());
+        }
+        let gap = |p: Vec3| if p.x > 120.0 { Vec3::NAN } else { Vec3::X };
+        assert!(leaves.step_with(&CpuRayonBackend, step, gap, OPEN).is_err());
+        for distance in [f32::NAN, f32::NEG_INFINITY] {
+            let hole = |p: Vec3| SdfSample::new(if p.x > 120.0 { distance } else { 1.0 }, 0);
+            assert!(leaves
+                .step_with(&CpuRayonBackend, step, STILL, hole)
+                .is_err());
+        }
+        assert_eq!(leaves.state_hash(), before);
+        leaves
+            .step_with(&CpuRayonBackend, LeafStep { dt: 0.0, ..step }, STILL, OPEN)
+            .unwrap();
+        assert_eq!(leaves.state_hash(), before);
+        leaves.spins.y.pop();
+        assert!(leaves
+            .step_with(&CpuRayonBackend, step, STILL, OPEN)
+            .is_err());
+    }
+}

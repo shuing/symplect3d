@@ -1,5 +1,7 @@
 //! Core math, ray, bounding-box, deterministic hashing, and procedural noise primitives.
 
+use std::cell::Cell;
+
 use glam::{Vec2, Vec3};
 
 /// A 3D ray with origin and unit direction.
@@ -94,7 +96,7 @@ pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
 
 /// Deterministic 32-bit PCG-style hash for pixel/voxel seeding.
 #[inline]
-pub fn hash_u32(mut x: u32) -> u32 {
+pub const fn hash_u32(mut x: u32) -> u32 {
     x = x.wrapping_mul(747796405).wrapping_add(2891336453);
     let word = ((x >> ((x >> 28).wrapping_add(4))) ^ x).wrapping_mul(277803737);
     (word >> 22) ^ word
@@ -102,7 +104,7 @@ pub fn hash_u32(mut x: u32) -> u32 {
 
 /// Deterministic float in [0.0, 1.0) from 3D integer lattice coordinates.
 #[inline]
-pub fn hash3(ix: i32, iy: i32, iz: i32) -> f32 {
+pub const fn hash3(ix: i32, iy: i32, iz: i32) -> f32 {
     let h = hash_u32(
         (ix as u32).wrapping_mul(374761393)
             ^ (iy as u32).wrapping_mul(668265263)
@@ -113,50 +115,78 @@ pub fn hash3(ix: i32, iy: i32, iz: i32) -> f32 {
 
 /// Deterministic float in [0.0, 1.0) from 2D integer lattice coordinates.
 #[inline]
-pub fn hash2(ix: i32, iy: i32) -> f32 {
+pub const fn hash2(ix: i32, iy: i32) -> f32 {
     let h = hash_u32((ix as u32).wrapping_mul(374761393) ^ (iy as u32).wrapping_mul(668265263));
     (h & 0x00FF_FFFF) as f32 / 16_777_216.0
+}
+
+/// Splits a finite coordinate into its lattice cell and the offset inside it.
+/// Equal to `x.floor()` and `x - x.floor()`, but stays inline on baseline x86-64,
+/// where `floor` is a call into the C math library.
+#[inline]
+fn split_cell(x: f32) -> (i32, f32) {
+    // From 2^23 upward every f32 is an integer. The cast saturates beyond i32.
+    if x.abs() >= 8_388_608.0 {
+        return (x as i32, 0.0);
+    }
+    let truncated = x as i32;
+    let cell = truncated - i32::from(truncated as f32 > x);
+    (cell, x - cell as f32)
+}
+
+/// Lattice values at the corners of a 2D cell, in x-first order.
+#[inline]
+const fn corners2([ix, iy]: [i32; 2]) -> [f32; 4] {
+    let (jx, jy) = (ix.wrapping_add(1), iy.wrapping_add(1));
+    [hash2(ix, iy), hash2(jx, iy), hash2(ix, jy), hash2(jx, jy)]
+}
+
+#[inline]
+fn noise2(p: Vec2, corners: impl FnOnce([i32; 2]) -> [f32; 4]) -> f32 {
+    if !p.is_finite() {
+        return 0.0;
+    }
+    let (ix, fx) = split_cell(p.x);
+    let (iy, fy) = split_cell(p.y);
+    let f = Vec2::new(fx, fy);
+    let u = f * f * (Vec2::splat(3.0) - 2.0 * f);
+    let [a, b, c, d] = corners([ix, iy]);
+    lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y)
 }
 
 /// Smooth 2D value noise in [0.0, 1.0].
 #[inline]
 pub fn value_noise2(p: Vec2) -> f32 {
-    if !p.is_finite() {
-        return 0.0;
-    }
-    let i = p.floor();
-    let f = p - i;
-    let u = f * f * (Vec2::splat(3.0) - 2.0 * f);
-    let ix = i.x as i32;
-    let iy = i.y as i32;
-    let a = hash2(ix, iy);
-    let b = hash2(ix.wrapping_add(1), iy);
-    let c = hash2(ix, iy.wrapping_add(1));
-    let d = hash2(ix.wrapping_add(1), iy.wrapping_add(1));
-    lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y)
+    noise2(p, corners2)
 }
 
-/// Smooth 3D value noise in [0.0, 1.0].
 #[inline]
-pub fn value_noise3(p: Vec3) -> f32 {
+const fn corners3([ix, iy, iz]: [i32; 3]) -> [f32; 8] {
+    let (jx, jy, jz) = (ix.wrapping_add(1), iy.wrapping_add(1), iz.wrapping_add(1));
+    [
+        hash3(ix, iy, iz),
+        hash3(jx, iy, iz),
+        hash3(ix, jy, iz),
+        hash3(jx, jy, iz),
+        hash3(ix, iy, jz),
+        hash3(jx, iy, jz),
+        hash3(ix, jy, jz),
+        hash3(jx, jy, jz),
+    ]
+}
+
+#[inline]
+fn noise3(p: Vec3, corners: impl FnOnce([i32; 3]) -> [f32; 8]) -> f32 {
     if !p.is_finite() {
         return 0.0;
     }
-    let i = p.floor();
-    let f = p - i;
+    let (ix, fx) = split_cell(p.x);
+    let (iy, fy) = split_cell(p.y);
+    let (iz, fz) = split_cell(p.z);
+    let f = Vec3::new(fx, fy, fz);
     let u = f * f * (Vec3::splat(3.0) - 2.0 * f);
-    let ix = i.x as i32;
-    let iy = i.y as i32;
-    let iz = i.z as i32;
 
-    let n000 = hash3(ix, iy, iz);
-    let n100 = hash3(ix.wrapping_add(1), iy, iz);
-    let n010 = hash3(ix, iy.wrapping_add(1), iz);
-    let n110 = hash3(ix.wrapping_add(1), iy.wrapping_add(1), iz);
-    let n001 = hash3(ix, iy, iz.wrapping_add(1));
-    let n101 = hash3(ix.wrapping_add(1), iy, iz.wrapping_add(1));
-    let n011 = hash3(ix, iy.wrapping_add(1), iz.wrapping_add(1));
-    let n111 = hash3(ix.wrapping_add(1), iy.wrapping_add(1), iz.wrapping_add(1));
+    let [n000, n100, n010, n110, n001, n101, n011, n111] = corners([ix, iy, iz]);
 
     let nx00 = lerp(n000, n100, u.x);
     let nx10 = lerp(n010, n110, u.x);
@@ -168,18 +198,30 @@ pub fn value_noise3(p: Vec3) -> f32 {
     lerp(nxy0, nxy1, u.z)
 }
 
-/// 2D fractional Brownian motion in approximately [0.0, 1.0].
-pub fn fbm2(mut p: Vec2, octaves: u32) -> f32 {
+/// Smooth 3D value noise in [0.0, 1.0].
+#[inline]
+pub fn value_noise3(p: Vec3) -> f32 {
+    noise3(p, corners3)
+}
+
+/// Sums octaves of noise with halving amplitudes and normalizes the result.
+#[inline]
+fn fbm<P>(
+    mut p: P,
+    octaves: usize,
+    noise: impl Fn(usize, &P) -> f32,
+    next: impl Fn(P) -> P,
+) -> f32 {
     let mut sum = 0.0;
     let mut amp = 0.5;
     let mut norm = 0.0;
-    for _ in 0..octaves {
+    for octave in 0..octaves {
         if amp == 0.0 {
             break;
         }
-        sum += amp * value_noise2(p);
+        sum += amp * noise(octave, &p);
         norm += amp;
-        p = Vec2::new(p.x * 1.62 - p.y * 1.21, p.x * 1.21 + p.y * 1.62);
+        p = next(p);
         amp *= 0.5;
     }
     if norm > 0.0 {
@@ -189,24 +231,93 @@ pub fn fbm2(mut p: Vec2, octaves: u32) -> f32 {
     }
 }
 
+#[inline]
+fn next_octave2(p: Vec2) -> Vec2 {
+    Vec2::new(p.x * 1.62 - p.y * 1.21, p.x * 1.21 + p.y * 1.62)
+}
+
+#[inline]
+fn next_octave3(p: Vec3) -> Vec3 {
+    p * 2.03 + Vec3::new(13.7, -7.3, 5.1)
+}
+
+/// 2D fractional Brownian motion in approximately [0.0, 1.0].
+pub fn fbm2(p: Vec2, octaves: u32) -> f32 {
+    fbm(p, octaves as usize, |_, p| value_noise2(*p), next_octave2)
+}
+
 /// 3D fractional Brownian motion in approximately [0.0, 1.0].
-pub fn fbm3(mut p: Vec3, octaves: u32) -> f32 {
-    let mut sum = 0.0;
-    let mut amp = 0.5;
-    let mut norm = 0.0;
-    for _ in 0..octaves {
-        if amp == 0.0 {
-            break;
+pub fn fbm3(p: Vec3, octaves: u32) -> f32 {
+    fbm(p, octaves as usize, |_, p| value_noise3(*p), next_octave3)
+}
+
+/// The last lattice cell visited in one octave and the values at its corners.
+#[derive(Debug, Clone)]
+struct CellMemo<const D: usize, const N: usize>(Cell<([i32; D], [f32; N])>);
+
+impl<const D: usize, const N: usize> CellMemo<D, N> {
+    #[inline]
+    fn corners(&self, cell: [i32; D], compute: impl FnOnce([i32; D]) -> [f32; N]) -> [f32; N] {
+        let (last, values) = self.0.get();
+        if last == cell {
+            return values;
         }
-        sum += amp * value_noise3(p);
-        norm += amp;
-        p = p * 2.03 + Vec3::new(13.7, -7.3, 5.1);
-        amp *= 0.5;
+        let values = compute(cell);
+        self.0.set((cell, values));
+        values
     }
-    if norm > 0.0 {
-        sum / norm
-    } else {
-        0.0
+}
+
+/// [fbm2] for coherent points, such as the steps along one ray. Each octave
+/// remembers its last lattice cell and hashes the corners again only on leaving it.
+///
+/// Corner values depend on nothing but the cell, so [Self::sample] returns the bits
+/// of [fbm2] for any query order. Keep one memo per ray or task, not in the scene.
+/// Points that usually change cell between queries are faster with [fbm2].
+///
+/// ```
+/// use symplect3d::{glam::Vec2, math::{fbm2, Fbm2Memo}};
+///
+/// let memo = Fbm2Memo::<3>::new();
+/// for i in 0..100 {
+///     let p = Vec2::new(i as f32 * 0.07, 2.5);
+///     assert_eq!(memo.sample(p).to_bits(), fbm2(p, 3).to_bits());
+/// }
+/// ```
+#[derive(Debug, Clone)]
+pub struct Fbm2Memo<const OCTAVES: usize>([CellMemo<2, 4>; OCTAVES]);
+
+impl<const OCTAVES: usize> Fbm2Memo<OCTAVES> {
+    #[inline]
+    pub fn new() -> Self {
+        Self([const { CellMemo(Cell::new(([0; 2], corners2([0; 2])))) }; OCTAVES])
+    }
+
+    #[inline]
+    pub fn sample(&self, p: Vec2) -> f32 {
+        let noise = |i: usize, p: &Vec2| noise2(*p, |cell| self.0[i].corners(cell, corners2));
+        fbm(p, OCTAVES, noise, next_octave2)
+    }
+}
+
+impl<const OCTAVES: usize> Default for Fbm2Memo<OCTAVES> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The 3D counterpart of [Fbm2Memo] for neighbouring wind samples on a sheet.
+pub(crate) struct Fbm3Memo<const OCTAVES: usize>([CellMemo<3, 8>; OCTAVES]);
+
+impl<const OCTAVES: usize> Fbm3Memo<OCTAVES> {
+    pub(crate) const fn new() -> Self {
+        Self([const { CellMemo(Cell::new(([0; 3], corners3([0; 3])))) }; OCTAVES])
+    }
+
+    #[inline]
+    pub(crate) fn sample(&self, p: Vec3) -> f32 {
+        let noise = |i: usize, p: &Vec3| noise3(*p, |cell| self.0[i].corners(cell, corners3));
+        fbm(p, OCTAVES, noise, next_octave3)
     }
 }
 
@@ -245,11 +356,19 @@ impl Vec3SoA {
 
     /// Borrow disjoint component slices for a block of particles at a time.
     pub(crate) fn blocks_mut(&mut self) -> impl Iterator<Item = [&mut [f32]; 3]> {
-        const BLOCK: usize = 256;
-        self.x
-            .chunks_mut(BLOCK)
-            .zip(self.y.chunks_mut(BLOCK))
-            .zip(self.z.chunks_mut(BLOCK))
+        self.chunks_mut(0, 256)
+    }
+
+    /// Disjoint component slices of `len` items each, beginning at item `start`.
+    pub(crate) fn chunks_mut(
+        &mut self,
+        start: usize,
+        len: usize,
+    ) -> impl Iterator<Item = [&mut [f32]; 3]> {
+        self.x[start..]
+            .chunks_mut(len)
+            .zip(self.y[start..].chunks_mut(len))
+            .zip(self.z[start..].chunks_mut(len))
             .map(|((x, y), z)| [x, y, z])
     }
 
@@ -306,6 +425,82 @@ mod tests {
         assert_eq!(smoothstep(1.0, 1.0, 1.0), 1.0);
         assert_eq!(smoothstep(1.0, 1.0, 0.5), 0.0);
         assert_eq!(smoothstep(1.0, 0.0, 0.25), 0.84375);
+    }
+
+    #[test]
+    fn cells_match_the_standard_floor_at_every_magnitude() {
+        // Sweep all finite exponents, then the neighbours of integers and of the limits.
+        let sweep = (0..f32::INFINITY.to_bits())
+            .step_by(9_973)
+            .map(f32::from_bits);
+        let seams = [
+            0.0,
+            1.0,
+            2.0,
+            255.0,
+            8_388_607.0,
+            8_388_608.0,
+            2_147_483_648.0,
+        ]
+        .into_iter()
+        .flat_map(|v: f32| {
+            let bits = v.to_bits();
+            [bits.saturating_sub(1), bits, bits + 1].map(f32::from_bits)
+        });
+        for v in sweep.chain(seams).chain([f32::MAX]) {
+            for x in [v, -v] {
+                let floor = x.floor();
+                assert_eq!(split_cell(x), (floor as i32, x - floor), "{x:e}");
+            }
+        }
+    }
+
+    #[test]
+    fn noise_bits_never_change() {
+        // Noise uses only exactly rounded operations, so v0.1.0 fixed these bits
+        // for every platform. A new value here changes every existing render.
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        for i in 0..4096 {
+            let s = i as f32 - 2048.0;
+            for v in [
+                fbm2(Vec2::new(s * 0.37, 91.0 - s * 1.13), 4),
+                fbm3(Vec3::new(s * 0.29, s * -0.71, 17.5 + s * 0.053), 4),
+            ] {
+                for b in v.to_bits().to_le_bytes() {
+                    hash = (hash ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+                }
+            }
+        }
+        assert_eq!(hash, 0x9dde_133f_3d9c_dd4d);
+    }
+
+    #[test]
+    fn memo_matches_plain_noise_bits_for_any_query_order() {
+        let memo = Fbm2Memo::<4>::new();
+        let check = |p: Vec2| {
+            assert_eq!(memo.sample(p).to_bits(), fbm2(p, 4).to_bits(), "{p}");
+        };
+        // Start in the preset origin cell, then step coherently across many cells.
+        for i in 0..3000 {
+            check(Vec2::new(0.013, -0.007) * i as f32);
+        }
+        // Unrelated points, revisits, saturated cells and invalid input.
+        for i in 0..3000 {
+            check((Vec2::new(hash2(i, 0), hash2(i, 1)) - Vec2::splat(0.5)) * 400.0);
+            check(Vec2::ZERO);
+        }
+        for v in [
+            f32::MAX,
+            -f32::MAX,
+            3e9,
+            -3e9,
+            f32::NAN,
+            f32::INFINITY,
+            -0.0,
+        ] {
+            check(Vec2::splat(v));
+            check(Vec2::new(0.3, v));
+        }
     }
 
     #[test]

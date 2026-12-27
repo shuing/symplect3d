@@ -20,14 +20,17 @@ pub use glam;
 pub mod audio;
 pub mod backend;
 pub mod camera;
+pub mod cloth;
 pub mod color;
 pub mod field;
+pub mod leaf;
 pub mod material;
 pub mod math;
 pub mod qa;
 pub mod render;
 pub mod scenes;
 pub mod sdf;
+pub mod subsurface;
 
 /// Compiles the library example in every README, so the documentation cannot go stale.
 #[cfg(doctest)]

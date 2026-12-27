@@ -25,6 +25,18 @@ impl SdfSample {
             other
         }
     }
+
+    /// Union with an expensive field whose distance is at least `lower_bound`
+    /// at this point. Supply a conservative bound including any displacement.
+    /// Like [Self::union], this keeps the first surface on a tie.
+    #[inline]
+    pub fn union_bounded(self, lower_bound: f32, sample: impl FnOnce() -> Self) -> Self {
+        if self.dist <= lower_bound {
+            self
+        } else {
+            self.union(sample())
+        }
+    }
 }
 
 /// Ray-geometry intersection record shared identically by Beauty and Clay passes.
@@ -89,13 +101,43 @@ pub fn sd_torus_y(p: Vec3, r_major: f32, r_minor: f32) -> f32 {
     (qx * qx + p.y * p.y).sqrt() - r_minor
 }
 
+/// Distance to a thin leaf in the XZ plane. Two arcs meet in a point at `half_length` on
+/// either side of the X axis and are `half_width` away from it in the middle. The width
+/// must not exceed the length.
+#[inline]
+pub fn sd_leaf_y(p: Vec3, half_length: f32, half_width: f32, half_thickness: f32) -> f32 {
+    let (x, z) = (p.x.abs(), p.z.abs());
+    // The center of each arc lies this far behind the axis.
+    let behind = (half_length - half_width) * (half_length + half_width) / (2.0 * half_width);
+    let outline = if (x - half_length) * behind > z * half_length {
+        let past = x - half_length;
+        (past * past + z * z).sqrt()
+    } else {
+        let across = z + behind;
+        (x * x + across * across).sqrt() - (behind + half_width)
+    };
+    let side = p.y.abs() - half_thickness;
+    let (out, up) = (outline.max(0.0), side.max(0.0));
+    outline.max(side).min(0.0) + (out * out + up * up).sqrt()
+}
+
 /// Polynomial smooth minimum for organic blends (snow drifts, rock seams).
 #[inline]
 pub fn op_smooth_union(d1: f32, d2: f32, k: f32) -> f32 {
-    if k <= 0.0 || !k.is_finite() {
-        return d1.min(d2);
+    // Surfaces farther apart than k do not blend. This includes open space, whose infinite
+    // distance would turn the blend into NaN.
+    let gap = d2 - d1;
+    let blends = gap.abs() < k && k.is_finite();
+    if !blends {
+        return if d1 <= d2 {
+            d1
+        } else if d2 < d1 {
+            d2
+        } else {
+            f32::NAN
+        };
     }
-    let h = (0.5 + 0.5 * (d2 - d1) / k).clamp(0.0, 1.0);
+    let h = 0.5 + 0.5 * gap / k;
     d2 * (1.0 - h) + d1 * h - k * h * (1.0 - h)
 }
 
@@ -154,6 +196,16 @@ pub fn estimate_normal<F>(p: Vec3, eps: f32, sdf: &F) -> Vec3
 where
     F: Fn(Vec3) -> SdfSample,
 {
+    checked_normal(p, eps, sdf).unwrap_or(Vec3::Y)
+}
+
+/// Like [estimate_normal], but let physics kernels reject a non-finite gradient
+/// instead of resolving contact against an arbitrary plane.
+#[inline]
+pub(crate) fn checked_normal<F>(p: Vec3, eps: f32, sdf: &F) -> Option<Vec3>
+where
+    F: Fn(Vec3) -> SdfSample,
+{
     let k0 = Vec3::new(1.0, -1.0, -1.0);
     let k1 = Vec3::new(-1.0, -1.0, 1.0);
     let k2 = Vec3::new(-1.0, 1.0, -1.0);
@@ -163,11 +215,61 @@ where
         + k2 * sdf(p + k2 * eps).dist
         + k3 * sdf(p + k3 * eps).dist;
     let len = n.length();
-    if len.is_finite() && len > 1e-8 {
-        n / len
+    if !len.is_finite() {
+        None
+    } else if len > 1e-8 {
+        Some(n / len)
     } else {
-        Vec3::Y
+        Some(Vec3::Y)
     }
+}
+
+/// Unit normal and mean curvature at `p` from five SDF evaluations. The curvature is `1/r`
+/// on a sphere and `1/(2r)` on a cylinder of radius `r`, and negative in hollows. It needs a
+/// true distance field. With an `eps` of 5% of the radius the error is about 3%.
+#[inline]
+pub fn normal_and_curvature<F>(p: Vec3, eps: f32, sdf: &F) -> (Vec3, f32)
+where
+    F: Fn(Vec3) -> SdfSample,
+{
+    let corners = [
+        Vec3::new(1.0, -1.0, -1.0),
+        Vec3::new(-1.0, -1.0, 1.0),
+        Vec3::new(-1.0, 1.0, -1.0),
+        Vec3::new(1.0, 1.0, 1.0),
+    ];
+    let center = sdf(p).dist;
+    let mut gradient = Vec3::ZERO;
+    let mut excess = 0.0;
+    for corner in corners {
+        let dist = sdf(p + corner * eps).dist;
+        gradient += corner * dist;
+        excess += dist - center;
+    }
+    // The gradient cancels in this sum and leaves 2 eps² times the Laplacian, which is
+    // twice the mean curvature.
+    (gradient.normalize_or(Vec3::Y), excess / (4.0 * eps * eps))
+}
+
+/// Length of the straight path from the surface point `p` along the unit vector `dir` to the
+/// far side of the body, at most `max_length`. It is zero if `dir` points outward.
+/// Steps are at least `min_step` long, so thinner gaps can be missed.
+pub fn path_inside<F>(p: Vec3, dir: Vec3, max_length: f32, min_step: f32, sdf: F) -> f32
+where
+    F: Fn(Vec3) -> SdfSample,
+{
+    let (mut start, mut depth, mut t) = (0.0, 0.0, min_step);
+    while t < max_length {
+        let dist = sdf(p + dir * t).dist;
+        if dist >= 0.0 {
+            // Interpolate the crossing, or thin parts would show the steps as bands.
+            let share = depth / (depth + dist).max(f32::MIN_POSITIVE);
+            return start + (t - start) * share;
+        }
+        (start, depth) = (t, -dist);
+        t += depth.max(min_step);
+    }
+    max_length
 }
 
 /// Soft shadow visibility factor in [0, 1] using cone-marching against an SDF.
@@ -212,9 +314,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bounded_union_skips_only_fields_that_cannot_win() {
+        let first = SdfSample::new(-0.25, 1);
+        for bound in [first.dist, 0.0] {
+            let kept = first.union_bounded(bound, || panic!("unnecessary SDF evaluation"));
+            assert_eq!(kept.surface_id, first.surface_id);
+            assert_eq!(kept.dist.to_bits(), first.dist.to_bits());
+        }
+        // A loose or unknown bound requires an exact comparison, including ties.
+        for bound in [-1.0, f32::NAN] {
+            for distance in [-0.5, -0.25, 0.25] {
+                let other = SdfSample::new(distance, 2);
+                let expected = first.union(other);
+                let actual = first.union_bounded(bound, || other);
+                assert_eq!(actual.surface_id, expected.surface_id);
+                assert_eq!(actual.dist.to_bits(), expected.dist.to_bits());
+            }
+        }
+    }
+
+    #[test]
     fn degenerate_blends_and_invalid_trace_ranges() {
         assert_eq!(op_smooth_union(0.1, 0.1, 0.0), 0.1);
         assert_eq!(op_smooth_union(0.1, -0.2, -1.0), -0.2);
+        assert_eq!(op_smooth_union(f32::INFINITY, 0.3, 0.1), 0.3);
+        assert_eq!(op_smooth_union(0.3, f32::INFINITY, 0.1), 0.3);
+        assert_eq!(
+            op_smooth_union(f32::INFINITY, f32::INFINITY, 0.1),
+            f32::INFINITY
+        );
+        assert!(op_smooth_union(f32::NAN, 0.3, 0.1).is_nan());
+        assert!(op_smooth_union(0.3, f32::NAN, 0.1).is_nan());
         assert_eq!(sd_tapered_cylinder_y(Vec3::ZERO, 1.0, 0.5, 0.0), 0.0);
         let ray = Ray::new(Vec3::ZERO, Vec3::Z);
         let inside = |_| SdfSample::new(-1.0, 3);
@@ -251,6 +381,94 @@ mod tests {
         // Beside the wall the perpendicular distance is exact.
         let d = sd_tapered_cylinder_y(Vec3::new(1.0, 0.5, 0.0), 1.0, 0.0, 1.0);
         assert!((d - 0.5 * std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn leaf_distance_matches_the_nearest_point_of_its_outline() {
+        for (length, width) in [(0.06_f32, 0.007), (0.05, 0.03), (1.0, 1.0)] {
+            // Walk along the arc from the middle to the tip.
+            let radius = (length * length + width * width) / (2.0 * width);
+            let arc: Vec<_> = (0..=4000)
+                .map(|i| {
+                    let x = length * i as f32 / 4000.0;
+                    Vec2::new(x, (radius * radius - x * x).sqrt() - (radius - width))
+                })
+                .collect();
+            for (i, j) in (0..25).flat_map(|i| (0..25).map(move |j| (i, j))) {
+                let q = Vec2::new(i as f32 * length, j as f32 * width) / 12.0;
+                let nearest = arc.iter().map(|p| p.distance(q)).fold(f32::MAX, f32::min);
+                let inside =
+                    q.x < length && q.y < (radius * radius - q.x * q.x).sqrt() - (radius - width);
+                let expected = if inside { -nearest } else { nearest };
+                // A thick slab leaves only the outline.
+                for (sx, sz) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0)] {
+                    let p = Vec3::new(q.x * sx, 0.0, q.y * sz);
+                    let d = sd_leaf_y(p, length, width, 9.0);
+                    assert!((d - expected).abs() < 2e-3 * length, "{p}: {d}, {expected}");
+                }
+            }
+            // Above the blade the distance is exact as well.
+            let above = Vec3::new(0.0, 0.3 * length, 0.0);
+            let d = sd_leaf_y(above, length, width, 0.1 * length);
+            assert!((d - 0.2 * length).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn smooth_union_keeps_the_bits_of_the_plain_formula() {
+        for k in [0.02_f32, 0.1, 0.35, 3.0] {
+            for i in 0..=4000 {
+                let d1 = (i % 37) as f32 * 0.013 - 0.2;
+                let d2 = d1 + (i as f32 / 2000.0 - 1.0) * 1.5 * k;
+                let h = (0.5 + 0.5 * (d2 - d1) / k).clamp(0.0, 1.0);
+                let expected = d2 * (1.0 - h) + d1 * h - k * h * (1.0 - h);
+                let actual = op_smooth_union(d1, d2, k);
+                assert_eq!(actual.to_bits(), expected.to_bits(), "{d1} {d2} {k}");
+            }
+        }
+    }
+
+    #[test]
+    fn curvature_and_inner_path_of_simple_bodies() {
+        let direction = Vec3::new(0.48, 0.6, 0.64);
+        for radius in [0.004, 0.05, 2.0] {
+            let ball = |p| SdfSample::new(sd_sphere(p, radius), 1);
+            let (normal, curvature) =
+                normal_and_curvature(direction * radius, 0.05 * radius, &ball);
+            assert!((normal - direction).length() < 1e-2);
+            assert!(
+                (curvature * radius - 1.0).abs() < 0.04,
+                "{}",
+                curvature * radius
+            );
+            let hollow = |p| SdfSample::new(-sd_sphere(p, radius), 1);
+            let (_, inward) = normal_and_curvature(direction * radius, 0.05 * radius, &hollow);
+            assert!((inward + curvature).abs() * radius < 1e-3);
+
+            let tube = |p| SdfSample::new(sd_cylinder_y(p, radius, 10.0 * radius), 1);
+            let side = Vec3::new(0.6, 0.0, 0.8) * radius;
+            let (_, curvature) = normal_and_curvature(side, 0.05 * radius, &tube);
+            assert!(
+                (curvature * radius - 0.5).abs() < 0.02,
+                "{}",
+                curvature * radius
+            );
+
+            for cosine in [0.1_f32, 0.5, 1.0] {
+                let inward = Vec3::new((1.0 - cosine * cosine).sqrt(), 0.0, -cosine);
+                let limit = 10.0 * radius;
+                let top = Vec3::Z * radius;
+                let path = path_inside(top, inward, limit, 0.02 * radius, ball);
+                assert!(
+                    (path / radius - 2.0 * cosine).abs() < 0.01,
+                    "{}",
+                    path / radius
+                );
+                assert_eq!(path_inside(top, -inward, limit, 0.02 * radius, ball), 0.0);
+                let capped = path_inside(top, inward, 0.1 * radius, 0.02 * radius, ball);
+                assert_eq!(capped, 0.1 * radius);
+            }
+        }
     }
 
     #[test]

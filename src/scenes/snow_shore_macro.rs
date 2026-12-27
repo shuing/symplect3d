@@ -6,9 +6,9 @@
 use glam::{Vec2, Vec3};
 
 use crate::camera::Camera;
-use crate::field::WaveField;
+use crate::field::{WaveField, WaveHeight};
 use crate::material::{snow_material, wet_sand_material, LightingRig, Material};
-use crate::math::{fbm2, lerp, smoothstep, Ray};
+use crate::math::{fbm2, lerp, smoothstep, Fbm2Memo, Ray};
 use crate::render::Scene;
 use crate::sdf::{op_smooth_union, sd_sphere, sphere_trace, Hit, SdfSample};
 
@@ -16,6 +16,15 @@ const SURF_SNOW: u16 = 10;
 const SURF_WET_SAND: u16 = 11;
 const SURF_ROCK: u16 = 12;
 const SURF_WATER: u16 = 13;
+
+/// Noise cells shared by the steps of one ray. Most steps are far shorter than
+/// a cell of the low-frequency ground, so they can skip its hashes.
+#[derive(Default)]
+struct RayNoise {
+    undulation: Fbm2Memo<3>,
+    ridge: Fbm2Memo<4>,
+    ripple: Fbm2Memo<{ WaveHeight::RIPPLE_OCTAVES }>,
+}
 
 /// Procedural snow-dusted shoreline scene with breaking waves and distant mountains.
 pub struct SnowShoreMacroScene {
@@ -52,11 +61,11 @@ impl SnowShoreMacroScene {
 
     /// Ground height profile: gently sloping snow-dusted shore on x < 0, wet sand near x = 0, water on x > 0.
     #[inline]
-    fn ground_height(&self, xz: Vec2) -> f32 {
+    fn ground_height(&self, xz: Vec2, noise: &RayNoise) -> f32 {
         let slope = -0.11 * xz.x;
-        let undul = (fbm2(xz * 0.28, 3) - 0.5) * 0.38;
+        let undul = (noise.undulation.sample(xz * 0.28) - 0.5) * 0.38;
         let distant_peaks = if xz.y > 16.0 {
-            let ridge = fbm2(xz * 0.045 + Vec2::new(4.2, -1.7), 4);
+            let ridge = noise.ridge.sample(xz * 0.045 + Vec2::new(4.2, -1.7));
             smoothstep(16.0, 48.0, xz.y) * ridge * 11.5
         } else {
             0.0
@@ -64,19 +73,28 @@ impl SnowShoreMacroScene {
         slope + undul + distant_peaks
     }
 
-    fn eval_sdf(&self, p: Vec3, time_sec: f32) -> SdfSample {
+    fn eval_sdf(&self, p: Vec3, time_sec: f32, noise: &RayNoise) -> SdfSample {
         let xz = Vec2::new(p.x, p.z);
-        let gh = self.ground_height(xz);
+        let gh = self.ground_height(xz, noise);
         let d_ground = (p.y - gh) * 0.65;
 
-        // Coastal boulders partially buried in snow & wet sand
-        let r1 =
-            sd_sphere(p - Vec3::new(-1.8, gh + 0.12, 5.2), 0.72) + (fbm2(xz * 2.5, 2) - 0.5) * 0.12;
-        let r2 =
-            sd_sphere(p - Vec3::new(-0.7, gh + 0.05, 7.6), 0.52) + (fbm2(xz * 3.1, 2) - 0.5) * 0.09;
-        let d_rocks = r1.min(r2);
-
-        let d_land = op_smooth_union(d_ground, d_rocks, 0.18);
+        // Centered fBM displaces each sphere by at most half its noise scale.
+        // Use the full scale as a conservative margin. Beyond the blend the
+        // smooth union is exactly ground and the rock ID cannot win either.
+        const BLEND: f32 = 0.18;
+        const NOISE_1: f32 = 0.12;
+        const NOISE_2: f32 = 0.09;
+        let r1 = sd_sphere(p - Vec3::new(-1.8, gh + 0.12, 5.2), 0.72);
+        let r2 = sd_sphere(p - Vec3::new(-0.7, gh + 0.05, 7.6), 0.52);
+        let rock_bound = (r1 - NOISE_1).min(r2 - NOISE_2);
+        let d_rocks = if rock_bound - d_ground >= BLEND {
+            rock_bound
+        } else {
+            let a = r1 + (fbm2(xz * 2.5, 2) - 0.5) * NOISE_1;
+            let b = r2 + (fbm2(xz * 3.1, 2) - 0.5) * NOISE_2;
+            a.min(b)
+        };
+        let d_land = op_smooth_union(d_ground, d_rocks, BLEND);
         let land_id = if d_rocks < d_ground + 0.06 {
             SURF_ROCK
         } else if p.y > 0.22 {
@@ -85,13 +103,16 @@ impl SnowShoreMacroScene {
             SURF_WET_SAND
         };
 
-        // Water plane with procedural shoreline swell
-        let wh = self.waves.height(xz, time_sec);
-        let d_water = (p.y - wh) * 0.75;
-
         let land = SdfSample::new(d_land, land_id);
-        let water = SdfSample::new(d_water, SURF_WATER);
-        land.union(water)
+        let water_distance = |height| (p.y - height) * 0.75;
+        if land.dist <= water_distance(self.waves.max_height()) {
+            return land;
+        }
+        let wave = self.waves.height_sample(xz, time_sec);
+        land.union_bounded(water_distance(wave.upper_bound()), || {
+            let height = wave.evaluate(|p| noise.ripple.sample(p));
+            SdfSample::new(water_distance(height), SURF_WATER)
+        })
     }
 }
 
@@ -114,8 +135,9 @@ impl Scene for SnowShoreMacroScene {
     fn trace_primary(&self, ray: &Ray, time_sec: f32) -> Option<Hit> {
         // Shallow rays can spend hundreds of short steps skimming a wave
         // before reaching a distant ridge. Early exit still handles close hits.
+        let noise = RayNoise::default();
         sphere_trace(ray, 0.08, 95.0, 1024, 1.5e-3, |p| {
-            self.eval_sdf(p, time_sec)
+            self.eval_sdf(p, time_sec, &noise)
         })
     }
 
@@ -175,6 +197,60 @@ impl Scene for SnowShoreMacroScene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Evaluate every noise octave at every point, as before culling and memos.
+    fn unculled(scene: &SnowShoreMacroScene, p: Vec3, t: f32) -> SdfSample {
+        let xz = Vec2::new(p.x, p.z);
+        let peaks = if p.z > 16.0 {
+            let ridge = fbm2(xz * 0.045 + Vec2::new(4.2, -1.7), 4);
+            smoothstep(16.0, 48.0, p.z) * ridge * 11.5
+        } else {
+            0.0
+        };
+        let gh = -0.11 * p.x + (fbm2(xz * 0.28, 3) - 0.5) * 0.38 + peaks;
+        let ground = (p.y - gh) * 0.65;
+        let a =
+            sd_sphere(p - Vec3::new(-1.8, gh + 0.12, 5.2), 0.72) + (fbm2(xz * 2.5, 2) - 0.5) * 0.12;
+        let b =
+            sd_sphere(p - Vec3::new(-0.7, gh + 0.05, 7.6), 0.52) + (fbm2(xz * 3.1, 2) - 0.5) * 0.09;
+        let rocks = a.min(b);
+        let id = if rocks < ground + 0.06 {
+            SURF_ROCK
+        } else if p.y > 0.22 {
+            SURF_SNOW
+        } else {
+            SURF_WET_SAND
+        };
+        let land = SdfSample::new(op_smooth_union(ground, rocks, 0.18), id);
+        land.union(SdfSample::new(
+            (p.y - scene.waves.height(xz, t)) * 0.75,
+            SURF_WATER,
+        ))
+    }
+
+    #[test]
+    fn culling_and_memos_preserve_distance_bits_and_materials_across_seams() {
+        let mut scene = SnowShoreMacroScene::new();
+        let noise = RayNoise::default();
+        for (t, amplitude) in [(0.0, 0.14), (4.25, -0.31), (13.0, 0.0)] {
+            scene.waves.amplitude = amplitude;
+            for ix in -16..=8 {
+                let x = ix as f32 * 0.2;
+                for z in [4.4, 5.2, 5.95, 7.0, 7.6, 8.2, 18.0, 45.0] {
+                    let xz = Vec2::new(x, z);
+                    let ground = scene.ground_height(xz, &noise);
+                    let water = scene.waves.height(xz, t);
+                    for y in [ground - 0.1, ground, ground + 0.8, water, 0.22, 1.35] {
+                        let p = Vec3::new(x, y, z);
+                        let expected = unculled(&scene, p, t);
+                        let actual = scene.eval_sdf(p, t, &noise);
+                        assert_eq!(actual.surface_id, expected.surface_id, "{p} at {t}");
+                        assert_eq!(actual.dist.to_bits(), expected.dist.to_bits(), "{p} at {t}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn grazing_rays_reach_the_surface_beyond_the_first_wave() {

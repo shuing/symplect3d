@@ -4,7 +4,7 @@
 use glam::{Vec2, Vec3};
 
 use crate::backend::{ComputeBackend, CpuRayonBackend};
-use crate::math::{fbm2, fbm3, smoothstep, Vec3SoA};
+use crate::math::{fbm2, fbm3, smoothstep, Fbm3Memo, Vec3SoA};
 
 /// Time-evolving 3D wind velocity field with synoptic drift and turbulent gusts.
 #[derive(Debug, Clone, Copy)]
@@ -19,17 +19,37 @@ impl WindField {
     /// Evaluates the instantaneous wind vector at world position p and time t (seconds).
     #[inline]
     pub fn sample(&self, p: Vec3, t: f32) -> Vec3 {
+        self.sampler(t, |_, p| fbm3(p, 2))(p)
+    }
+
+    /// Fix the time in seconds for a batch of nearby points. Pass `wind.at_time(t)`
+    /// to [Cloth::step_with](crate::cloth::Cloth::step_with) to compute the gust once
+    /// and reuse lattice corners between vertices. This gives the same bits as
+    /// [Self::sample] for any query order. For scattered points use [Self::sample].
+    pub fn at_time(self, t: f32) -> impl Fn(Vec3) -> Vec3 + Send + Sync {
+        // One memo per velocity component on each worker. Corners depend only on
+        // integer coordinates, so they can be shared across frames and wind fields.
+        thread_local! {
+            static NOISE: [Fbm3Memo<2>; 3] = const { [const { Fbm3Memo::new() }; 3] };
+        }
+        self.sampler(t, |c, p| NOISE.with(|memo| memo[c].sample(p)))
+    }
+
+    #[inline]
+    fn sampler(self, t: f32, noise: impl Fn(usize, Vec3) -> f32) -> impl Fn(Vec3) -> Vec3 {
         let phase = t * self.gust_frequency_hz * std::f32::consts::TAU;
         let gust =
             0.55 * phase.sin() + 0.30 * (phase * 1.73 + 1.1).sin() + 0.15 * (phase * 3.1).cos();
-        let turb_p = p * self.turbulence_scale - self.base_velocity * (t * 0.15);
-        let nx = fbm3(turb_p, 2) * 2.0 - 1.0;
-        let ny = fbm3(turb_p + Vec3::new(11.3, 4.7, -8.1), 2) * 2.0 - 1.0;
-        let nz = fbm3(turb_p + Vec3::new(-5.2, 17.1, 3.4), 2) * 2.0 - 1.0;
+        let offset = self.base_velocity * (t * 0.15);
         let dir = self.base_velocity.normalize_or_zero();
-        self.base_velocity
-            + dir * (gust * self.gust_amplitude)
-            + Vec3::new(nx, ny * 0.35, nz) * (0.35 * self.gust_amplitude)
+        let velocity = self.base_velocity + dir * (gust * self.gust_amplitude);
+        move |p| {
+            let turb_p = p * self.turbulence_scale - offset;
+            let nx = noise(0, turb_p) * 2.0 - 1.0;
+            let ny = noise(1, turb_p + Vec3::new(11.3, 4.7, -8.1)) * 2.0 - 1.0;
+            let nz = noise(2, turb_p + Vec3::new(-5.2, 17.1, 3.4)) * 2.0 - 1.0;
+            velocity + Vec3::new(nx, ny * 0.35, nz) * (0.35 * self.gust_amplitude)
+        }
     }
 
     /// Wind speed at the origin relative to the base speed, clamped to [0.2, 2.5].
@@ -51,6 +71,32 @@ pub struct WaveField {
     pub direction: Vec2,
 }
 
+/// The swell is cheap to evaluate. Defer the three octaves of ripple noise
+/// until we know that the water can affect the surface at this point.
+pub(crate) struct WaveHeight {
+    swell: f32,
+    amplitude: f32,
+    ripple_coord: Vec2,
+}
+
+impl WaveHeight {
+    const RIPPLE_SCALE: f32 = 0.35;
+    pub(crate) const RIPPLE_OCTAVES: usize = 3;
+
+    #[inline]
+    pub(crate) fn upper_bound(&self) -> f32 {
+        // Centered fBM is in [-0.5, 0.5]. Leave headroom for rounding.
+        self.swell + self.amplitude.abs() * Self::RIPPLE_SCALE
+    }
+
+    /// Pass [fbm2] or an equivalent memo with [Self::RIPPLE_OCTAVES] octaves.
+    #[inline]
+    pub(crate) fn evaluate(&self, fbm: impl FnOnce(Vec2) -> f32) -> f32 {
+        let ripple = (fbm(self.ripple_coord) - 0.5) * self.amplitude * Self::RIPPLE_SCALE;
+        self.swell + ripple
+    }
+}
+
 impl WaveField {
     #[inline]
     fn phase(&self, xz: Vec2, t: f32) -> (Vec2, f32, f32) {
@@ -63,13 +109,29 @@ impl WaveField {
     /// Surface elevation without evaluating the foam texture during ray marching.
     #[inline]
     pub fn height(&self, xz: Vec2, t: f32) -> f32 {
+        self.height_sample(xz, t)
+            .evaluate(|p| fbm2(p, WaveHeight::RIPPLE_OCTAVES as u32))
+    }
+
+    /// No crest rises above this height at any point or time.
+    #[inline]
+    pub(crate) fn max_height(&self) -> f32 {
+        // Both swells and the ripple reach 0.65 + 0.25 + 0.175 of the amplitude.
+        self.amplitude.abs() * 1.25
+    }
+
+    #[inline]
+    pub(crate) fn height_sample(&self, xz: Vec2, t: f32) -> WaveHeight {
         let (d, k, swell_sin) = self.phase(xz, t);
         let phase2 = xz.dot(Vec2::new(d.x * 0.85 - d.y * 0.52, d.x * 0.52 + d.y * 0.85))
             * (k * 1.65)
             - t * self.speed * k * 1.25;
         let swell = self.amplitude * (0.65 * swell_sin + 0.25 * phase2.sin());
-        let ripple = (fbm2(xz * 1.4 - d * (t * 0.6), 3) - 0.5) * self.amplitude * 0.35;
-        swell + ripple
+        WaveHeight {
+            swell,
+            amplitude: self.amplitude,
+            ripple_coord: xz * 1.4 - d * (t * 0.6),
+        }
     }
 
     /// Foam intensity in [0, 1] for surface shading.
@@ -105,12 +167,27 @@ impl CloudField {
         }
         let h = (p.y - self.base_altitude) / (self.top_altitude - self.base_altitude);
         let height_profile = smoothstep(0.0, 0.18, h) * (1.0 - smoothstep(0.62, 1.0, h));
+        // Both noise terms lie in [0, 1]. Skip each one that cannot lift the
+        // density above zero, leaving headroom for rounding.
+        const HEADROOM: f32 = 1e-4;
+        let threshold = 1.0 - self.coverage;
+        if height_profile - threshold < -HEADROOM {
+            return 0.0;
+        }
         let advect = wind.base_velocity * (t * 0.65);
         let q = (p - advect) * 0.018;
-        let base = fbm3(q, 4);
+        let body = fbm3(q, 4) * height_profile - threshold;
+        if body < -HEADROOM {
+            return 0.0;
+        }
         let detail = fbm3(q * 2.7 + Vec3::new(0.0, t * 0.03, 0.0), 2);
-        let raw = base * height_profile - (1.0 - self.coverage) - 0.18 * (1.0 - detail);
-        (raw.max(0.0) * self.density_scale.max(0.0)).min(1.5)
+        let raw = body - 0.18 * (1.0 - detail);
+        // Empty air stays empty at any scale, including an infinite one.
+        if raw > 0.0 {
+            (raw * self.density_scale.max(0.0)).min(1.5)
+        } else {
+            0.0
+        }
     }
 }
 
@@ -227,6 +304,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fixed_time_wind_matches_direct_samples_even_when_fields_are_interleaved() {
+        let wind = WindField {
+            base_velocity: Vec3::new(1.5, 0.0, 0.4),
+            gust_amplitude: 0.8,
+            gust_frequency_hz: 0.5,
+            turbulence_scale: 1.5,
+        };
+        let other = WindField {
+            base_velocity: Vec3::ZERO,
+            turbulence_scale: 12.0,
+            ..wind
+        };
+        let bits = |v: Vec3| v.to_array().map(f32::to_bits);
+        for t in [0.0, 0.25, 19.0] {
+            let a = wind.at_time(t);
+            let b = other.at_time(-t);
+            let nearby = (-500..500).map(|i| Vec3::new(0.003, 0.002, -0.005) * i as f32);
+            for p in nearby.chain([Vec3::ZERO, Vec3::splat(3e9), Vec3::splat(f32::MAX)]) {
+                let expected = bits(wind.sample(p, t));
+                assert_eq!(bits(a(p)), expected);
+                assert_eq!(bits(b(-p)), bits(other.sample(-p, -t)));
+                assert_eq!(bits(a(p)), expected);
+            }
+        }
+    }
+
+    #[test]
     fn wind_and_particles_evolve_deterministically() {
         let wind = WindField {
             base_velocity: Vec3::new(6.0, 0.0, 1.5),
@@ -298,6 +402,71 @@ mod tests {
             assert_eq!(cloud.density(Vec3::Y * y, &wind, 0.0), 0.0);
         }
         assert!((0.0..=1.5).contains(&cloud.density(Vec3::Y * 1.25, &wind, 1.0)));
+        // An infinite scale saturates the cloud without filling the clear air.
+        let solid = CloudField {
+            coverage: 0.62,
+            density_scale: f32::INFINITY,
+            ..cloud
+        };
+        let mut seen = [false; 2];
+        for i in 0..2000 {
+            let p = Vec3::new(i as f32 * 3.1, 1.0 + i as f32 * 0.00025, i as f32 * -1.7);
+            let thin = CloudField {
+                density_scale: 1e-3,
+                ..solid
+            };
+            let filled = thin.density(p, &wind, 0.0) > 0.0;
+            let expected = if filled { 1.5 } else { 0.0 };
+            assert_eq!(solid.density(p, &wind, 0.0), expected, "{p}");
+            seen[usize::from(filled)] = true;
+        }
+        assert_eq!(seen, [true; 2]);
+    }
+
+    #[test]
+    fn skipped_cloud_noise_never_changes_the_density_bits() {
+        let wind = WindField {
+            base_velocity: Vec3::new(9.5, 0.0, 2.5),
+            gust_amplitude: 3.5,
+            gust_frequency_hz: 0.28,
+            turbulence_scale: 0.08,
+        };
+        let (mut empty, mut filled) = (0, 0);
+        for coverage in [-0.2, 0.0, 0.38, 0.62, 1.0, 1.3, f32::NAN] {
+            let cloud = CloudField {
+                base_altitude: 22.0,
+                top_altitude: 58.0,
+                coverage,
+                density_scale: 0.32,
+            };
+            for i in 0..4000 {
+                let s = i as f32;
+                let p = Vec3::new(s * 1.7 - 3000.0, 22.0 + s * 0.009, s * -0.9);
+                let t = s * 0.01;
+                // Evaluate every octave, as before culling.
+                let h = (p.y - 22.0) / 36.0;
+                let profile = smoothstep(0.0, 0.18, h) * (1.0 - smoothstep(0.62, 1.0, h));
+                let q = (p - wind.base_velocity * (t * 0.65)) * 0.018;
+                let detail = fbm3(q * 2.7 + Vec3::new(0.0, t * 0.03, 0.0), 2);
+                let raw = fbm3(q, 4) * profile - (1.0 - coverage) - 0.18 * (1.0 - detail);
+                let expected = if h > 0.0 && h < 1.0 {
+                    (raw.max(0.0) * 0.32).min(1.5)
+                } else {
+                    0.0
+                };
+                let actual = cloud.density(p, &wind, t);
+                assert_eq!(actual.to_bits(), expected.to_bits(), "{p}, {coverage}");
+                if actual > 0.0 {
+                    filled += 1;
+                } else {
+                    empty += 1;
+                }
+            }
+        }
+        assert!(
+            empty > 4000 && filled > 4000,
+            "{empty} empty, {filled} filled"
+        );
     }
 
     #[test]

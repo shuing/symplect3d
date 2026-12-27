@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use glam::Vec3;
 use symplect3d::backend::{BackendCapabilities, ComputeBackend, CpuRayonBackend};
 use symplect3d::camera::Camera;
-use symplect3d::field::ParticleField;
+use symplect3d::field::{ParticleField, WindField};
 use symplect3d::math::Ray;
 use symplect3d::render::{try_render_dual, RenderConfig, Scene};
 use symplect3d::scenes::BuiltinScene;
@@ -141,7 +141,7 @@ impl ComputeBackend for Serial {
 }
 
 #[test]
-fn a_minimal_custom_backend_reproduces_rayon_exactly() {
+fn serial_and_rayon_renders_match_bit_for_bit_across_thread_counts() {
     let cfg = RenderConfig {
         width: 32,
         height: 18,
@@ -149,22 +149,71 @@ fn a_minimal_custom_backend_reproduces_rayon_exactly() {
         ..CFG
     };
     for scene in BuiltinScene::all().iter().map(BuiltinScene::build) {
-        let a = try_render_dual(scene.as_ref(), &CpuRayonBackend, cfg).unwrap();
-        let b = try_render_dual(scene.as_ref(), &Serial, cfg).unwrap();
-        assert_eq!(a.geometry_hash, b.geometry_hash);
-        assert!(a.beauty.rgb == b.beauty.rgb && a.clay.rgb == b.clay.rgb);
+        let expected = try_render_dual(scene.as_ref(), &Serial, cfg).unwrap();
+        for threads in [1, 2, 4] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            let actual = pool
+                .install(|| try_render_dual(scene.as_ref(), &CpuRayonBackend, cfg))
+                .unwrap();
+            let case = format!("{} with {threads} threads", scene.name());
+            assert_eq!(actual.geometry_hash, expected.geometry_hash, "{case}");
+            // The public hash quantizes depth to 0.1 mm. Compare the raw bits too.
+            assert_eq!(actual.geometry.len(), expected.geometry.len(), "{case}");
+            for (i, (a, b)) in actual.geometry.iter().zip(&expected.geometry).enumerate() {
+                assert_eq!(a.surface_id, b.surface_id, "{case}, pixel {i}");
+                assert_eq!(a.depth.to_bits(), b.depth.to_bits(), "{case}, pixel {i}");
+            }
+            assert!(actual.beauty.rgb == expected.beauty.rgb, "Beauty: {case}");
+            assert!(actual.clay.rgb == expected.clay.rgb, "Clay: {case}");
+        }
     }
+}
 
-    let mut a = ParticleField::with_capacity(700);
+/// Advances 40 turbulent steps and returns the raw bits of every component.
+fn particle_bits(backend: &impl ComputeBackend) -> Vec<u32> {
+    let wind = WindField {
+        base_velocity: Vec3::new(9.5, 0.0, 2.5),
+        gust_amplitude: 3.5,
+        gust_frequency_hz: 0.28,
+        turbulence_scale: 0.08,
+    };
+    // Two full blocks and a partial one.
+    let mut field = ParticleField::with_capacity(700);
     for i in 0..700 {
-        a.push(Vec3::X * i as f32, Vec3::Y, 0.01);
+        let i = i as f32;
+        field.push(
+            Vec3::new(i * 0.37, 9.0, i * -0.11),
+            Vec3::Y * 0.01 * i,
+            0.01,
+        );
     }
-    let mut b = a.clone();
-    let drag = |p: Vec3, v: Vec3| p * 0.1 - v * 0.3;
-    a.step_with(&CpuRayonBackend, 0.25, drag).unwrap();
-    b.step_with(&Serial, 0.25, drag).unwrap();
-    assert!((0..700).all(|i| a.positions.get(i) == b.positions.get(i)));
-    assert!((0..700).all(|i| a.velocities.get(i) == b.velocities.get(i)));
+    for step in 0..40 {
+        let t = step as f32 / 30.0;
+        let snow = |p: Vec3, v: Vec3| Vec3::NEG_Y * 9.81 + (wind.sample(p, t) - v) * 0.8;
+        field.step_with(backend, 1.0 / 30.0, snow).unwrap();
+    }
+    [field.positions, field.velocities]
+        .into_iter()
+        .flat_map(|v| [v.x, v.y, v.z].concat())
+        .map(f32::to_bits)
+        .collect()
+}
+
+#[test]
+fn serial_and_rayon_particles_match_bit_for_bit_across_thread_counts() {
+    let expected = particle_bits(&Serial);
+    assert_eq!(expected.len(), 4200);
+    for threads in [1, 2, 4] {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        let actual = pool.install(|| particle_bits(&CpuRayonBackend));
+        assert!(actual == expected, "{threads} threads");
+    }
 }
 
 #[test]

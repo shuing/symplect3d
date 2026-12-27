@@ -85,18 +85,23 @@ impl LightingRig {
 
         let direct = (diffuse + spec) * self.sun_color * ndl * shadow;
 
-        // Hemispherical sky + ground bounce
-        let sky_w = (n.y * 0.5 + 0.5).clamp(0.0, 1.0);
-        let ambient_light = self
-            .ground_bounce
-            .lerp(self.sky_horizon.lerp(self.sky_zenith, 0.4), sky_w);
-        let ambient = mat.albedo * ambient_light * (0.38 * ao);
+        let ambient = self.ambient(mat.albedo, n, ao);
 
         // Subtle grazing specular sky reflection (crucial for wet sand & porcelain insulators)
         let r_dir = (-v).reflect(n);
         let sky_refl = self.sample_sky(r_dir) * fresnel * (1.0 - mat.roughness).powi(2) * 0.55;
 
         direct + ambient + sky_refl
+    }
+
+    /// Hemispherical sky and ground bounce for a unit normal.
+    #[inline]
+    pub(crate) fn ambient(&self, albedo: Vec3, normal: Vec3, ao: f32) -> Vec3 {
+        let sky_w = (normal.y * 0.5 + 0.5).clamp(0.0, 1.0);
+        let ambient_light = self
+            .ground_bounce
+            .lerp(self.sky_horizon.lerp(self.sky_zenith, 0.4), sky_w);
+        albedo * ambient_light * (0.38 * ao)
     }
 
     /// Evaluates opaque neutral-grey Clay luminance (scalar only, guaranteeing 0 chroma offset).

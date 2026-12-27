@@ -4,7 +4,7 @@
 //! cylindrical transformer, and wind-swaying power lines
 //! silhouetted against dramatic advected sunset cumulus clouds.
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 
 use crate::camera::{Camera, OrbitTrajectory};
 use crate::field::{CloudField, WindField};
@@ -23,6 +23,83 @@ const SURF_TRANSFORMER: u16 = 4;
 const SURF_WIRE: u16 = 5;
 const SPAN: f32 = 13.8;
 const END_DROP: f32 = 1.10;
+const ANCHOR_RISE: f32 = 0.18;
+const ANCHOR_Z: f32 = 0.14;
+const MID_DROP: f32 = 0.62;
+const WIRE_X: f32 = 0.95;
+const WIRE_RADIUS: f32 = 0.011;
+/// Largest wire sway in meters, at the upper limit of the gust envelope.
+const MAX_SWAY: f32 = 0.09 * 2.5;
+// Allow 1 mm for roundoff in distance and projection calculations at this scale.
+const BOUND_MARGIN: f32 = 0.001;
+
+/// Distance to a centered box in the maximum norm. It never exceeds the signed
+/// distance to a shape inside the box, whether `p` lies inside or outside.
+#[inline]
+fn box_bound(p: Vec3, half: Vec3) -> f32 {
+    (p.abs() - half).max_element() - BOUND_MARGIN
+}
+
+// All four pin cores and skirts fit within 8 cm of the row axis in Y and Z.
+#[inline]
+fn pin_row_bound(row: Vec3) -> f32 {
+    row.y.abs().max(row.z.abs()) - (0.08 + BOUND_MARGIN)
+}
+
+#[inline]
+fn pin_row_distance(row: Vec3) -> f32 {
+    let mut dist = f32::INFINITY;
+    for ix in [-0.95f32, -0.38, 0.38, 0.95] {
+        let ip = Vec3::new(row.x - ix, row.y, row.z);
+        let core = sd_cylinder_y(ip, 0.042, 0.08);
+        let skirt = sd_torus_y(ip - Vec3::Y * 0.02, 0.052, 0.016);
+        dist = dist.min(core.min(skirt));
+    }
+    dist
+}
+
+/// X and Y offset of a wire from its crossarm at depth `z`, constant past the ends.
+#[inline]
+fn wire_offset(z: f32, sway: f32) -> Vec2 {
+    const MID: f32 = 0.5 * SPAN;
+    let forward = z > ANCHOR_Z;
+    let mid_x = if forward { sway } else { sway * -0.85 };
+    if z.abs() < MID {
+        let end = if forward { MID } else { -MID };
+        let s = (z - ANCHOR_Z) / (end - ANCHOR_Z);
+        Vec2::new(mid_x * s, ANCHOR_RISE - (ANCHOR_RISE + MID_DROP) * s)
+    } else {
+        let s = ((z.abs() - MID) / MID).min(1.0);
+        Vec2::new(mid_x * (1.0 - s), -MID_DROP - (END_DROP - MID_DROP) * s)
+    }
+}
+
+/// Along z a wire moves at most 0.119 m in Y and 0.034 m in X per meter. Its distance
+/// is therefore at least the gap at the same depth over sqrt(1 + 0.119^2 + 0.034^2).
+#[inline]
+fn wire_bound(p: Vec3, ix: f32, arm_y: f32, sway: f32) -> f32 {
+    // A stronger sway is steeper. An invalid one must reach the exact distance.
+    if sway.is_nan() || sway.abs() > MAX_SWAY {
+        return f32::NEG_INFINITY;
+    }
+    let gap = Vec2::new(p.x - ix, p.y - arm_y) - wire_offset(p.z, sway);
+    gap.length() * 0.99 - (WIRE_RADIUS + BOUND_MARGIN)
+}
+
+#[inline]
+fn wire_distance(p: Vec3, ix: f32, arm_y: f32, sway: f32) -> f32 {
+    let anchor = Vec3::new(ix, arm_y + ANCHOR_RISE, ANCHOR_Z);
+    let far_pos = Vec3::new(ix, arm_y - END_DROP, SPAN);
+    let far_neg = Vec3::new(ix, arm_y - END_DROP, -SPAN);
+    let mid_pos = Vec3::new(ix + sway, arm_y - MID_DROP, SPAN * 0.5);
+    let mid_neg = Vec3::new(ix - sway * 0.85, arm_y - MID_DROP, -SPAN * 0.5);
+
+    let w1 = sd_capsule(p, anchor, mid_pos, WIRE_RADIUS);
+    let w2 = sd_capsule(p, mid_pos, far_pos, WIRE_RADIUS);
+    let w3 = sd_capsule(p, anchor, mid_neg, WIRE_RADIUS);
+    let w4 = sd_capsule(p, mid_neg, far_neg, WIRE_RADIUS);
+    w1.min(w2).min(w3).min(w4)
+}
 
 /// Weathered utility pole + wind-driven sunset volumetric clouds.
 pub struct SunsetPoleCloudsScene {
@@ -91,77 +168,78 @@ impl SunsetPoleCloudsScene {
             SURF_POLE,
         ));
 
-        // Two steel crossarms + diagonal braces
+        // Each group fits in one box, so most steps skip all of its shapes.
         for arm_y in [8.95f32, 7.85f32] {
+            // Steel bar and two insulators on the far poles
             let end_arm = remote - Vec3::Y * (arm_y - END_DROP);
-            let bar = sd_box(end_arm + Vec3::Y * 0.16, Vec3::new(1.10, 0.045, 0.05));
-            let pin = sd_cylinder_y(
-                Vec3::new(end_arm.x.abs() - 0.95, end_arm.y + 0.06, end_arm.z),
-                0.055,
-                0.08,
-            );
-            res = res
-                .union(SdfSample::new(bar, SURF_STEEL))
-                .union(SdfSample::new(pin, SURF_INSULATOR));
-            let d_arm = sd_box(
-                p - Vec3::new(0.0, arm_y, 0.14),
-                Vec3::new(1.15, 0.045, 0.045),
-            );
-            res = res.union(SdfSample::new(d_arm, SURF_STEEL));
+            let end_box = Vec3::new(1.10, 0.1125, 0.055);
+            res = res.union_bounded(box_bound(end_arm + Vec3::Y * 0.0925, end_box), || {
+                let bar = sd_box(end_arm + Vec3::Y * 0.16, Vec3::new(1.10, 0.045, 0.05));
+                let pin = sd_cylinder_y(
+                    Vec3::new(end_arm.x.abs() - 0.95, end_arm.y + 0.06, end_arm.z),
+                    0.055,
+                    0.08,
+                );
+                SdfSample::new(bar, SURF_STEEL).union(SdfSample::new(pin, SURF_INSULATOR))
+            });
 
-            // Diagonal struts
-            let b_l = sd_capsule(
-                p,
-                Vec3::new(-0.62, arm_y - 0.02, 0.14),
-                Vec3::new(-0.08, arm_y - 0.58, 0.04),
-                0.018,
-            );
-            let b_r = sd_capsule(
-                p,
-                Vec3::new(0.62, arm_y - 0.02, 0.14),
-                Vec3::new(0.08, arm_y - 0.58, 0.04),
-                0.018,
-            );
-            res = res.union(SdfSample::new(b_l.min(b_r), SURF_STEEL));
-
-            // Ceramic pin insulators with ribbed skirts
-            for ix in [-0.95f32, -0.38, 0.38, 0.95] {
-                let ip = p - Vec3::new(ix, arm_y + 0.12, 0.14);
-                let core = sd_cylinder_y(ip, 0.042, 0.08);
-                let skirt = sd_torus_y(ip - Vec3::new(0.0, 0.02, 0.0), 0.052, 0.016);
-                res = res.union(SdfSample::new(core.min(skirt), SURF_INSULATOR));
-            }
+            // Steel crossarm, diagonal struts and ceramic pin insulators
+            let arm_box = Vec3::new(1.15, 0.40, 0.094);
+            let arm_bound = box_bound(p - Vec3::new(0.0, arm_y - 0.199, 0.115), arm_box);
+            res = res.union_bounded(arm_bound, || {
+                let d_arm = sd_box(
+                    p - Vec3::new(0.0, arm_y, 0.14),
+                    Vec3::new(1.15, 0.045, 0.045),
+                );
+                let b_l = sd_capsule(
+                    p,
+                    Vec3::new(-0.62, arm_y - 0.02, 0.14),
+                    Vec3::new(-0.08, arm_y - 0.58, 0.04),
+                    0.018,
+                );
+                let b_r = sd_capsule(
+                    p,
+                    Vec3::new(0.62, arm_y - 0.02, 0.14),
+                    Vec3::new(0.08, arm_y - 0.58, 0.04),
+                    0.018,
+                );
+                let row = p - Vec3::new(0.0, arm_y + 0.12, 0.14);
+                SdfSample::new(d_arm.min(b_l.min(b_r)), SURF_STEEL)
+                    .union_bounded(pin_row_bound(row), || {
+                        SdfSample::new(pin_row_distance(row), SURF_INSULATOR)
+                    })
+            });
         }
 
         // Cylindrical pole-mounted transformer with mounting bracket
-        let tp = p - Vec3::new(-0.36, 6.55, 0.02);
-        let body = sd_cylinder_y(tp, 0.24, 0.42);
-        let cap = sd_cylinder_y(tp - Vec3::new(0.0, 0.43, 0.0), 0.26, 0.03);
-        let bracket = sd_box(
-            p - Vec3::new(-0.16, 6.55, 0.02),
-            Vec3::new(0.16, 0.08, 0.08),
-        );
-        res = res.union(SdfSample::new(body.min(cap), SURF_TRANSFORMER));
-        res = res.union(SdfSample::new(bracket, SURF_STEEL));
+        let transformer_box = Vec3::new(0.31, 0.44, 0.26);
+        let transformer_bound = box_bound(p - Vec3::new(-0.31, 6.57, 0.02), transformer_box);
+        res = res.union_bounded(transformer_bound, || {
+            let tp = p - Vec3::new(-0.36, 6.55, 0.02);
+            let body = sd_cylinder_y(tp, 0.24, 0.42);
+            let cap = sd_cylinder_y(tp - Vec3::new(0.0, 0.43, 0.0), 0.26, 0.03);
+            let bracket = sd_box(
+                p - Vec3::new(-0.16, 6.55, 0.02),
+                Vec3::new(0.16, 0.08, 0.08),
+            );
+            SdfSample::new(body.min(cap), SURF_TRANSFORMER)
+                .union(SdfSample::new(bracket, SURF_STEEL))
+        });
 
-        // Piecewise linear wires attached to insulators
-        for &(arm_y, ix) in &[
-            (8.95f32, -0.95f32),
-            (8.95, 0.95),
-            (7.85, -0.95),
-            (7.85, 0.95),
-        ] {
-            let anchor = Vec3::new(ix, arm_y + 0.18, 0.14);
-            let far_pos = Vec3::new(ix, arm_y - END_DROP, SPAN);
-            let far_neg = Vec3::new(ix, arm_y - END_DROP, -SPAN);
-            let mid_pos = Vec3::new(ix + sway, arm_y - 0.62, SPAN * 0.5);
-            let mid_neg = Vec3::new(ix - sway * 0.85, arm_y - 0.62, -SPAN * 0.5);
-
-            let w1 = sd_capsule(p, anchor, mid_pos, 0.011);
-            let w2 = sd_capsule(p, mid_pos, far_pos, 0.011);
-            let w3 = sd_capsule(p, anchor, mid_neg, 0.011);
-            let w4 = sd_capsule(p, mid_neg, far_neg, 0.011);
-            res = res.union(SdfSample::new(w1.min(w2).min(w3).min(w4), SURF_WIRE));
+        // Piecewise linear wires attached to insulators. All share one material, so
+        // their order is free. The nearest one first lets the others be skipped.
+        // A height of 8.4 m is halfway between the crossarms.
+        let q = Vec2::new(p.x, p.y) - wire_offset(p.z, sway);
+        let ix = WIRE_X.copysign(q.x);
+        let (near, far) = if q.y > 8.4 {
+            (8.95, 7.85)
+        } else {
+            (7.85, 8.95)
+        };
+        for (arm_y, ix) in [(near, ix), (far, ix), (near, -ix), (far, -ix)] {
+            res = res.union_bounded(wire_bound(p, ix, arm_y, sway), || {
+                SdfSample::new(wire_distance(p, ix, arm_y, sway), SURF_WIRE)
+            });
         }
 
         res
@@ -185,14 +263,13 @@ impl SunsetPoleCloudsScene {
         let sun_dot = ray.dir.dot(self.lighting.sun_dir).clamp(-1.0, 1.0);
         let phase = lerp(0.55, 1.75, smoothstep(-0.3, 0.95, sun_dot));
 
+        let density = |p| self.clouds.density(p, &self.wind, time_sec);
         for i in 0..steps {
             let t = t_base + (i as f32 + 0.5) * dt;
             let p = ray.at(t);
-            let d = self.clouds.density(p, &self.wind, time_sec);
+            let d = density(p);
             if d > 0.002 {
-                let d_sun =
-                    self.clouds
-                        .density(p + self.lighting.sun_dir * 4.5, &self.wind, time_sec);
+                let d_sun = density(p + self.lighting.sun_dir * 4.5);
                 let beer = (-d_sun * 2.4).exp();
                 let warm_lit = self.lighting.sun_color * (0.55 * beer * phase);
                 let cool_shadow = Vec3::new(0.11, 0.16, 0.34) * (1.0 - beer * 0.6);
@@ -286,6 +363,189 @@ impl Scene for SunsetPoleCloudsScene {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::math::hash2;
+
+    // Every shape of v0.1.0 without bounds, as the reference for culling.
+    fn unculled(p: Vec3, sway: f32) -> SdfSample {
+        // Tapered concrete pole (y = 0..10.2 m)
+        let mut res = SdfSample::new(sd_tapered_cylinder_y(p, 0.18, 0.115, 10.2), SURF_POLE);
+
+        // The two far ends of each span also need a support when visible in the orbit.
+        let remote = Vec3::new(p.x, p.y, p.z.abs() - SPAN);
+        res = res.union(SdfSample::new(
+            sd_tapered_cylinder_y(remote, 0.16, 0.11, 8.6),
+            SURF_POLE,
+        ));
+
+        // Two steel crossarms + diagonal braces
+        for arm_y in [8.95f32, 7.85f32] {
+            let end_arm = remote - Vec3::Y * (arm_y - END_DROP);
+            let bar = sd_box(end_arm + Vec3::Y * 0.16, Vec3::new(1.10, 0.045, 0.05));
+            let pin = sd_cylinder_y(
+                Vec3::new(end_arm.x.abs() - 0.95, end_arm.y + 0.06, end_arm.z),
+                0.055,
+                0.08,
+            );
+            res = res
+                .union(SdfSample::new(bar, SURF_STEEL))
+                .union(SdfSample::new(pin, SURF_INSULATOR));
+            let d_arm = sd_box(
+                p - Vec3::new(0.0, arm_y, 0.14),
+                Vec3::new(1.15, 0.045, 0.045),
+            );
+            res = res.union(SdfSample::new(d_arm, SURF_STEEL));
+
+            // Diagonal struts
+            let b_l = sd_capsule(
+                p,
+                Vec3::new(-0.62, arm_y - 0.02, 0.14),
+                Vec3::new(-0.08, arm_y - 0.58, 0.04),
+                0.018,
+            );
+            let b_r = sd_capsule(
+                p,
+                Vec3::new(0.62, arm_y - 0.02, 0.14),
+                Vec3::new(0.08, arm_y - 0.58, 0.04),
+                0.018,
+            );
+            res = res.union(SdfSample::new(b_l.min(b_r), SURF_STEEL));
+
+            // Ceramic pin insulators with ribbed skirts
+            for ix in [-0.95f32, -0.38, 0.38, 0.95] {
+                let ip = p - Vec3::new(ix, arm_y + 0.12, 0.14);
+                let core = sd_cylinder_y(ip, 0.042, 0.08);
+                let skirt = sd_torus_y(ip - Vec3::new(0.0, 0.02, 0.0), 0.052, 0.016);
+                res = res.union(SdfSample::new(core.min(skirt), SURF_INSULATOR));
+            }
+        }
+
+        // Cylindrical pole-mounted transformer with mounting bracket
+        let tp = p - Vec3::new(-0.36, 6.55, 0.02);
+        let body = sd_cylinder_y(tp, 0.24, 0.42);
+        let cap = sd_cylinder_y(tp - Vec3::new(0.0, 0.43, 0.0), 0.26, 0.03);
+        let bracket = sd_box(
+            p - Vec3::new(-0.16, 6.55, 0.02),
+            Vec3::new(0.16, 0.08, 0.08),
+        );
+        res = res.union(SdfSample::new(body.min(cap), SURF_TRANSFORMER));
+        res = res.union(SdfSample::new(bracket, SURF_STEEL));
+
+        // Piecewise linear wires attached to insulators
+        for &(arm_y, ix) in &[
+            (8.95f32, -0.95f32),
+            (8.95, 0.95),
+            (7.85, -0.95),
+            (7.85, 0.95),
+        ] {
+            let anchor = Vec3::new(ix, arm_y + 0.18, 0.14);
+            let far_pos = Vec3::new(ix, arm_y - END_DROP, SPAN);
+            let far_neg = Vec3::new(ix, arm_y - END_DROP, -SPAN);
+            let mid_pos = Vec3::new(ix + sway, arm_y - 0.62, SPAN * 0.5);
+            let mid_neg = Vec3::new(ix - sway * 0.85, arm_y - 0.62, -SPAN * 0.5);
+
+            let w1 = sd_capsule(p, anchor, mid_pos, 0.011);
+            let w2 = sd_capsule(p, mid_pos, far_pos, 0.011);
+            let w3 = sd_capsule(p, anchor, mid_neg, 0.011);
+            let w4 = sd_capsule(p, mid_neg, far_neg, 0.011);
+            res = res.union(SdfSample::new(w1.min(w2).min(w3).min(w4), SURF_WIRE));
+        }
+
+        res
+    }
+
+    #[test]
+    fn culling_preserves_distance_bits_and_materials_around_every_shape() {
+        let scene = SunsetPoleCloudsScene::new();
+        let mut seen = [0; 6];
+        let mut check = |p: Vec3, sway: f32| {
+            let expected = unculled(p, sway);
+            let actual = scene.eval_sdf(p, sway);
+            assert_eq!(actual.surface_id, expected.surface_id, "{p}, sway {sway}");
+            assert_eq!(
+                actual.dist.to_bits(),
+                expected.dist.to_bits(),
+                "{p}, sway {sway}"
+            );
+            seen[usize::from(expected.surface_id)] += 1;
+        };
+        // Centers and half-extents of the near arms, far arms, transformer and scene.
+        for (center, half) in [
+            (Vec3::new(0.0, 8.75, 0.115), Vec3::new(1.3, 0.6, 0.3)),
+            (Vec3::new(0.0, 7.65, 0.115), Vec3::new(1.3, 0.6, 0.3)),
+            (Vec3::new(0.0, 7.75, SPAN), Vec3::new(1.3, 0.3, 0.2)),
+            (Vec3::new(0.0, 6.65, -SPAN), Vec3::new(1.3, 0.3, 0.2)),
+            (Vec3::new(-0.31, 6.57, 0.02), Vec3::new(0.5, 0.6, 0.4)),
+            (Vec3::new(0.0, 5.7, 0.0), Vec3::new(9.0, 5.7, 14.0)),
+        ] {
+            for i in 0..12_000 {
+                let u = Vec3::new(hash2(i, 0), hash2(i, 1), hash2(i, 2)) * 2.0 - Vec3::ONE;
+                check(center + half * u, [-0.225, 0.0, 0.225][i as usize % 3]);
+            }
+        }
+        assert!(seen[1..].iter().all(|&n| n > 200), "{seen:?}");
+    }
+
+    #[test]
+    fn pin_and_wire_bounds_never_exceed_exact_distances() {
+        assert!(SunsetPoleCloudsScene::new()
+            .eval_sdf(Vec3::ZERO, f32::NAN)
+            .dist
+            .is_nan());
+        // Include the core caps, skirt, wire attachments, midpoints and far ends.
+        for x in [-1.175, -0.95, -0.38, 0.0, 0.38, 0.95, 1.175] {
+            for y in [-0.08, 0.0, 0.02, 0.08, 1.0] {
+                for z in [0.0, 0.042, 0.052, 0.068, 4.0] {
+                    let row = Vec3::new(x, y, z);
+                    assert!(pin_row_bound(row) <= pin_row_distance(row), "{row}");
+                }
+            }
+            for (arm_y, ix) in [(8.95, -0.95), (7.85, 0.95)] {
+                for y in [
+                    0.0,
+                    arm_y - END_DROP,
+                    arm_y - 0.62,
+                    arm_y + ANCHOR_RISE,
+                    11.4,
+                ] {
+                    for z in [-SPAN, -0.5 * SPAN, 0.14, 0.5 * SPAN, SPAN] {
+                        let p = Vec3::new(x, y, z);
+                        for sway in [-0.225, 0.0, 0.225] {
+                            let bound = wire_bound(p, ix, arm_y, sway);
+                            assert!(bound <= wire_distance(p, ix, arm_y, sway), "{p} at {sway}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wire_bound_is_conservative_and_tight_throughout_the_scene() {
+        for i in 0..60_000 {
+            let u = Vec3::new(hash2(i, 0), hash2(i, 1), hash2(i, 2)) * 2.0 - Vec3::ONE;
+            // Half of the points lie close to one wire.
+            let p = if i % 2 == 0 {
+                Vec3::new(9.0, 5.7, 14.0) * u + Vec3::Y * 5.7
+            } else {
+                Vec3::new(0.3, 0.8, 14.0) * u + Vec3::new(0.95, 8.4, 0.0)
+            };
+            let sway = MAX_SWAY * (2.0 * hash2(i, 3) - 1.0);
+            let exact = wire_distance(p, 0.95, 8.95, sway);
+            let bound = wire_bound(p, 0.95, 8.95, sway);
+            assert!(bound <= exact, "{p} at {sway}: {bound} exceeds {exact}");
+            // A loose bound would only cost time. Depths past the ends may be loose.
+            if p.z.abs() < SPAN {
+                assert!(exact - bound < 0.02 * exact + 0.002, "{p} at {sway}");
+            }
+        }
+        for sway in [MAX_SWAY * 1.01, f32::INFINITY, f32::NAN] {
+            assert_eq!(wire_bound(Vec3::ZERO, 0.95, 8.95, sway), f32::NEG_INFINITY);
+        }
+        // The scene itself never exceeds the limit.
+        let mut scene = SunsetPoleCloudsScene::new();
+        scene.wind.gust_amplitude = 1e6;
+        assert!((0..900).all(|i| scene.wire_sway(i as f32 / 30.0).abs() <= MAX_SWAY));
+    }
 
     #[test]
     fn grazing_rays_leave_no_holes_in_the_far_pole() {

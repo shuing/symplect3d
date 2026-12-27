@@ -15,7 +15,7 @@ cargo test
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
-python3 -m unittest scripts/test_qa_diagnostics.py
+python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py
 ```
 
 On a shared machine, limit the load with `CARGO_BUILD_JOBS=2` and `RAYON_NUM_THREADS=2`.
@@ -36,6 +36,16 @@ done
 ```
 
 Both reports must show `"pass": true`, `"geometry_parity_mismatch_px": 0` and `"clay_max_chroma_diff": 0`. Look at the images too, because a hole shared by both passes still counts as 0 px parity.
+
+## Performance changes
+
+Build the commit you started from into another directory, then compare both builds. The script fails if any image or report differs between builds, runs or thread counts.
+
+```bash
+python3 scripts/bench.py --baseline /path/to/older/target/release/symplect3d
+```
+
+Keep an optimization only if it lowers the CPU time. If a change alters the output on purpose, say so in the changelog.
 
 ## Invariants to preserve
 

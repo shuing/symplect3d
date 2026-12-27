@@ -12,7 +12,7 @@ use rayon::prelude::*;
 pub enum BackendKind {
     /// Portable multi-core CPU execution via Rayon (available in v0.1.0).
     CpuRayon,
-    /// Vendor-neutral GPU compute via wgpu/WGSL (Metal / Vulkan / DX12 — planned for v0.2.0+).
+    /// Vendor-neutral GPU compute via wgpu/WGSL (Metal / Vulkan / DX12, planned).
     WgpuPlanned,
 }
 
@@ -39,6 +39,9 @@ pub trait ComputeBackend: Send + Sync {
 
     /// Runs a fallible kernel on disjoint items, e.g. borrowed rows of output buffers.
     /// The default is serial. The index always refers to the original item order.
+    /// If several items fail, implementations must return the error with the lowest
+    /// index, so that a failure is as reproducible as the output. Later items may or
+    /// may not have run by then.
     fn try_for_each_mut<T, E, F>(&self, items: &mut [T], kernel: F) -> Result<(), E>
     where
         T: Send,
@@ -87,10 +90,12 @@ impl ComputeBackend for CpuRayonBackend {
         E: Send,
         F: Fn(usize, &mut T) -> Result<(), E> + Sync + Send,
     {
+        // try_for_each would return whichever error a worker happened to reach first.
         items
             .par_iter_mut()
             .enumerate()
-            .try_for_each(|(i, item)| kernel(i, item))
+            .find_map_first(|(i, item)| kernel(i, item).err())
+            .map_or(Ok(()), Err)
     }
 }
 
@@ -110,6 +115,34 @@ mod tests {
         assert_eq!(rows.len(), 16);
         for (i, v) in rows.iter().enumerate() {
             assert_eq!(*v, (i as u32) * 3 + 1);
+        }
+    }
+    #[test]
+    fn the_first_failing_item_decides_the_error_at_any_thread_count() {
+        for threads in [1, 2, 4] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            for _ in 0..50 {
+                let mut items = [0_u32; 512];
+                let result = pool.install(|| {
+                    CpuRayonBackend.try_for_each_mut(&mut items, |i, item| {
+                        *item = 1;
+                        // Hold back the first worker until later items have failed.
+                        if i == 0 {
+                            std::thread::sleep(std::time::Duration::from_micros(200));
+                        }
+                        if i >= 37 {
+                            Err(i)
+                        } else {
+                            Ok(())
+                        }
+                    })
+                });
+                assert_eq!(result, Err(37), "{threads} threads");
+                assert!(items[..=37].iter().all(|&ran| ran == 1));
+            }
         }
     }
 }
