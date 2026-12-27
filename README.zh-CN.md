@@ -30,7 +30,27 @@
 | `cargo test --features wgpu --test gpu` | **8 passed, 0 failed** · 在 lavapipe 和 llvmpipe 上运行，未测试真实 GPU |
 | 风声 · `sunset_pole_clouds` · 3.00 s | `16.0 ms` · 48 kHz / 24-bit / stereo PCM WAV · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
 
-本次实测平台为 Linux x86_64。尚未在 Linux ARM64、macOS 或 Windows 上验证。
+### 在 macOS · Apple Silicon 上的验证 · 2026-12-28 JST
+
+各项检查在 `508a33c` 上运行，耗时在其父提交 `b95e091` 上测量，两者的渲染结果逐字节相同。完整记录见 [issue #8](https://github.com/tuzuminami/symplect3d/issues/8)，包括不同线程数和分辨率下的耗时，以及供比对的校验和。
+
+| 项目 | 这台 Mac 的实测结果 |
+| --- | --- |
+| OS / Kernel | macOS 27.2.1 · `Darwin 27.2.0 arm64` |
+| CPU / GPU / RAM | Apple M3 Pro · 5 个性能核心 + 6 个能效核心 · 14 核 GPU · 18 GB RAM |
+| Rust / Cargo | `1.99.1`，并用 `1.85.1` 再次运行了各项检查 |
+| Python / OpenCV / NumPy | `Python 3.10.11` / `OpenCV 5.1.0` / `NumPy 2.2.6` |
+| `cargo test` | **145 passed, 0 failed** · 103 项库测试 + 26 项集成测试 + 16 项文档测试 |
+| `cargo fmt` / `cargo clippy` / `cargo doc` | 使用 Rust 1.85.1 **PASS** · `-D warnings` (Clippy, rustdoc) |
+| `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py` | **11 passed, 0 failed** |
+| `cargo test --features wgpu --test gpu` | **8 passed, 0 failed** · 通过 Metal 在 Apple M3 Pro 的 GPU 上运行 |
+| 风声 · `sunset_pole_clouds` · 3.00 s | `11.1 ms` · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
+| 冒烟渲染 · `sunset_pole_clouds` | 渲染耗时 `179.6 ms` · CPU 时间 `360.0 ms` |
+| 冒烟渲染 · `snow_shore_macro` | 渲染耗时 `431.7 ms` · CPU 时间 `860.0 ms` |
+
+冒烟渲染的设置与下一节相同。下一节表中的各项 QA 数值在这台 Mac 上全部相同，包括两个场景的 `geometry_hash`。尚未将 PNG 与 Linux 上生成的文件逐字节比较。测量期间，这台 Mac 上还有其他任务在运行。
+
+尚未在 Linux ARM64、Intel Mac 或 Windows 上验证。
 
 ### 冒烟渲染 · 640×360 · 2 个 Rayon 线程
 
@@ -206,7 +226,7 @@ WGPU_BACKEND=vulkan LP_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
   cargo run --release --features wgpu --example gpu_particles -- 20000 20 any
 ```
 
-将 20,000 个粒子推进 20 步后，CPU 和 Mesa 25.0.7 的两种软件驱动在 1、2、4 个线程下都得到相同的状态哈希 `bc81b0a03c94d436`。示例逐位比较位置和速度，包括零的符号位。单线程下每步实际耗时的中位数为 Rust 3.48 ms（10 次）、lavapipe（Vulkan）14.01 ms 和 llvmpipe（OpenGL）13.65 ms（各 5 次，含数据传输）。两种驱动均在 CPU 上运行。真实 GPU 的性能尚未验证。
+将 20,000 个粒子推进 20 步后，CPU 和 Mesa 25.0.7 的两种软件驱动在 1、2、4 个线程下都得到相同的状态哈希 `bc81b0a03c94d436`。示例逐位比较位置和速度，包括零的符号位。单线程下每步实际耗时的中位数为 Rust 3.48 ms（10 次）、lavapipe（Vulkan）14.01 ms 和 llvmpipe（OpenGL）13.65 ms（各 5 次，含数据传输）。两种驱动均在 CPU 上运行。Apple M3 Pro 通过 Metal 也得到相同的哈希。其每步耗时的中位数为 GPU 0.49 ms（含数据传输）、CPU 单线程 3.35 ms（各 10 次，期间有其他任务在运行）。
 
 `ParticleField::step` 每步只计算一次随时间变化的阵风分量，供所有粒子共享。将 20,000 个粒子推进 40 步时，与逐粒子计算相比，1、2、4 个线程下的 CPU 时间中位数降低了 7.5%～8.9%（每种线程数交替运行两个版本，各 7 次）。实际耗时随主机负载波动。
 
