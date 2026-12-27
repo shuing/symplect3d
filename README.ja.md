@@ -24,7 +24,7 @@
 | Rust / Cargo | `rustc 1.85.1` / `cargo 1.85.1` |
 | FFmpeg / FFprobe | `ffmpeg 7.1.6` / `ffprobe 7.1.6` |
 | Python / OpenCV / NumPy | `Python 3.13.5` / `OpenCV 5.1.0` (`opencv-python-headless 5.1.0.95`) / `NumPy 2.5.5` |
-| `CARGO_BUILD_JOBS=2 cargo test` | **166 passed, 0 failed** · ライブラリテスト 118 件 + 統合テスト 29 件 + ドキュメントテスト 19 件 · コンパイル警告 0 件 |
+| `CARGO_BUILD_JOBS=2 cargo test` | **169 passed, 0 failed** · ライブラリテスト 121 件 + 統合テスト 29 件 + ドキュメントテスト 19 件 · コンパイル警告 0 件 |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` (Clippy, rustdoc) |
 | `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py` | **11 passed, 0 failed** |
 | `cargo test --features wgpu --test gpu` | **8 passed, 0 failed** · lavapipe と llvmpipe で実行、実機の GPU は未検証 |
@@ -244,7 +244,8 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 - 幅、高さ、フレーム数、fps、サンプル数には正の整数を指定します。上限は各辺 32,768 px、1 フレーム 67,108,864 画素、1 画素 16,777,216 サンプルです。フレーム番号は 0 始まりで、`u32` の範囲内に収めます。
 - `--duration` は正の有限値で、丸めた結果がステレオ 1 サンプルフレーム以上かつ 32 ビット RIFF の容量内である必要があります。既定値は `--help`、バージョンは `--version` で確認できます。
 - 終了コードは成功が `0`、レンダリング・QA・入出力の失敗が `1`、引数の誤りが `2` です。`| head` などで標準出力が先に閉じても、レンダリングは最後まで続きます。
-- PNG、レポート、WAV は、書き込みが完了した時点で指定の名前になります。失敗や中断があっても不完全なファイルは残らず、以前のファイルがあればそのまま残ります。リンク、デバイス、読み取り専用ディレクトリ内の既存ファイルには、直接書き込みます。プロセスを強制終了すると、出力先に隠しファイル `.symplect3d-*.tmp` が残ることがあります。このファイルは削除して構いません。
+- PNG、レポート、WAV は、書き込みが完了した時点で指定の名前になります。失敗や中断があっても不完全なファイルは残らず、以前のファイルがあればそのまま残ります。プロセスを強制終了すると、出力先に隠しファイル `.symplect3d-*.tmp` が残ることがあります。このファイルは削除して構いません。
+- 既存ファイルを置き換えるとき、権限は引き継がれますが、ACL（アクセス制御リスト）と拡張属性は引き継がれません。リンク、デバイス、ハードリンクが複数あるファイル、所有者やグループが新規ファイルと異なるファイル、読み取り専用ディレクトリ内など置き換えられないファイルには直接書き込みます。この場合は、中断すると不完全な内容が残ることがあります。削除を禁止したディレクトリには、出力ごとに空の `.symplect3d-*.tmp` が残ります。
 
 ### Rust ライブラリとしての利用例
 

@@ -24,7 +24,7 @@
 | Rust / Cargo | `rustc 1.85.1` / `cargo 1.85.1` |
 | FFmpeg / FFprobe | `ffmpeg 7.1.6` / `ffprobe 7.1.6` |
 | Python / OpenCV / NumPy | `Python 3.13.5` / `OpenCV 5.1.0` (`opencv-python-headless 5.1.0.95`) / `NumPy 2.5.5` |
-| `CARGO_BUILD_JOBS=2 cargo test` | **166 passed, 0 failed** · 118 项库测试 + 29 项集成测试 + 19 项文档测试 · 0 编译警告 |
+| `CARGO_BUILD_JOBS=2 cargo test` | **169 passed, 0 failed** · 121 项库测试 + 29 项集成测试 + 19 项文档测试 · 0 编译警告 |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` (Clippy, rustdoc) |
 | `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py` | **11 passed, 0 failed** |
 | `cargo test --features wgpu --test gpu` | **8 passed, 0 failed** · 在 lavapipe 和 llvmpipe 上运行，未测试真实 GPU |
@@ -244,7 +244,8 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 - 宽、高、帧数、帧率与采样数必须为正整数。单边上限为 32,768 px，单帧最多 67,108,864 个像素，每像素最多 16,777,216 次采样。帧号从 0 开始，必须在 `u32` 范围内。
 - `--duration` 必须为有限正数，四舍五入后至少有一个立体声采样帧，并符合 32 位 RIFF 的容量限制。用 `--help` 查看默认值，用 `--version` 查看版本。
 - 退出码 `0` 表示成功，`1` 表示渲染、QA 或读写失败，`2` 表示参数无效。即使 `| head` 等命令提前关闭标准输出，渲染也会继续完成。
-- PNG、报告与 WAV 只有在写入完成后才会以指定的文件名出现。运行失败或中断时不会留下不完整的文件，原有文件也会保留。对于链接、设备以及只读目录中的已有文件，会直接写入。强制结束进程后，输出目录中可能留下隐藏文件 `.symplect3d-*.tmp`，可以直接删除。
+- PNG、报告与 WAV 只有在写入完成后才会以指定的文件名出现。运行失败或中断时不会留下不完整的文件，原有文件也会保留。强制结束进程后，输出目录中可能留下隐藏文件 `.symplect3d-*.tmp`，可以直接删除。
+- 替换已有文件时会保留权限，但不会保留访问控制列表（ACL）和扩展属性。链接、设备、有多个硬链接的文件、所有者或用户组与新建文件不同的文件，以及无法替换的文件（例如位于只读目录中），都会直接写入，因此中断时可能留下不完整的内容。在禁止删除文件的目录中，每个输出都会留下一个空的 `.symplect3d-*.tmp` 文件。
 
 ### Rust 库调用示例
 
