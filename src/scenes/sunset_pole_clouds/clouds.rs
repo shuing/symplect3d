@@ -689,14 +689,13 @@ mod tests {
             different += usize::from(i < 40 && expected != another);
         }
         assert!(different > 10, "{different} skies differ");
-        // Another ray of the same sample.
+        // Another ray of the same sample. Rays of a pinhole camera differ only in direction.
         for (i, id) in ids.iter().enumerate() {
+            let Ray { origin, dir } = rays[(i + 1) % 64];
             for ray in [
-                rays[(i + 1) % 64],
-                Ray {
-                    origin: rays[i].origin + Vec3::X,
-                    ..rays[i]
-                },
+                Ray { origin, dir },
+                Ray { origin, ..rays[i] },
+                Ray { dir, ..rays[i] },
             ] {
                 let expected = bits(scene.shade_sky(&ray, cfg.time_sec()));
                 assert_eq!(bits(skies.shade(&ray, *id)), expected, "{ray:?}");
