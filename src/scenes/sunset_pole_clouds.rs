@@ -332,7 +332,7 @@ struct PoleFrame<'a> {
     scene: &'a SunsetPoleCloudsScene,
     time_sec: f32,
     geometry: PoleGeometry,
-    /// None for a direct query.
+    /// None for a direct query and for extreme scenes, which compute every sky by itself.
     skies: Option<clouds::Skies<'a>>,
 }
 
@@ -678,7 +678,7 @@ impl Scene for SunsetPoleCloudsScene {
 
     fn prepare_frame(&self, cfg: RenderConfig) -> std::io::Result<Box<dyn SceneFrame + '_>> {
         Ok(Box::new(PoleFrame {
-            skies: Some(clouds::Skies::new(self, &cfg)),
+            skies: clouds::Skies::new(self, &cfg),
             ..self.frame(cfg.time_sec())
         }))
     }

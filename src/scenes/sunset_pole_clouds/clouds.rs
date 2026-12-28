@@ -3,17 +3,18 @@
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use glam::{Vec3, Vec4};
+use glam::{Vec3, Vec4, Vec4Swizzles};
 
 use super::{Points, SunsetPoleCloudsScene, CLOUD_SHADOW, CLOUD_STEPS};
-use crate::field::CloudMemo;
 use crate::math::portable::exp;
-use crate::math::Ray;
+use crate::math::{hash3, smoothstep4, Ray};
 use crate::render::{RenderConfig, SampleId};
 use crate::sdf::{lanes_of, Hit};
 
 /// As many samples as the renderer traces together.
 const BATCH: usize = 64;
+/// Four neighboring rays share vector lanes.
+const GROUPS: usize = BATCH / 4;
 
 const NO_RAY: Ray = Ray {
     origin: Vec3::ZERO,
@@ -47,6 +48,102 @@ struct March {
     trans: Vec4,
 }
 
+/// One octave of value noise at four points and the lattice cells that hold them.
+struct Octave {
+    cell: Points,
+    /// The noise at the start of the four edges along X, and its change along them.
+    edges: [[Vec4; 2]; 4],
+}
+
+impl Octave {
+    /// No point lies in these cells.
+    const NOWHERE: Self = Self {
+        cell: [Vec4::INFINITY; 3],
+        edges: [[Vec4::ZERO; 2]; 4],
+    };
+
+    /// The bits of [crate::math::value_noise3] at four finite points.
+    #[inline(always)]
+    fn noise(&mut self, p: &Points) -> Vec4 {
+        let offset = |cell: &Points| [0, 1, 2].map(|axis| p[axis] - cell[axis]);
+        let mut f = offset(&self.cell);
+        // Offsets in a cell are at least 0 and at most the last f32 below 1. Rounding does not
+        // move the offset of a point outside the cell into this range.
+        const LAST: Vec4 = Vec4::splat(1.0 - f32::EPSILON / 2.0);
+        let below = f[0].min(f[1]).min(f[2]);
+        let above = LAST - f[0].max(f[1]).max(f[2]);
+        if below.min(above).min_element() < 0.0 {
+            self.enter(p);
+            f = offset(&self.cell);
+        }
+        let [ux, uy, uz] = f.map(|f| f * f * (3.0 - 2.0 * f));
+        let mix = |a: Vec4, b: Vec4, u: Vec4| a + (b - a) * u;
+        let [a, b, c, d] = [0, 1, 2, 3].map(|i| {
+            let [start, change] = self.edges[i];
+            start + change * ux
+        });
+        mix(mix(a, b, uy), mix(c, d, uy), uz)
+    }
+
+    /// Moves to the cells of four points. Most samples stay in their cells.
+    #[cold]
+    #[inline(never)]
+    fn enter(&mut self, p: &Points) {
+        let cell = p.map(Vec4::floor);
+        let same = |axis: usize| cell[axis].cmpeq(self.cell[axis].wwww());
+        if (same(0) & same(1) & same(2)).all() {
+            // Four rays often follow the one before them into its cell.
+            self.edges = self.edges.map(|edge| edge.map(|v| v.wwww()));
+        } else {
+            let [x, y, z] = cell.map(|axis| axis.to_array().map(|v| v as i32));
+            // One corner of all four cells at a time, so that the compiler can hash them together.
+            let corner = |dx: i32, dy: i32, dz: i32| {
+                let hash = |i: usize| {
+                    let (x, y) = (x[i].wrapping_add(dx), y[i].wrapping_add(dy));
+                    hash3(x, y, z[i].wrapping_add(dz))
+                };
+                Vec4::new(hash(0), hash(1), hash(2), hash(3))
+            };
+            self.edges = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dy, dz)| {
+                let start = corner(0, dy, dz);
+                [start, corner(1, dy, dz) - start]
+            });
+        }
+        self.cell = cell;
+    }
+}
+
+/// The bits of [crate::math::fbm3] at four points whose coordinates stay finite in all octaves.
+#[inline(always)]
+fn fbm(mut p: Points, octaves: &mut [Octave]) -> Vec4 {
+    let (mut sum, mut amplitude, mut norm) = (Vec4::ZERO, 0.5f32, 0.0f32);
+    for octave in octaves {
+        sum += amplitude * octave.noise(&p);
+        norm += amplitude;
+        amplitude *= 0.5;
+        p = [p[0] * 2.03 + 13.7, p[1] * 2.03 + -7.3, p[2] * 2.03 + 5.1];
+    }
+    sum / norm
+}
+
+/// The lattice cells last visited by one step of the march.
+struct Cells {
+    body: [Octave; 4],
+    detail: [Octave; 2],
+}
+
+impl Cells {
+    const NOWHERE: Self = Self {
+        body: [Octave::NOWHERE; 4],
+        detail: [Octave::NOWHERE; 2],
+    };
+}
+
+/// Whether results made from this vector stay finite.
+fn near(v: Vec3) -> bool {
+    v.abs().cmplt(Vec3::splat(1e6)).all()
+}
+
 /// Computes the sky of one prepared frame for a batch of samples. Neighboring rays share most
 /// of the cloud noise, but shading sees one ray at a time. So this runs when the batch is
 /// traced, and the skies wait on the same thread until each sample is shaded.
@@ -56,17 +153,34 @@ pub(super) struct Skies<'a> {
     samples: u32,
     /// Tells this frame from every other one in [AHEAD].
     frame: usize,
+    /// How far the wind has moved the clouds.
+    advect: Vec3,
+    /// From a step to the point that shades it.
+    sunward: Vec3,
 }
 
 impl<'a> Skies<'a> {
-    pub(super) fn new(scene: &'a SunsetPoleCloudsScene, cfg: &RenderConfig) -> Self {
+    /// None if the scene has extreme values.
+    pub(super) fn new(scene: &'a SunsetPoleCloudsScene, cfg: &RenderConfig) -> Option<Self> {
         static FRAMES: AtomicUsize = AtomicUsize::new(1);
-        Self {
+        let time_sec = cfg.time_sec();
+        let advect = scene.wind.base_velocity * (time_sec * 0.65);
+        let sunward = scene.lighting.sun_dir * 4.5;
+        let clouds = &scene.clouds;
+        let usual = [
+            advect,
+            sunward,
+            scene.lighting.sun_color,
+            Vec3::new(clouds.base_altitude, clouds.top_altitude, clouds.coverage),
+        ];
+        (usual.into_iter().all(near) && time_sec < 1e6).then(|| Self {
             scene,
-            time_sec: cfg.time_sec(),
+            time_sec,
             samples: cfg.samples,
             frame: FRAMES.fetch_add(1, Ordering::Relaxed),
-        }
+            advect,
+            sunward,
+        })
     }
 
     /// Different for all samples of a batch, which are consecutive in a row.
@@ -91,7 +205,7 @@ impl<'a> Skies<'a> {
         let mut hazy = [(0, NO_RAY, 0.0, 0.0); BATCH];
         let mut count = 0;
         for ((ray, id), _) in (rays.iter().zip(ids).zip(hits))
-            .filter(|(_, hit)| hit.is_none())
+            .filter(|((ray, _), hit)| hit.is_none() && near(ray.origin) && near(ray.dir))
             .take(BATCH)
         {
             if let Some((start, step)) = self.scene.cloud_steps(ray) {
@@ -100,7 +214,7 @@ impl<'a> Skies<'a> {
             }
         }
         let hazy = &hazy[..count];
-        let mut marches = [March::default(); BATCH / 4];
+        let mut marches = [March::default(); GROUPS];
         let marches = &mut marches[..count.div_ceil(4)];
         for (march, hazy) in marches.iter_mut().zip(hazy.chunks(4)) {
             // The lanes that are left repeat the last ray.
@@ -134,54 +248,100 @@ impl<'a> Skies<'a> {
     /// other. At the same step, neighboring rays mostly sample the same lattice cells.
     fn march(&self, marches: &mut [March]) {
         thread_local! {
-            static CELLS: RefCell<[[CloudMemo; 2]; CLOUD_STEPS]> =
-                const { RefCell::new([const { [const { CloudMemo::new() }; 2] }; CLOUD_STEPS]) };
+            static CELLS: RefCell<[[Cells; 2]; CLOUD_STEPS]> = const {
+                RefCell::new([const { [Cells::NOWHERE; 2] }; CLOUD_STEPS])
+            };
         }
-        let SunsetPoleCloudsScene {
-            wind,
-            clouds,
-            lighting,
-            ..
-        } = self.scene;
-        let density = |p, memo: &mut _| clouds.density_near(p, wind, self.time_sec, memo);
+        if marches.is_empty() {
+            return;
+        }
         let exp = |v: Vec4| Vec4::from_array(v.to_array().map(exp));
-        let sunward = lighting.sun_dir * 4.5;
+        let mut points = [[Vec4::ZERO; 3]; GROUPS];
+        let mut densities = [Vec4::ZERO; GROUPS];
+        let mut dense = [(0, Vec4::ZERO); GROUPS];
         CELLS.with_borrow_mut(|cells| {
             for (i, [on_ray, toward_sun]) in cells.iter_mut().enumerate() {
-                for march in &mut *marches {
-                    // A ray ends when hardly any light is left.
-                    let ended = march.trans.cmplt(const { Vec4::splat(0.04) });
-                    if ended.all() {
-                        continue;
-                    }
+                for (p, march) in points.iter_mut().zip(&*marches) {
                     let t = march.start + (i as f32 + 0.5) * march.step;
-                    let p = [0, 1, 2].map(|axis| march.origin[axis] + march.dir[axis] * t);
-                    let d = density(p, on_ray);
-                    let dense = d.cmpgt(const { Vec4::splat(0.002) }) & !ended;
-                    if !dense.any() {
-                        continue;
-                    }
-                    let d_sun = density([0, 1, 2].map(|axis| p[axis] + sunward[axis]), toward_sun);
+                    *p = [0, 1, 2].map(|axis| march.origin[axis] + march.dir[axis] * t);
+                }
+                self.densities(&points[..marches.len()], on_ray, &mut densities);
+                // Collects the groups in which a ray meets dense clouds. A ray ends when hardly
+                // any light is left. Zero leaves the other rays as they are.
+                let mut count = 0;
+                for (group, march) in marches.iter().enumerate() {
+                    let d = densities[group];
+                    let counts = d.cmpgt(const { Vec4::splat(0.002) })
+                        & march.trans.cmpge(const { Vec4::splat(0.04) });
+                    let d = Vec4::select(counts, d, Vec4::ZERO);
+                    dense[count] = (group, d);
+                    points[count] = [0, 1, 2].map(|axis| points[group][axis] + self.sunward[axis]);
+                    count += usize::from(d.max_element() > 0.0);
+                }
+                self.densities(&points[..count], toward_sun, &mut densities);
+                for (&(group, d), &d_sun) in dense[..count].iter().zip(&densities) {
+                    let march = &mut marches[group];
                     let beer = exp(-d_sun * 2.4);
                     let warm = 0.55 * beer * march.phase;
                     let cool = 1.0 - beer * 0.6;
                     let attenuation = exp(-d * march.step * 0.18);
                     for (axis, light) in march.light.iter_mut().enumerate() {
-                        let lit = lighting.sun_color[axis] * warm + CLOUD_SHADOW[axis] * cool;
-                        let next = *light + march.trans * (lit * (1.0 - attenuation));
-                        *light = Vec4::select(dense, next, *light);
+                        let sun_color = self.scene.lighting.sun_color[axis];
+                        let lit = sun_color * warm + CLOUD_SHADOW[axis] * cool;
+                        *light += march.trans * (lit * (1.0 - attenuation));
                     }
-                    march.trans = Vec4::select(dense, march.trans * attenuation, march.trans);
+                    march.trans *= attenuation;
                 }
             }
         });
+    }
+
+    /// The density of the clouds at many points, with the bits of
+    /// [CloudField::density](crate::field::CloudField::density).
+    #[inline(never)]
+    fn densities(&self, points: &[Points], cells: &mut Cells, densities: &mut [Vec4; GROUPS]) {
+        // Leaves room for rounding where a bound shows that the density is zero.
+        const HEADROOM: f32 = 1e-4;
+        const LIMIT: Vec4 = Vec4::splat(1.5);
+        let clouds = &self.scene.clouds;
+        let (base, top) = (clouds.base_altitude, clouds.top_altitude);
+        let threshold = 1.0 - clouds.coverage;
+        let scale = clouds.density_scale.max(0.0);
+        let rise = self.time_sec * 0.03;
+        for (&[x, y, z], density) in points.iter().zip(densities) {
+            *density = Vec4::ZERO;
+            let (above, below) = (y - base, y - top);
+            let inside = above.cmpgt(Vec4::ZERO) & below.cmplt(Vec4::ZERO);
+            let h = above / (top - base);
+            let height_profile = smoothstep4(0.0, 0.18, h) * (1.0 - smoothstep4(0.62, 1.0, h));
+            let height_profile = Vec4::select(inside, height_profile, Vec4::NEG_INFINITY);
+            // Both noise terms lie in [0, 1]. Skip each one that cannot lift the density above
+            // zero.
+            if (height_profile - threshold).max_element() < -HEADROOM {
+                continue;
+            }
+            let q = [
+                (x - self.advect.x) * 0.018,
+                (y - self.advect.y) * 0.018,
+                (z - self.advect.z) * 0.018,
+            ];
+            let body = fbm(q, &mut cells.body) * height_profile - threshold;
+            if body.max_element() < -HEADROOM {
+                continue;
+            }
+            let q = [q[0] * 2.7 + 0.0, q[1] * 2.7 + rise, q[2] * 2.7 + 0.0];
+            let raw = body - 0.18 * (1.0 - fbm(q, &mut cells.detail));
+            let scaled = raw * scale;
+            let scaled = Vec4::select(scaled.cmplt(LIMIT), scaled, LIMIT);
+            *density = Vec4::select(raw.cmpgt(Vec4::ZERO), scaled, Vec4::ZERO);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::math::hash2;
+    use crate::math::{hash2, value_noise3};
 
     fn frame(frame: u32, samples: u32) -> RenderConfig {
         RenderConfig {
@@ -224,6 +384,141 @@ mod tests {
         (0..count).map(ray).collect()
     }
 
+    #[test]
+    fn noise_matches_single_points_in_and_between_cells() {
+        // On and beside the faces of cells, close to zero, and beyond the integers of f32 and i32.
+        let edges = [
+            0.0, 1e-30, 1e-9, 0.99999994, 1.0, 1.0000001, 7.25, 8388607.5, 8388609.0, 2.147e9, 3e9,
+            1e12,
+        ];
+        let mut octave = Octave::NOWHERE;
+        let mut points = [Vec3::ZERO; 4];
+        let (mut stays, mut follows, mut moves) = (0, 0, 0);
+        for i in 0..30_000 {
+            let last = points[3];
+            for (lane, p) in points.iter_mut().enumerate() {
+                let random = |k: i32| hash2(i, lane as i32 * 8 + k);
+                let edge = |axis: i32| {
+                    let edge = edges[(random(axis) * edges.len() as f32) as usize];
+                    [edge, -edge][usize::from(random(axis + 3) < 0.5)]
+                };
+                let away = Vec3::from([0, 1, 2].map(random)) - 0.5;
+                *p = match i % 6 {
+                    // In the cell of the last point.
+                    0 | 1 => last.floor() + (away + 0.5) * 0.999,
+                    2 | 3 => *p + away * 0.2,
+                    4 => away * 40.0,
+                    _ => Vec3::from([0, 1, 2].map(edge)),
+                };
+            }
+            let before = octave.cell;
+            let noise = octave.noise(&lanes_of(points));
+            let expected = points.map(|p| value_noise3(p).to_bits());
+            assert_eq!(noise.to_array().map(f32::to_bits), expected, "{points:?}");
+            if octave.cell == before {
+                stays += 1;
+            } else if octave.cell == before.map(|axis| axis.wwww()) {
+                follows += 1;
+            } else {
+                moves += 1;
+            }
+        }
+        let fewest = stays.min(follows).min(moves);
+        assert!(fewest > 3000, "{stays} {follows} {moves}");
+    }
+
+    #[test]
+    fn densities_match_single_points() {
+        let mut scene = SunsetPoleCloudsScene::new();
+        let (base, top) = (scene.clouds.base_altitude, scene.clouds.top_altitude);
+        // On the limits of the layer and just inside.
+        let limits = [
+            base,
+            f32::from_bits(base.to_bits() + 1),
+            top,
+            f32::from_bits(top.to_bits() - 1),
+        ];
+        let coverages = [0.62, 0.9, 1.3, 0.2, 0.0, -0.5].map(|coverage| (coverage, 0.32));
+        let scales = [4.0, 0.0, -1.0, f32::INFINITY, f32::NAN].map(|scale| (0.62, scale));
+        let mut cells = Cells::NOWHERE;
+        let (mut thick, mut capped) = (0, 0);
+        for (kind, (coverage, density_scale)) in coverages.into_iter().chain(scales).enumerate() {
+            scene.clouds.coverage = coverage;
+            scene.clouds.density_scale = density_scale;
+            for i in 0..600 {
+                let cfg = frame([0, 420, 899, 100_000][i % 4], 1);
+                let skies = Skies::new(&scene, &cfg).unwrap();
+                let points: [[Vec3; 4]; GROUPS] = std::array::from_fn(|group| {
+                    let random = |k: usize, size: f32| {
+                        (hash2((kind * 1000 + i) as i32, (group * 32 + k) as i32) - 0.5) * size
+                    };
+                    let center =
+                        Vec3::new(random(0, 600.0), 40.0 + random(1, 50.0), random(2, 600.0));
+                    // The points of neighboring rays lie close together.
+                    let size = [0.4, 60.0][group % 2];
+                    std::array::from_fn(|lane| {
+                        let away = [0, 1, 2].map(|axis| random(4 + lane * 4 + axis, size));
+                        let mut p = center + Vec3::from(away);
+                        if group == 5 {
+                            p.y = limits[lane];
+                        }
+                        p
+                    })
+                });
+                let count = GROUPS - i % 3;
+                let mut densities = [Vec4::NAN; GROUPS];
+                skies.densities(&points.map(lanes_of)[..count], &mut cells, &mut densities);
+                for (points, densities) in points[..count].iter().zip(densities) {
+                    let density = |p| scene.clouds.density(p, &scene.wind, cfg.time_sec());
+                    let expected = points.map(density);
+                    let bits = |d: [f32; 4]| d.map(f32::to_bits);
+                    assert_eq!(bits(densities.to_array()), bits(expected), "{points:?}");
+                    thick += expected.iter().filter(|d| **d > 0.0).count();
+                    capped += expected.iter().filter(|d| **d == 1.5).count();
+                }
+            }
+        }
+        assert!(thick > 30_000, "{thick} points in clouds");
+        assert!(capped > 3000, "{capped} points of the highest density");
+    }
+
+    #[test]
+    fn extreme_scenes_and_rays_are_shaded_one_by_one() {
+        let cfg = frame(60, 1);
+        let changes: [fn(&mut SunsetPoleCloudsScene); 8] = [
+            |scene| scene.wind.base_velocity.x = 1e9,
+            |scene| scene.wind.base_velocity.z = f32::NAN,
+            |scene| scene.lighting.sun_dir.y = f32::INFINITY,
+            |scene| scene.lighting.sun_color.z = f32::INFINITY,
+            |scene| scene.lighting.sun_color.x = f32::NAN,
+            |scene| scene.clouds.coverage = f32::INFINITY,
+            |scene| scene.clouds.base_altitude = f32::NEG_INFINITY,
+            |scene| scene.clouds.top_altitude = f32::NAN,
+        ];
+        for change in changes {
+            let mut scene = SunsetPoleCloudsScene::new();
+            change(&mut scene);
+            assert!(Skies::new(&scene, &cfg).is_none());
+        }
+        let scene = SunsetPoleCloudsScene::new();
+        let skies = Skies::new(&scene, &cfg).unwrap();
+        let ray = |origin, dir| Ray { origin, dir };
+        let up = Vec3::new(0.3, 0.4, -0.2);
+        let rays = [
+            ray(Vec3::ZERO, up),
+            ray(Vec3::X * 2e6, up),
+            ray(Vec3::ZERO, Vec3::new(1e7, 0.4, 0.0)),
+            ray(Vec3::ZERO, Vec3::new(f32::INFINITY, 0.4, 0.0)),
+        ];
+        let ids = ids(0, rays.len());
+        skies.prepare(&rays, &ids, &[None; 4]);
+        assert_eq!(kept(&skies), 1);
+        for (ray, id) in rays.iter().zip(ids) {
+            let expected = scene.shade_sky(ray, cfg.time_sec());
+            assert_eq!(bits(skies.shade(ray, id)), bits(expected), "{ray:?}");
+        }
+    }
+
     fn kept(skies: &Skies) -> usize {
         AHEAD.with_borrow(|ahead| ahead.iter().filter(|a| a.frame == skies.frame).count())
     }
@@ -237,7 +532,7 @@ mod tests {
             scene.clouds.density_scale = density_scale;
             let cfg = frame(number, 3);
             for (seed, count) in (0..).zip([1, 2, 3, 4, 5, 31, 63, 64, 65, 200, 0].repeat(4)) {
-                let skies = Skies::new(&scene, &cfg);
+                let skies = Skies::new(&scene, &cfg).unwrap();
                 let (rays, ids) = (rays(seed, count), ids(seed as u32 * 50, count));
                 skies.prepare(&rays, &ids, &vec![None; count]);
                 let cloudy = |ray: &&Ray| scene.cloud_steps(ray).is_some();
@@ -264,7 +559,8 @@ mod tests {
         let (rays, ids) = (rays(1, 64), ids(0, 64));
         let hits = [None; 64];
         // The same samples and rays at the same time, in two scenes.
-        let (skies, others) = (Skies::new(&scene, &cfg), Skies::new(&other, &cfg));
+        let skies = Skies::new(&scene, &cfg).unwrap();
+        let others = Skies::new(&other, &cfg).unwrap();
         skies.prepare(&rays, &ids, &hits);
         others.prepare(&rays[..40], &ids[..40], &hits[..40]);
         let mut different = 0;
