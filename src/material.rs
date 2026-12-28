@@ -51,6 +51,8 @@ impl LightingRig {
     }
 
     /// Evaluates physically-based direct + hemispherical + rim shading for Beauty pass.
+    /// The sky reflection uses Schlick's term of `n·v`, which rises to `max(1 - roughness, f0)`
+    /// at grazing angles instead of 1. A normal that faces away counts as grazing.
     #[inline]
     pub fn shade_beauty(
         &self,
@@ -91,7 +93,11 @@ impl LightingRig {
         // Subtle grazing specular sky reflection (crucial for wet sand & porcelain insulators)
         let r_dir = (-v).reflect(n);
         let gloss = 1.0 - mat.roughness;
-        let sky_refl = self.sample_sky(r_dir) * fresnel * (gloss * gloss) * 0.55;
+        // The sky is mirrored about the normal, so its Fresnel term must not know the sun.
+        // Capping it by the gloss keeps the silhouettes of rough surfaces from lighting up.
+        let grazing = Vec3::splat(1.0 - mat.roughness).max(f0);
+        let sky_fresnel = f0 + (grazing - f0) * pow5(1.0 - ndv.min(1.0));
+        let sky_refl = self.sample_sky(r_dir) * sky_fresnel * (gloss * gloss) * 0.55;
 
         direct + ambient + sky_refl
     }
