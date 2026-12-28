@@ -391,10 +391,13 @@ impl Leaves {
         backend.try_for_each_mut(&mut blocks, |b, (p, v, w, q)| {
             let first = b * BLOCK;
             let last = first + q.len();
+            // A second attempt must not sample the air again.
+            let mut winds = [None; BLOCK];
             let mut solve = |own: Range<usize>| -> Result<(), &'static str> {
                 let mut flights = [Flight::default(); BLOCK / LANES];
                 let flights = &mut flights[..own.len().div_ceil(LANES)];
-                self.load(&solver, own.clone(), &air, flights)?;
+                let wind = |i: usize, center| *winds[i - first].get_or_insert_with(|| air(center));
+                self.load(&solver, own.clone(), wind, flights)?;
                 let mut landed = Landed::EMPTY;
                 for _ in 0..step.substeps {
                     for flight in flights.iter_mut() {
@@ -482,7 +485,7 @@ impl Leaves {
         let mut flights = vec![Flight::default(); count.div_ceil(LANES)];
         backend.try_for_each_mut(&mut flights, |f, flight| {
             let own = f * LANES..count.min((f + 1) * LANES);
-            self.load(&solver, own, &air, std::slice::from_mut(flight))
+            self.load(&solver, own, |_, p| air(p), std::slice::from_mut(flight))
         })?;
 
         let mut bodies = vec![Body::default(); count];
@@ -589,17 +592,18 @@ impl Leaves {
         Ok(())
     }
 
-    /// Loads some leaves into lanes one after another and samples the air around them.
+    /// Loads some leaves into lanes one after another. `air` gets the number and the center
+    /// of each and returns the air velocity there.
     fn load(
         &self,
         solver: &Solver,
         leaves: Range<usize>,
-        air: &impl Fn(Vec3) -> Vec3,
+        mut air: impl FnMut(usize, Vec3) -> Vec3,
         flights: &mut [Flight],
     ) -> Result<(), &'static str> {
         for (k, i) in leaves.enumerate() {
             let center = self.positions.get(i);
-            let wind = air(center);
+            let wind = air(i, center);
             if !wind.is_finite() {
                 return Err("non-finite air velocity");
             }
@@ -1400,13 +1404,6 @@ impl Solver {
         t: &mut Landed,
         collider: &impl Fn(Vec3) -> SdfSample,
     ) -> Result<(), &'static str> {
-        let mut failed: Option<(usize, &'static str)> = None;
-        let mut fail = |leaf: usize, error| {
-            if failed.is_none_or(|(first, _)| leaf < first) {
-                failed = Some((leaf, error));
-            }
-        };
-
         let mut near = 0;
         for (f, flight) in flights.iter().enumerate() {
             if flight.is_clear() {
@@ -1425,11 +1422,15 @@ impl Solver {
             }
         }
         t.measure(near, collider);
+        // The lists end before a leaf that fails, so nothing pushes or measures it again. Only
+        // leaves before it are left, so the last error is that of the first leaf.
+        let mut failed = Ok(());
         let mut landed = 0;
         for n in 0..near {
             let (leaf, distance) = (t.leaf[n], t.distance[n]);
             if distance.is_nan() || distance == f32::NEG_INFINITY {
-                fail(leaf, "invalid leaf collider distance");
+                failed = Err("invalid leaf collider distance");
+                break;
             }
             let (flight, l) = (&mut flights[leaf / LANES], leaf % LANES);
             flight.gap[l] = distance;
@@ -1462,12 +1463,13 @@ impl Solver {
             }
             let s = &mut t.sunk;
             let mut deep = 0;
-            for n in 0..landed {
-                if !t.distance[n].is_finite() {
-                    fail(t.leaf[n], "invalid leaf collider distance");
-                    continue;
+            for (n, distance) in t.distance[..landed].iter().enumerate() {
+                if !distance.is_finite() {
+                    failed = Err("invalid leaf collider distance");
+                    landed = n;
+                    break;
                 }
-                let depth = self.clearance - t.distance[n];
+                let depth = self.clearance - distance;
                 s.from[deep] = n;
                 s.depth[deep] = depth;
                 deep += usize::from(depth > 0.0);
@@ -1495,7 +1497,10 @@ impl Solver {
             s.find_normals(deep, collider);
             for m in 0..deep {
                 if (0..3).all(|c| s.normal[c][m] == 0.0) {
-                    fail(t.leaf[s.from[m]], "non-finite leaf contact normal");
+                    failed = Err("non-finite leaf contact normal");
+                    landed = s.from[m];
+                    deep = m;
+                    break;
                 }
             }
             self.push_out(s, padded(deep), place);
@@ -1510,7 +1515,7 @@ impl Solver {
                 }
             }
         }
-        failed.map_or(Ok(()), |(_, error)| Err(error))
+        failed
     }
 
     /// Moves the first `count` points out of the collider, stops their approach and applies

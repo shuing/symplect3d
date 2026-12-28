@@ -137,12 +137,13 @@ fn bits_of_leaves_on_the_ground_never_change() {
 
 #[test]
 fn the_first_leaf_that_fails_names_the_error() {
-    // The distance is NaN beyond z = -0.04. At x = 1 there is a solid with a gradient that
-    // overflows, and at x = 2 one with such a small gradient that a leaf stays inside.
+    // The distance is NaN beyond z = -0.04 and x = 3. At x = 1 and beyond z = 0.04 there is a
+    // solid with a gradient that overflows, and at x = 2 one with such a small gradient that a
+    // leaf stays inside.
     let scene = |p: Vec3| {
-        let distance = if p.z < -0.04 {
+        let distance = if p.z < -0.04 || p.x > 3.0 {
             f32::NAN
-        } else if p.x < 0.5 {
+        } else if p.x < 0.5 && p.z < 0.04 {
             0.01
         } else if p.x < 1.5 {
             -1e38 * (1.0 + 1e4 * p.y)
@@ -177,6 +178,12 @@ fn the_first_leaf_that_fails_names_the_error() {
     assert_eq!(fail(&[rim, center]), [distance; 2]);
     assert_eq!(fail(&[center, rim]), [normal; 2]);
     assert_eq!(fail(&[late, center]), [normal; 2]);
+    // These fail at the center, at the first end and at the third.
+    let (lost, tip, side) = ([0.0, -0.05, 0.0], [2.98, 0.0, 0.0], [0.0, 0.02, 0.0]);
+    assert_eq!(fail(&[lost, center]), [distance; 2]);
+    assert_eq!(fail(&[center, lost]), [normal; 2]);
+    assert_eq!(fail(&[tip, side]), [distance; 2]);
+    assert_eq!(fail(&[side, tip]), [normal; 2]);
     let sunk = [2.0, 0.0, 0.0];
     assert_eq!(fail(&[sunk]), [Ok(()); 2]);
     assert_eq!(fail(&[sunk, center]), [normal; 2]);
@@ -203,6 +210,78 @@ fn a_leaf_that_overflows_fails_at_the_collider() {
     assert_eq!(alone, expected);
     let together = leaves.step_with_contacts(&CpuRayonBackend, step, |_| Vec3::ZERO, ground);
     assert_eq!(together, expected);
+}
+
+#[test]
+fn a_leaf_that_fails_is_not_pushed_or_measured_again() {
+    let fail = |leaf: Leaf, count: usize, scene: fn(Vec3) -> SdfSample| {
+        let mut leaves = Leaves::new(leaf).unwrap();
+        for i in 0..count {
+            leaves
+                .push(Vec3::Y * i as f32, Vec3::ZERO, Quat::IDENTITY, 1.0)
+                .unwrap();
+        }
+        let before = bits(&leaves);
+        let still = LeafStep {
+            gravity: Vec3::ZERO,
+            ..LeafStep::default()
+        };
+        let results = [
+            leaves.step_with(&CpuRayonBackend, still, |_| Vec3::ZERO, scene),
+            leaves.step_with_contacts(&CpuRayonBackend, still, |_| Vec3::ZERO, scene),
+        ];
+        assert_eq!(bits(&leaves), before);
+        results
+    };
+    // The depth overflows and there is no normal, so a push would move the leaf to NaN.
+    let thick = Leaf {
+        thickness: f32::MAX,
+        ..Leaf::MAPLE
+    };
+    let deep = |p: Vec3| {
+        assert!(p.is_finite());
+        SdfSample::new(p.length() - f32::MAX, 0)
+    };
+    let normal = Err("non-finite leaf contact normal");
+    assert_eq!(fail(thick, 1, deep), [normal; 2]);
+    // Neither leaf has a normal at the center, so no end matters.
+    let center = |p: Vec3| {
+        assert!(p.x.abs() < 0.01 && p.z.abs() < 0.01, "{p}");
+        SdfSample::new(-1e38 * (1.0 + 1e4 * p.x), 0)
+    };
+    assert_eq!(fail(Leaf::MAPLE, 2, center), [normal; 2]);
+    // The first end of both fails, so the other three do not matter.
+    let tip = |p: Vec3| {
+        assert!(p.x > -0.01 && p.z.abs() < 0.01, "{p}");
+        SdfSample::new(if p.x > 0.01 { f32::NAN } else { 0.01 }, 0)
+    };
+    let distance = Err("invalid leaf collider distance");
+    assert_eq!(fail(Leaf::MAPLE, 2, tip), [distance; 2]);
+}
+
+#[test]
+fn a_step_that_fails_samples_the_air_at_most_once_per_leaf() {
+    let mut leaves = Leaves::new(Leaf::MAPLE).unwrap();
+    for i in 0..20 {
+        leaves
+            .push(Vec3::X * i as f32, Vec3::ZERO, Quat::IDENTITY, 1.0)
+            .unwrap();
+    }
+    // Leaf 3 always fails at the collider, and some other leaf in the wind. The wind comes
+    // first for leaves of the same group of eight only.
+    let scene = |p: Vec3| SdfSample::new(if p.x.round() == 3.0 { f32::NAN } else { 1.0 }, 0);
+    let (distance, wind) = ("invalid leaf collider distance", "non-finite air velocity");
+    for (gust, expected) in [(99.0, distance), (12.0, distance), (5.0, wind)] {
+        let samples: [AtomicU32; 20] = Default::default();
+        let air = |p: Vec3| {
+            samples[p.x as usize].fetch_add(1, Ordering::Relaxed);
+            Vec3::splat(if p.x == gust { f32::NAN } else { 0.0 })
+        };
+        let result = leaves.step_with(&CpuRayonBackend, LeafStep::default(), air, scene);
+        assert_eq!(result, Err(expected));
+        let most = samples.iter().map(|n| n.load(Ordering::Relaxed)).max();
+        assert_eq!(most, Some(1), "{samples:?}");
+    }
 }
 
 #[test]
