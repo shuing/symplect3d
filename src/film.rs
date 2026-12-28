@@ -553,6 +553,18 @@ fn larger(a: f32, b: f32) -> f32 {
     }
 }
 
+/// Limits a magnitude. Unlike `f32::clamp` it does not check the limit, because a loop that
+/// can panic gets no vector instructions. Keeps NaN.
+#[inline(always)]
+fn capped(v: f32, most: f32) -> f32 {
+    let v = if v < -most { -most } else { v };
+    if v > most {
+        most
+    } else {
+        v
+    }
+}
+
 /// Slope between two differences that never overshoots a neighbour.
 #[inline(always)]
 fn limited(a: f32, b: f32) -> f32 {
@@ -851,22 +863,20 @@ impl<'a> Solver<'a> {
                 liquid.viscosity
             };
 
-            // Upwind differences carry the momentum along.
+            // Upwind differences carry the momentum along. Both sides are read before the
+            // choice, because a load in a branch would rule out vector instructions.
             let v = here[i];
             let cross =
                 0.25 * ((crossing[0][i] + crossing[1][i]) + (crossing[2][i] + crossing[3][i]));
-            let ahead = if v > 0.0 { v - back[i] } else { ahead[i] - v };
-            let aside = if cross > 0.0 {
-                v - below[i]
-            } else {
-                above[i] - v
-            };
+            let (back, ahead, below, above) = (back[i], ahead[i], below[i], above[i]);
+            let ahead = if v > 0.0 { v - back } else { ahead - v };
+            let aside = if cross > 0.0 { v - below } else { above - v };
             let carried = (v * ahead + cross * aside) * per_cell;
 
             let square = depth * depth;
             let pushed = v + dt * (force - carried);
             let v = square * pushed / (square + drag * viscosity);
-            out[i] = v.clamp(-fastest, fastest);
+            out[i] = capped(v, fastest);
         }
     }
 
@@ -1124,6 +1134,26 @@ mod tests {
             film.pour(|_| 1e-3).unwrap();
             run(&mut film, gravity * 9.81, 1.0);
             assert!(film.volume() < 0.1e-3 * 4e-4, "{side}: {}", film.volume());
+        }
+    }
+
+    #[test]
+    fn capped_returns_the_bits_of_clamp() {
+        let sizes = [
+            0.0,
+            1e-45,
+            0.5,
+            1.0,
+            1.000_000_1,
+            f32::MAX,
+            f32::INFINITY,
+            f32::NAN,
+        ];
+        for v in sizes.into_iter().flat_map(|v| [v, -v]) {
+            for most in [0.0, 1e-45, 1.0, f32::MAX, f32::INFINITY] {
+                let expected = v.clamp(-most, most).to_bits();
+                assert_eq!(capped(v, most).to_bits(), expected, "{v} within {most}");
+            }
         }
     }
 
