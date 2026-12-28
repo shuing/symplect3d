@@ -47,6 +47,12 @@ const WAKE_DAMPING: f32 = 0.1;
 /// Leaves per parallel task.
 const BLOCK: usize = 8 * LANES;
 
+/// Values that one SSE or NEON instruction takes.
+const WIDTH: usize = 4;
+
+/// The points of a blade that contacts test, in shares of half its length and half its width.
+const POINTS: [[f32; 2]; 5] = [[0.0, 0.0], [1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]];
+
 /// Spheres that stand for one blade in contacts between leaves.
 const SPHERES: usize = 7;
 
@@ -380,37 +386,25 @@ impl Leaves {
             .zip(next.velocities.chunks_mut(0, BLOCK))
             .zip(next.spins.chunks_mut(0, BLOCK))
             .zip(next.orientations.chunks_mut(BLOCK))
-            .zip(self.sizes.chunks(BLOCK))
-            .map(|((((p, v), w), q), size)| (p, v, w, q, size))
+            .map(|(((p, v), w), q)| (p, v, w, q))
             .collect();
-        backend.try_for_each_mut(&mut blocks, |_, (p, v, w, q, sizes)| {
-            for first in (0..sizes.len()).step_by(LANES) {
-                let count = LANES.min(sizes.len() - first);
-                let mut flight = Flight::default();
-                for l in 0..count {
-                    let i = first + l;
-                    let center = Vec3::new(p[0][i], p[1][i], p[2][i]);
-                    let wind = air(center);
-                    if !wind.is_finite() {
-                        return Err("non-finite air velocity");
-                    }
-                    let velocity = Vec3::new(v[0][i], v[1][i], v[2][i]);
-                    let spin = [w[0][i], w[1][i], w[2][i]];
-                    solver.load(&mut flight, l, center, velocity, spin, q[i], sizes[i], wind)?;
-                }
+        backend.try_for_each_mut(&mut blocks, |b, (p, v, w, q)| {
+            let first = b * BLOCK;
+            let last = first + q.len();
+            let mut solve = |own: Range<usize>| -> Result<(), &'static str> {
+                let mut flights = [Flight::default(); BLOCK / LANES];
+                let flights = &mut flights[..own.len().div_ceil(LANES)];
+                self.load(&solver, own.clone(), &air, flights)?;
+                let mut landed = Landed::EMPTY;
                 for _ in 0..step.substeps {
-                    solver.advance(&mut flight);
-                    for l in 0..count {
-                        // Never clear for NaN, which the contact turns into an error.
-                        let clear = flight.gap[l] > flight.reach[l];
-                        if !clear {
-                            solver.touch(&mut flight, l, &collider)?;
-                        }
+                    for flight in flights.iter_mut() {
+                        solver.advance(flight);
                     }
+                    solver.touch(flights, own.len(), &mut landed, &collider)?;
                 }
-                for l in 0..count {
-                    let i = first + l;
-                    let (position, velocity, spin, turn) = flight.finish(l)?;
+                for (k, i) in own.enumerate() {
+                    let (position, velocity, spin, turn) = flights[k / LANES].finish(k % LANES)?;
+                    let i = i - first;
                     for c in 0..3 {
                         p[c][i] = position[c];
                         v[c][i] = velocity[c];
@@ -418,8 +412,15 @@ impl Leaves {
                     }
                     q[i] = turn;
                 }
-            }
-            Ok(())
+                Ok(())
+            };
+            // Which error comes first must not depend on the size of a block, so look for it
+            // in groups of eight leaves.
+            solve(first..last).or_else(|_| {
+                (first..last)
+                    .step_by(LANES)
+                    .try_for_each(|i| solve(i..last.min(i + LANES)))
+            })
         })?;
         *self = next;
         Ok(())
@@ -480,24 +481,16 @@ impl Leaves {
 
         let mut flights = vec![Flight::default(); count.div_ceil(LANES)];
         backend.try_for_each_mut(&mut flights, |f, flight| {
-            for i in f * LANES..count.min((f + 1) * LANES) {
-                let center = self.positions.get(i);
-                let wind = air(center);
-                if !wind.is_finite() {
-                    return Err("non-finite air velocity");
-                }
-                let (velocity, spin) = (self.velocities.get(i), self.spins.get(i).to_array());
-                let (turn, size) = (self.orientations[i], self.sizes[i]);
-                let l = i % LANES;
-                solver.load(flight, l, center, velocity, spin, turn, size, wind)?;
-            }
-            Ok(())
+            let own = f * LANES..count.min((f + 1) * LANES);
+            self.load(&solver, own, &air, std::slice::from_mut(flight))
         })?;
 
         let mut bodies = vec![Body::default(); count];
         let mut grid = vec![([0; 3], 0_u32); count];
         let mut blocks: Vec<Neighbors> = Vec::new();
         blocks.resize_with(count.div_ceil(BLOCK), Neighbors::default);
+        let mut landed: Vec<Landed> = Vec::new();
+        landed.resize_with(count.div_ceil(BLOCK), || Landed::EMPTY);
         let mut touches = vec![0_u32; count];
         let mut changes = vec![Change::default(); count];
         for _ in 0..step.substeps {
@@ -564,10 +557,14 @@ impl Leaves {
                 })?;
             }
 
-            backend.try_for_each_mut(&mut flights, |f, flight| {
-                for i in f * LANES..count.min((f + 1) * LANES) {
-                    let (l, change) = (i % LANES, &changes[i]);
-                    if touches[i] > 0 {
+            let mut parts: Vec<_> = flights.chunks_mut(BLOCK / LANES).zip(&mut landed).collect();
+            backend.try_for_each_mut(&mut parts, |b, (flights, landed)| {
+                let first = b * BLOCK;
+                let own = BLOCK.min(count - first);
+                for k in 0..own {
+                    let (flight, l) = (&mut flights[k / LANES], k % LANES);
+                    let change = &changes[first + k];
+                    if touches[first + k] > 0 {
                         for c in 0..3 {
                             flight.velocity[c][l] += change.velocity[c];
                             flight.spin[c][l] += change.spin[c];
@@ -575,13 +572,8 @@ impl Leaves {
                         }
                         flight.gap[l] -= dot(change.moved, change.moved).sqrt();
                     }
-                    // Never clear for NaN, which the contact turns into an error.
-                    let clear = flight.gap[l] > flight.reach[l];
-                    if !clear {
-                        solver.touch(flight, l, &collider)?;
-                    }
                 }
-                Ok(())
+                solver.touch(flights, own, landed, &collider)
             })?;
         }
 
@@ -594,6 +586,28 @@ impl Leaves {
             next.orientations[i] = turn;
         }
         *self = next;
+        Ok(())
+    }
+
+    /// Loads some leaves into lanes one after another and samples the air around them.
+    fn load(
+        &self,
+        solver: &Solver,
+        leaves: Range<usize>,
+        air: &impl Fn(Vec3) -> Vec3,
+        flights: &mut [Flight],
+    ) -> Result<(), &'static str> {
+        for (k, i) in leaves.enumerate() {
+            let center = self.positions.get(i);
+            let wind = air(center);
+            if !wind.is_finite() {
+                return Err("non-finite air velocity");
+            }
+            let (velocity, spin) = (self.velocities.get(i), self.spins.get(i).to_array());
+            let (turn, size) = (self.orientations[i], self.sizes[i]);
+            let flight = &mut flights[k / LANES];
+            solver.load(flight, k % LANES, center, velocity, spin, turn, size, wind)?;
+        }
         Ok(())
     }
 
@@ -677,7 +691,7 @@ fn added_mass(a: f64, b: f64) -> [f64; 3] {
 }
 
 /// Eight leaves in the axes of their blades. Unused lanes stay at zero mass and hold NaN
-/// that nothing reads.
+/// that no result depends on.
 #[derive(Clone, Copy, Default)]
 struct Flight {
     /// Relative to the air.
@@ -699,7 +713,145 @@ struct Flight {
     reach: Lane,
 }
 
+/// One value for each leaf of a block.
+type Row = [f32; BLOCK];
+
+/// Pads a number of values to whole vectors, so that no loop is left with single values.
+/// One or two values stay single, because a vector has to wait for values that were just
+/// written one by one.
+fn padded(count: usize) -> usize {
+    if count > WIDTH / 2 {
+        count.next_multiple_of(WIDTH)
+    } else {
+        count
+    }
+}
+
+/// The leaves of a block that have reached the collider, side by side.
+struct Landed {
+    /// Their places in the block.
+    leaf: [usize; BLOCK],
+    turn: [Row; 4],
+    /// Half the length and half the width.
+    half: [Row; 2],
+    start: [Row; 3],
+    moved: [Row; 3],
+    /// The ways from the center to the ends of the length and of the width in world space.
+    ends: [[Row; 3]; 2],
+    /// One point of each blade in world space and its distance to the collider.
+    point: [Row; 3],
+    distance: Row,
+    sunk: Sunk,
+}
+
+impl Landed {
+    const EMPTY: Self = {
+        let row = [0.0; BLOCK];
+        Self {
+            leaf: [0; BLOCK],
+            turn: [row; 4],
+            half: [row; 2],
+            start: [row; 3],
+            moved: [row; 3],
+            ends: [[row; 3]; 2],
+            point: [row; 3],
+            distance: row,
+            sunk: Sunk::EMPTY,
+        }
+    };
+
+    fn find_ends(&mut self, count: usize) {
+        for n in 0..count.min(BLOCK) {
+            let turn: [f32; 4] = from_fn(|c| self.turn[c][n]);
+            let along = rotate(turn, [self.half[0][n], 0.0, 0.0]);
+            let across = rotate(turn, [0.0, 0.0, self.half[1][n]]);
+            for c in 0..3 {
+                self.ends[0][c][n] = along[c];
+                self.ends[1][c][n] = across[c];
+            }
+        }
+    }
+
+    /// Goes to one of [POINTS] on every blade.
+    fn aim(&mut self, count: usize, [x, z]: [f32; 2]) {
+        for n in 0..count.min(BLOCK) {
+            for c in 0..3 {
+                let arm = x * self.ends[0][c][n] + z * self.ends[1][c][n];
+                self.point[c][n] = self.start[c][n] + (self.moved[c][n] + arm);
+            }
+        }
+    }
+
+    /// Measures the distance of the current points. The loop vectorizes if the collider has
+    /// no branches or calls.
+    fn measure(&mut self, count: usize, collider: &impl Fn(Vec3) -> SdfSample) {
+        for n in 0..count.min(BLOCK) {
+            let point = Vec3::from_array(from_fn(|c| self.point[c][n]));
+            self.distance[n] = collider(point).dist;
+        }
+    }
+}
+
+/// The points of those leaves that have sunk into the collider, side by side.
+struct Sunk {
+    /// Their places among the leaves of [Landed].
+    from: [usize; BLOCK],
+    turn: [Row; 4],
+    velocity: [Row; 3],
+    spin: [Row; 3],
+    wind: [Row; 3],
+    moved: [Row; 3],
+    mass: Row,
+    inertia: [Row; 3],
+    size: Row,
+    point: [Row; 3],
+    /// Unit vector out of the collider, or zero if there is none.
+    normal: [Row; 3],
+    depth: Row,
+}
+
+impl Sunk {
+    const EMPTY: Self = {
+        let row = [0.0; BLOCK];
+        Self {
+            from: [0; BLOCK],
+            turn: [row; 4],
+            velocity: [row; 3],
+            spin: [row; 3],
+            wind: [row; 3],
+            moved: [row; 3],
+            mass: row,
+            inertia: [row; 3],
+            size: row,
+            point: [row; 3],
+            normal: [row; 3],
+            depth: row,
+        }
+    };
+
+    /// Finds the ways out. The loop vectorizes if the collider has no branches or calls.
+    fn find_normals(&mut self, count: usize, collider: &impl Fn(Vec3) -> SdfSample) {
+        for n in 0..count.min(BLOCK) {
+            let point = Vec3::from_array(from_fn(|c| self.point[c][n]));
+            let normal = checked_normal(point, 5e-4, collider).unwrap_or(Vec3::ZERO);
+            for (row, v) in self.normal.iter_mut().zip(normal.to_array()) {
+                row[n] = v;
+            }
+        }
+    }
+}
+
 impl Flight {
+    /// Whether all of its leaves are out of reach of the collider. Never true for NaN, which
+    /// the contacts turn into an error.
+    fn is_clear(&self) -> bool {
+        let mut clear = true;
+        for l in 0..LANES {
+            clear &= self.gap[l] > self.reach[l];
+        }
+        clear
+    }
+
     /// Position, velocity, spin and orientation of one lane in world space.
     fn finish(&self, l: usize) -> Result<(V3, V3, V3, [f32; 4]), &'static str> {
         let turn: [f32; 4] = from_fn(|c| self.turn[c][l]);
@@ -1234,56 +1386,145 @@ impl Solver {
         }
     }
 
-    /// Measures the distance to the collider again. Pushes the center and the four ends of
-    /// the blade out of it, stops their approach and applies Coulomb friction.
+    /// Measures the distance to the collider again for those of the first `count` leaves that
+    /// may have reached it. Pushes the center and the four ends of their blades out of it,
+    /// stops their approach and applies Coulomb friction. The error is that of the first
+    /// leaf that fails.
+    ///
+    /// Whether a point has sunk in is hard to predict. So these loops list the leaves and the
+    /// points that go on without branches, and work on one point of all blades after another.
     fn touch(
         &self,
-        f: &mut Flight,
-        l: usize,
+        flights: &mut [Flight],
+        count: usize,
+        t: &mut Landed,
         collider: &impl Fn(Vec3) -> SdfSample,
     ) -> Result<(), &'static str> {
-        let start: V3 = from_fn(|c| f.start[c][l]);
-        let mut moved: V3 = from_fn(|c| f.moved[c][l]);
-        let position =
-            |moved: V3, arm: V3| Vec3::from_array(from_fn(|c| start[c] + (moved[c] + arm[c])));
-        let distance = collider(position(moved, [0.0; 3])).dist;
-        if distance.is_nan() || distance == f32::NEG_INFINITY {
-            return Err("invalid leaf collider distance");
-        }
-        f.gap[l] = distance;
-        if distance > f.reach[l] {
-            return Ok(());
-        }
-
-        let turn: [f32; 4] = from_fn(|c| f.turn[c][l]);
-        let wind = rotate(inverse(turn), from_fn(|c| f.wind[c][l]));
-        let mut u: V3 = from_fn(|c| f.velocity[c][l]);
-        let mut w: V3 = from_fn(|c| f.spin[c][l]);
-        let inverse_mass = [1.0, 1.0 / f.mass[l], 1.0];
-        let inverse_inertia: V3 = from_fn(|c| 1.0 / f.inertia[c][l]);
-        let (a, b) = (f.size[l] * self.half[0], f.size[l] * self.half[1]);
-        for r in [
-            [0.0; 3],
-            [a, 0.0, 0.0],
-            [-a, 0.0, 0.0],
-            [0.0, 0.0, b],
-            [0.0, 0.0, -b],
-        ] {
-            let point = position(moved, rotate(turn, r));
-            let distance = collider(point).dist;
-            if !distance.is_finite() {
-                return Err("invalid leaf collider distance");
+        let mut failed: Option<(usize, &'static str)> = None;
+        let mut fail = |leaf: usize, error| {
+            if failed.is_none_or(|(first, _)| leaf < first) {
+                failed = Some((leaf, error));
             }
-            let depth = self.clearance - distance;
-            if depth <= 0.0 {
+        };
+
+        let mut near = 0;
+        for (f, flight) in flights.iter().enumerate() {
+            if flight.is_clear() {
                 continue;
             }
-            let normal = checked_normal(point, 5e-4, collider)
-                .ok_or("non-finite leaf contact normal")?
-                .to_array();
-            for c in 0..3 {
-                moved[c] += normal[c] * depth;
+            for l in 0..LANES.min(count - f * LANES) {
+                let clear = flight.gap[l] > flight.reach[l];
+                t.leaf[near] = f * LANES + l;
+                near += usize::from(!clear);
             }
+        }
+        for n in 0..near {
+            let (flight, l) = (&flights[t.leaf[n] / LANES], t.leaf[n] % LANES);
+            for c in 0..3 {
+                t.point[c][n] = flight.start[c][l] + flight.moved[c][l];
+            }
+        }
+        t.measure(near, collider);
+        let mut landed = 0;
+        for n in 0..near {
+            let (leaf, distance) = (t.leaf[n], t.distance[n]);
+            if distance.is_nan() || distance == f32::NEG_INFINITY {
+                fail(leaf, "invalid leaf collider distance");
+            }
+            let (flight, l) = (&mut flights[leaf / LANES], leaf % LANES);
+            flight.gap[l] = distance;
+            t.leaf[landed] = leaf;
+            t.distance[landed] = distance;
+            landed += usize::from(distance <= flight.reach[l]);
+        }
+
+        for n in 0..landed {
+            let (flight, l) = (&flights[t.leaf[n] / LANES], t.leaf[n] % LANES);
+            for c in 0..3 {
+                t.start[c][n] = flight.start[c][l];
+                t.moved[c][n] = flight.moved[c][l];
+            }
+            for c in 0..4 {
+                t.turn[c][n] = flight.turn[c][l];
+            }
+            for c in 0..2 {
+                t.half[c][n] = flight.size[l] * self.half[c];
+            }
+        }
+        // What the padding holds is never read.
+        let lanes = padded(landed);
+        t.find_ends(lanes);
+        for (k, place) in POINTS.into_iter().enumerate() {
+            t.aim(lanes, place);
+            // The distance of the center is known.
+            if k > 0 {
+                t.measure(landed, collider);
+            }
+            let s = &mut t.sunk;
+            let mut deep = 0;
+            for n in 0..landed {
+                if !t.distance[n].is_finite() {
+                    fail(t.leaf[n], "invalid leaf collider distance");
+                    continue;
+                }
+                let depth = self.clearance - t.distance[n];
+                s.from[deep] = n;
+                s.depth[deep] = depth;
+                deep += usize::from(depth > 0.0);
+            }
+            if deep == 0 {
+                continue;
+            }
+            for m in 0..deep {
+                let n = s.from[m];
+                let (flight, l) = (&flights[t.leaf[n] / LANES], t.leaf[n] % LANES);
+                for c in 0..3 {
+                    s.velocity[c][m] = flight.velocity[c][l];
+                    s.spin[c][m] = flight.spin[c][l];
+                    s.wind[c][m] = flight.wind[c][l];
+                    s.inertia[c][m] = flight.inertia[c][l];
+                    s.moved[c][m] = t.moved[c][n];
+                    s.point[c][m] = t.point[c][n];
+                }
+                for c in 0..4 {
+                    s.turn[c][m] = flight.turn[c][l];
+                }
+                s.mass[m] = flight.mass[l];
+                s.size[m] = flight.size[l];
+            }
+            s.find_normals(deep, collider);
+            for m in 0..deep {
+                if (0..3).all(|c| s.normal[c][m] == 0.0) {
+                    fail(t.leaf[s.from[m]], "non-finite leaf contact normal");
+                }
+            }
+            self.push_out(s, padded(deep), place);
+            for m in 0..deep {
+                let n = s.from[m];
+                let (flight, l) = (&mut flights[t.leaf[n] / LANES], t.leaf[n] % LANES);
+                for c in 0..3 {
+                    flight.velocity[c][l] = s.velocity[c][m];
+                    flight.spin[c][l] = s.spin[c][m];
+                    flight.moved[c][l] = s.moved[c][m];
+                    t.moved[c][n] = s.moved[c][m];
+                }
+            }
+        }
+        failed.map_or(Ok(()), |(_, error)| Err(error))
+    }
+
+    /// Moves the first `count` points out of the collider, stops their approach and applies
+    /// Coulomb friction. The loop has no branches or calls, so it vectorizes.
+    fn push_out(&self, s: &mut Sunk, count: usize, [x, z]: [f32; 2]) {
+        for n in 0..count.min(BLOCK) {
+            let turn: [f32; 4] = from_fn(|c| s.turn[c][n]);
+            let out: V3 = from_fn(|c| s.normal[c][n]);
+            let normal = rotate(inverse(turn), out);
+            let wind = rotate(inverse(turn), from_fn(|c| s.wind[c][n]));
+            let half = self.half.map(|half| s.size[n] * half);
+            let r = [x * half[0], 0.0, z * half[1]];
+            let inverse_mass = [1.0, 1.0 / s.mass[n], 1.0];
+            let inverse_inertia: V3 = from_fn(|c| 1.0 / s.inertia[c][n]);
             // Velocity gained per impulse along a direction, and an impulse at this point.
             let gain = |d: V3| -> f32 {
                 let arm = cross(r, d);
@@ -1291,46 +1532,59 @@ impl Solver {
                     .map(|c| d[c] * d[c] * inverse_mass[c] + arm[c] * arm[c] * inverse_inertia[c])
                     .sum()
             };
-            let mut push = |d: V3, impulse: f32| {
+            let push = |[u, w]: [V3; 2], d: V3, impulse: f32| -> [V3; 2] {
                 let arm = cross(r, d);
-                for c in 0..3 {
-                    u[c] += d[c] * impulse * inverse_mass[c];
-                    w[c] += arm[c] * impulse * inverse_inertia[c];
-                }
-                let swing = cross(w, r);
-                let velocity: V3 = from_fn(|c| wind[c] + u[c] + swing[c]);
-                velocity
+                [
+                    from_fn(|c| u[c] + d[c] * impulse * inverse_mass[c]),
+                    from_fn(|c| w[c] + arm[c] * impulse * inverse_inertia[c]),
+                ]
             };
-            let normal = rotate(inverse(turn), normal);
-            let approach = -dot(push(normal, 0.0), normal);
-            if approach <= 0.0 {
-                continue;
-            }
+            let velocity = |[u, w]: [V3; 2]| -> V3 {
+                let swing = cross(w, r);
+                from_fn(|c| wind[c] + u[c] + swing[c])
+            };
+
+            let (u, w) = (from_fn(|c| s.velocity[c][n]), from_fn(|c| s.spin[c][n]));
+            // Adding zero turns -0.0 into 0.0. Keep that, or a sign could change.
+            let free = push([u, w], normal, 0.0);
+            let approach = -dot(velocity(free), normal);
             let impulse = approach / gain(normal);
-            let slip = push(normal, impulse);
+            let stopped = push(free, normal, impulse);
+            let slip = velocity(stopped);
             let along = dot(slip, normal);
             let slip: V3 = from_fn(|c| slip[c] - normal[c] * along);
             let speed = dot(slip, slip).sqrt();
-            if speed > 0.0 {
-                let direction = slip.map(|v| v / speed);
-                let stop = speed / gain(direction);
-                let grip = -stop.min(self.friction * impulse);
-                push(direction, grip);
-                // The blade has already moved at its old speed. Take that slip back, or a
-                // resting leaf would creep downhill.
-                let slip = from_fn(|c| direction[c] * grip * inverse_mass[c] * self.substep);
-                let slip = rotate(turn, slip);
-                for c in 0..3 {
-                    moved[c] += slip[c];
+            let direction = slip.map(|v| v / speed);
+            let stop = speed / gain(direction);
+            let grip = -stop.min(self.friction * impulse);
+            let held = push(stopped, direction, grip);
+            // The blade has already moved at its old speed. Take that slip back, or a
+            // resting leaf would creep downhill.
+            let slip = from_fn(|c| direction[c] * grip * inverse_mass[c] * self.substep);
+            let slip = rotate(turn, slip);
+
+            let (leaves, slides) = (approach <= 0.0, speed > 0.0);
+            // Takes one array as a whole. A choice for each of its values would keep the loop
+            // from vectorizing.
+            let pick = |free: V3, stopped: V3, held: V3| -> V3 {
+                if leaves {
+                    free
+                } else if slides {
+                    held
+                } else {
+                    stopped
                 }
+            };
+            let velocity = pick(free[0], stopped[0], held[0]);
+            let spin = pick(free[1], stopped[1], held[1]);
+            let moved: V3 = from_fn(|c| s.moved[c][n] + out[c] * s.depth[n]);
+            let moved = pick(moved, moved, from_fn(|c| moved[c] + slip[c]));
+            for c in 0..3 {
+                s.velocity[c][n] = velocity[c];
+                s.spin[c][n] = spin[c];
+                s.moved[c][n] = moved[c];
             }
         }
-        for c in 0..3 {
-            f.velocity[c][l] = u[c];
-            f.spin[c][l] = w[c];
-            f.moved[c][l] = moved[c];
-        }
-        Ok(())
     }
 }
 
