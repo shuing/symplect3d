@@ -36,7 +36,7 @@ python3 scripts/farm.py join /Volumes/farm/shot.json --folder /Volumes/farm --ou
 | `plan --bands N` | Split every frame into N jobs, each a band of the full width. `join` puts them together. |
 | `plan --attempts N` | How often a job may fail before it is skipped, 3 by default. |
 | `work --threads N` | Threads of the renderer, all by default. Leave some free on a machine that you use. |
-| `work --timeout S` | Stop a render after S seconds and count it as failed. This includes the reference region. `check --again` has the same option. |
+| `work --timeout S` | Stop a render after S seconds, even while the shared folder hangs, and count it as failed. This includes the reference region. `check --again` has the same option. |
 | `work --beat S` | Seconds between two signs of life, 30 by default. A worker that misses six of them loses its job to another one. |
 | `check --again SHARE` | Render a share of every worker's jobs a second time and compare. |
 | `check --retry` | Also return the jobs that failed for good. |
@@ -98,7 +98,7 @@ Workers that wait look for jobs every two seconds or more often.
 | Ctrl-C, `SIGTERM` or a closed terminal | The worker stops its renderer and gives the job back at once. This does not count as a failure. |
 | The renderer fails or its QA does not pass | The job is tried again after the others, by default three times in all. Then it is skipped, `status` shows the reason and `work` ends with exit code 1. `check --retry` returns such jobs to the queue. |
 | Five different jobs in a row fail on one machine | That worker stops, because the machine may be the cause, for example a full disk. Otherwise it would use up the attempts of every job. |
-| The shared folder does not answer | The worker tries again for about 20 seconds and then ends with exit code 1. No job is blamed. Start it again. |
+| The shared folder does not answer | The worker tries again for about 20 seconds and then ends with exit code 1. No job is blamed. Start it again. Some network mounts hang instead of reporting an error. Then the worker waits until the folder answers, but `--timeout` still stops the renderer. |
 | Every worker is gone | Nothing is lost. Start one again. Claims that were left behind become free after three minutes. |
 | A result is damaged later | `check` compares every file with its hash and returns the job to the queue. Run `work` and `check` again. `join` makes the same comparison and never writes a damaged frame. |
 | Two workers render the same job | This costs time and nothing else. It happens with [sync tools](#folders-of-a-sync-tool). |
@@ -156,7 +156,7 @@ Then run `work` on every machine with this program as `--binary` and with `SAVED
 
 ## Measurements
 
-Everything ran on one Mac (M3 Pro, 18 GB) with version 0.1.3 and a folder on its own disk. The scene was `sunset_pole_clouds` at 1280×720 with both passes: 24 frames with 4 samples, and 4 heavy frames with 24 samples. The threads add up to six in every row, so the table shows what the script costs and how it divides the work, **not** how much faster several machines are. That was not measured, and neither was any network.
+Everything ran on one Mac (M3 Pro, 18 GB) with a folder on its own disk. The renderer was version 0.1.3 and the scene `sunset_pole_clouds` at 1280×720 with both passes: 24 frames with 4 samples, and 4 heavy frames with 24 samples. The threads add up to six in every row, so the table shows what the script costs and how it divides the work, **not** how much faster several machines are. That was not measured, and neither was any network.
 
 | Jobs | Workers | Time | Against one process | Longest wait at the end |
 | --- | --- | --- | --- | --- |
@@ -177,7 +177,7 @@ The times are medians of 12 runs that alternated between the rows, up to the las
 
 - **Shares.** The workers with 3, 2 and 1 threads rendered 12, 8 and 4 of the 24 frames.
 - **Frames or bands.** With several workers, the long sequence took about the same time either way. For the four heavy frames, bands cut the wait at the end from 4.3 s to 0.8 s.
-- **Cost of a job.** One worker took 6 to 8 ms longer per job than the run without the script. The renderer needs 3 to 4 ms of that to start, and the claim, the copies and the marks take 2 to 3 ms.
+- **Cost of a job.** One worker took 6 to 8 ms longer per job than the run without the script. The renderer needs 3 to 4 ms of that to start, and the claim, the copies and the marks take 2 to 3 ms. With `--timeout` on macOS or Linux, Python before 3.15 looks for the end of a render only every 50 ms, which adds about 30 ms.
 - **Start and end.** The first claim came after 0.05 to 0.10 s, because each worker renders the reference region first. The last worker ended up to 2 s after the last result, because a worker that waits looks for jobs only every two seconds.
 - **Long lists.** A worker reads the names of all marks before each job. That took 2 ms with 1,000 jobs, 22 ms with 10,000 and 0.4 s with 100,000.
 - **Saved states.** To compute and save the 60 states of the sheet took 0.24 s, and to read and check them 23 ms. Each has 222 kB. With six threads, a frame at 1280×720 with 4 samples took 0.31 s, and a region of only 8×8 pixels 0.16 s.

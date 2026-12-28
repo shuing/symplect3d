@@ -575,16 +575,25 @@ class FarmTest(unittest.TestCase):
         Path(other.path).write_text(json.dumps({"worker": "other"}))
         self.assertFalse(other.beat())
 
-        began = time.monotonic()  # The renders would go on for 20 s.
+        began = time.monotonic()  # The render would go on for 20 s.
         third = self.worker(every=0.05)
         with mock.patch.object(farm.Claim, "beat", return_value=False):
             self.assertEqual(third.attempt(job, 3, claim), farm.SUPERSEDED)
-        # The time limit does not wait for the next beat.
-        slow = self.worker(farm.Renderer(self.binary, timeout=0.1), every=60)
-        with self.assertRaisesRegex(farm.Failed, "no result after 0.1 s"):
-            slow.attempt(job, 3, mock.Mock())
         self.assertLess(time.monotonic() - began, 10)
         self.assertEqual(self.files("results/*"), [])
+
+    def test_the_time_limit_holds_while_the_shared_folder_hangs(self):
+        self.plan("--scene", "wait")
+        answers = threading.Event()
+        self.addCleanup(answers.set)
+        claim = mock.Mock()
+        claim.beat.side_effect = answers.wait  # Like a call to a server that is gone.
+        worker = self.worker(farm.Renderer(self.binary, timeout=0.5), every=0.01)
+        began = time.monotonic()  # The render would go on for 20 s.
+        with self.assertRaisesRegex(farm.Failed, "no result after 0.5 s"):
+            worker.attempt(worker.manifest.jobs[0], 1, claim)
+        self.assertLess(time.monotonic() - began, 10)
+        claim.beat.assert_called_once()
 
     def test_the_time_limit_holds_for_the_reference_region_and_a_second_render(self):
         self.plan()

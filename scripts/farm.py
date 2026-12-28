@@ -711,20 +711,25 @@ class Worker:
 
     def attempt(self, job, attempt, claim):
         """Render a claimed job and publish its files. Returns what to tell the user."""
-        began, ended, reasons = self.clock(), threading.Event(), []
+        began, ended, lost = self.clock(), threading.Event(), threading.Event()
         with tempfile.TemporaryDirectory(prefix="farm-", ignore_cleanup_errors=True) as out:
             process = self.renderer.start(self.manifest.render, job.frame,
                                           self.manifest.region(job), out)
             try:
-                threading.Thread(target=self.keep_alive, args=(claim, process, ended, reasons),
+                threading.Thread(target=self.keep_alive, args=(claim, process, ended, lost),
                                  daemon=True).start()
-                code = process.wait()
+                # Here and not in the thread, which waits as long as the shared folder hangs.
+                try:
+                    code = process.wait(self.renderer.timeout)
+                except subprocess.TimeoutExpired:
+                    code = None
+                    stop(process)
                 rendered = self.clock() - began
                 self.rendering += rendered
-                if SUPERSEDED in reasons:
+                if lost.is_set():
                     return SUPERSEDED
-                if reasons:
-                    raise Failed(reasons[0])
+                if code is None:
+                    raise Failed(f"no result after {self.renderer.timeout:g} s")
                 paths = self.renderer.results(code, self.manifest.render, job.frame, out)
                 patiently(self.folder.publish, job, attempt, paths,
                           {"seconds": round(rendered, 3), "worker": self.name})
@@ -735,16 +740,11 @@ class Worker:
         self.seconds += self.clock() - began
         return f"{rendered:.2f} s"
 
-    def keep_alive(self, claim, process, ended, reasons):
+    def keep_alive(self, claim, process, ended, lost):
         """Renew the claim until the job ends, and stop a render that is no longer needed."""
-        limit = self.renderer.timeout or math.inf
-        end = self.clock() + limit
-        while not ended.wait(min(self.every, end - self.clock())):
-            if self.clock() >= end:
-                reasons.append(f"no result after {limit:g} s")
-            elif not claim.beat():
-                reasons.append(SUPERSEDED)
-            if reasons:
+        while not ended.wait(self.every):
+            if not claim.beat():
+                lost.set()
                 return process.kill()
 
 
