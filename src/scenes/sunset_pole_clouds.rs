@@ -4,7 +4,7 @@
 //! cylindrical transformer, and wind-swaying power lines
 //! silhouetted against dramatic advected sunset cumulus clouds.
 
-use glam::{Vec2, Vec3};
+use glam::{Vec2, Vec3, Vec3Swizzles, Vec4};
 
 use crate::camera::{Camera, OrbitTrajectory};
 use crate::field::{CloudField, CloudMemo, WindField};
@@ -35,10 +35,27 @@ const WIRE_ANCHORS: [(f32, f32); 4] = [
     (WIRE_X, 8.95),
 ];
 
+/// Bottom radius, top radius and height.
+const POLE: [f32; 3] = [0.18, 0.115, 10.2];
+const FAR_POLE: [f32; 3] = [0.16, 0.11, 8.6];
+const ARM_HEIGHTS: [f32; 2] = [8.95, 7.85];
+
+// Center and half-extents of boxes around groups of shapes. Those of the arms are
+// relative to the height of the arm.
+const ARM_BOX: [Vec3; 2] = [Vec3::new(0.0, -0.199, 0.115), Vec3::new(1.15, 0.40, 0.094)];
+const FAR_ARM_BOX: [Vec3; 2] = [Vec3::new(0.0, -0.0925, 0.0), Vec3::new(1.10, 0.1125, 0.055)];
+const TRANSFORMER_BOX: [Vec3; 2] = [Vec3::new(-0.31, 6.57, 0.02), Vec3::new(0.31, 0.44, 0.26)];
+
 /// Largest wire sway in meters, at the upper limit of the gust envelope.
 const MAX_SWAY: f32 = 0.09 * 2.5;
 // Allow 1 mm for roundoff in distance and projection calculations at this scale.
 const BOUND_MARGIN: f32 = 0.001;
+
+const TRACE_END: f32 = 40.0;
+const TRACE_EPSILON: f32 = 1.2e-3;
+/// No ray can hit a shape from farther away than this. The hit tolerance of
+/// [sphere_trace] is largest at the end of the ray.
+const REACH: f32 = TRACE_EPSILON * (1.0 + 0.015 * TRACE_END) + BOUND_MARGIN;
 
 /// Distance to a centered box in the maximum norm. It never exceeds the signed
 /// distance to a shape inside the box, whether `p` lies inside or outside.
@@ -115,9 +132,89 @@ fn wire(ix: f32, arm_y: f32, sway: f32) -> CapsuleBatch {
     )
 }
 
+/// The part of a ray inside the scene bounds.
+struct Sightline {
+    origin: Vec3,
+    dir: Vec3,
+    inverse: Vec3,
+    near: f32,
+    far: f32,
+}
+
+/// Four boxes widened by [REACH], to test a ray against all of them together.
+struct BoxBatch {
+    center: [Vec4; 3],
+    half: [Vec4; 3],
+}
+
+impl BoxBatch {
+    fn new(boxes: [[Vec3; 2]; 4]) -> Self {
+        let pack = |v: [Vec3; 4]| [0, 1, 2].map(|i| Vec4::from_array(v.map(|v| v[i])));
+        Self {
+            center: pack(boxes.map(|[center, _]| center)),
+            half: pack(boxes.map(|[_, half]| half + Vec3::splat(REACH))),
+        }
+    }
+
+    /// Whether the ray enters any of the boxes.
+    #[inline]
+    fn crossed(&self, ray: &Sightline) -> bool {
+        let (mut enter, mut leave) = (Vec4::splat(ray.near), Vec4::splat(ray.far));
+        for i in 0..3 {
+            let middle = (self.center[i] - ray.origin[i]) * ray.inverse[i];
+            let extent = self.half[i] * ray.inverse[i].abs();
+            enter = enter.max(middle - extent);
+            leave = leave.min(middle + extent);
+        }
+        enter.cmple(leave).any()
+    }
+}
+
+/// A straight part of the wires between two depths, where their X and Y offset from
+/// the crossarm is `offset + slope * z`. The round tips past the last depth lie inside
+/// the boxes of the far arms.
+struct WireCourse {
+    ends: [f32; 2],
+    offset: Vec2,
+    slope: Vec2,
+}
+
+impl WireCourse {
+    fn new(ends: [f32; 2], sway: f32) -> Self {
+        let [a, b] = ends.map(|z| wire_offset(z, sway));
+        let slope = (b - a) / (ends[1] - ends[0]);
+        Self {
+            ends,
+            offset: a - slope * ends[0],
+            slope,
+        }
+    }
+
+    /// Whether the ray comes within reach of a wire. See [wire_bounds] for the factor.
+    #[inline]
+    fn crossed(&self, ray: &Sightline) -> bool {
+        const LIMIT: f32 = (WIRE_RADIUS + REACH) / 0.99;
+        let [a, b] = self.ends.map(|z| (z - ray.origin.z) * ray.inverse.z);
+        let (enter, leave) = (a.min(b).max(ray.near), a.max(b).min(ray.far));
+        if enter > leave {
+            return false;
+        }
+        // At the same depth, the gap between ray and wire is linear in t.
+        let gap = ray.origin.xy() - self.offset - self.slope * ray.origin.z;
+        let step = ray.dir.xy() - self.slope * ray.dir.z;
+        let x = gap.x - Vec4::from_array(WIRE_ANCHORS.map(|(x, _)| x));
+        let y = gap.y - Vec4::from_array(WIRE_ANCHORS.map(|(_, y)| y));
+        let t = ((x * step.x + y * step.y) / -step.length_squared())
+            .clamp(Vec4::splat(enter), Vec4::splat(leave));
+        let (x, y) = (x + t * step.x, y + t * step.y);
+        !(x * x + y * y).cmpgt(Vec4::splat(LIMIT * LIMIT)).all()
+    }
+}
+
 struct PoleGeometry {
     sway: f32,
     wires: [CapsuleBatch; 4],
+    courses: [WireCourse; 4],
 }
 
 /// Weathered utility pole + wind-driven sunset volumetric clouds.
@@ -127,6 +224,7 @@ pub struct SunsetPoleCloudsScene {
     pub lighting: LightingRig,
     pub orbit: OrbitTrajectory,
     bounds: Aabb,
+    boxes: [BoxBatch; 3],
 }
 
 struct PoleFrame<'a> {
@@ -174,7 +272,42 @@ impl SunsetPoleCloudsScene {
                 vfov_deg: 44.0,
             },
             bounds: Aabb::new(Vec3::new(-9.0, 0.0, -14.0), Vec3::new(9.0, 11.4, 14.0)),
+            boxes: Self::boxes(),
         }
+    }
+
+    /// Boxes around every shape except the wires.
+    fn boxes() -> [BoxBatch; 3] {
+        let arm = |[center, half]: [Vec3; 2], y, z| [center + Vec3::new(0.0, y, z), half];
+        let far_arm = |y, z| arm(FAR_ARM_BOX, y - END_DROP, z);
+        let [high, low] = ARM_HEIGHTS;
+        let upright = |radius, foot, height, z| {
+            let half = Vec3::new(radius, 0.5 * height, radius);
+            [Vec3::new(0.0, foot + half.y, z), half]
+        };
+        let far_pole = |z| upright(FAR_POLE[0], 0.0, FAR_POLE[2], z);
+        // The near pole in thirds, each as wide as its lower end.
+        let [bottom, top, height] = POLE;
+        let third = |i: f32| {
+            let height = height / 3.0;
+            upright(lerp(bottom, top, i / 3.0), i * height, height, 0.0)
+        };
+        [
+            [TRANSFORMER_BOX, third(0.0), third(1.0), third(2.0)],
+            [
+                arm(ARM_BOX, high, 0.0),
+                arm(ARM_BOX, low, 0.0),
+                far_pole(SPAN),
+                far_pole(-SPAN),
+            ],
+            [
+                far_arm(high, SPAN),
+                far_arm(high, -SPAN),
+                far_arm(low, SPAN),
+                far_arm(low, -SPAN),
+            ],
+        ]
+        .map(BoxBatch::new)
     }
 
     fn frame(&self, time_sec: f32) -> PoleFrame<'_> {
@@ -195,26 +328,35 @@ impl PoleGeometry {
         Self {
             sway,
             wires: WIRE_ANCHORS.map(|(ix, y)| wire(ix, y, sway)),
+            courses: [
+                [-SPAN, -0.5 * SPAN],
+                [-0.5 * SPAN, ANCHOR_Z],
+                [ANCHOR_Z, 0.5 * SPAN],
+                [0.5 * SPAN, SPAN],
+            ]
+            .map(|ends| WireCourse::new(ends, sway)),
         }
     }
 
     fn eval_sdf(&self, p: Vec3) -> SdfSample {
         // Tapered concrete pole (y = 0..10.2 m)
-        let mut res = SdfSample::new(sd_tapered_cylinder_y(p, 0.18, 0.115, 10.2), SURF_POLE);
+        let [bottom, top, height] = POLE;
+        let mut res = SdfSample::new(sd_tapered_cylinder_y(p, bottom, top, height), SURF_POLE);
 
         // The two far ends of each span also need a support when visible in the orbit.
         let remote = Vec3::new(p.x, p.y, p.z.abs() - SPAN);
+        let [bottom, top, height] = FAR_POLE;
         res = res.union(SdfSample::new(
-            sd_tapered_cylinder_y(remote, 0.16, 0.11, 8.6),
+            sd_tapered_cylinder_y(remote, bottom, top, height),
             SURF_POLE,
         ));
 
         // Each group fits in one box, so most steps skip all of its shapes.
-        for arm_y in [8.95f32, 7.85f32] {
+        for arm_y in ARM_HEIGHTS {
             // Steel bar and two insulators on the far poles
             let end_arm = remote - Vec3::Y * (arm_y - END_DROP);
-            let end_box = Vec3::new(1.10, 0.1125, 0.055);
-            res = res.union_bounded(box_bound(end_arm + Vec3::Y * 0.0925, end_box), || {
+            let [center, half] = FAR_ARM_BOX;
+            res = res.union_bounded(box_bound(end_arm - center, half), || {
                 let bar = sd_box(end_arm + Vec3::Y * 0.16, Vec3::new(1.10, 0.045, 0.05));
                 let pin = sd_cylinder_y(
                     Vec3::new(end_arm.x.abs() - 0.95, end_arm.y + 0.06, end_arm.z),
@@ -225,8 +367,8 @@ impl PoleGeometry {
             });
 
             // Steel crossarm, diagonal struts and ceramic pin insulators
-            let arm_box = Vec3::new(1.15, 0.40, 0.094);
-            let arm_bound = box_bound(p - Vec3::new(0.0, arm_y - 0.199, 0.115), arm_box);
+            let [center, half] = ARM_BOX;
+            let arm_bound = box_bound(p - (center + Vec3::Y * arm_y), half);
             res = res.union_bounded(arm_bound, || {
                 let d_arm = sd_box(
                     p - Vec3::new(0.0, arm_y, 0.14),
@@ -253,9 +395,8 @@ impl PoleGeometry {
         }
 
         // Cylindrical pole-mounted transformer with mounting bracket
-        let transformer_box = Vec3::new(0.31, 0.44, 0.26);
-        let transformer_bound = box_bound(p - Vec3::new(-0.31, 6.57, 0.02), transformer_box);
-        res = res.union_bounded(transformer_bound, || {
+        let [center, half] = TRANSFORMER_BOX;
+        res = res.union_bounded(box_bound(p - center, half), || {
             let tp = p - Vec3::new(-0.36, 6.55, 0.02);
             let body = sd_cylinder_y(tp, 0.24, 0.42);
             let cap = sd_cylinder_y(tp - Vec3::new(0.0, 0.43, 0.0), 0.26, 0.03);
@@ -371,12 +512,40 @@ impl Scene for SunsetPoleCloudsScene {
     }
 }
 
+impl PoleFrame<'_> {
+    /// False only if the ray passes every shape at more than [REACH], so that
+    /// [sphere_trace] could not hit. This settles most of the sky without a march.
+    fn may_hit(&self, ray: &Ray, near: f32, far: f32) -> bool {
+        // Far outside the scene roundoff could exceed the margin. Written so that an
+        // invalid sway fails too.
+        let valid = self.geometry.sway.abs() <= MAX_SWAY;
+        if !valid || ray.origin.abs().max_element() > 64.0 {
+            return true;
+        }
+        // Keep the inverse finite. This moves the ray by less than 1e-7 m.
+        let least = Vec3::splat(1e-9);
+        let dir = Vec3::select(ray.dir.abs().cmpgt(least), ray.dir, least);
+        let line = Sightline {
+            origin: ray.origin,
+            dir,
+            inverse: dir.recip(),
+            near,
+            far,
+        };
+        self.scene.boxes.iter().any(|b| b.crossed(&line))
+            || self.geometry.courses.iter().any(|c| c.crossed(&line))
+    }
+}
+
 impl SceneFrame for PoleFrame<'_> {
     fn trace_primary(&self, ray: &Ray) -> Option<Hit> {
-        let (t_near, t_far) = self.scene.bounds.intersect(ray, 0.05, 40.0)?;
+        let (t_near, t_far) = self.scene.bounds.intersect(ray, 0.05, TRACE_END)?;
+        if !self.may_hit(ray, t_near, t_far) {
+            return None;
+        }
         // A ray grazing a pole can take more than 120 short steps. Early exit keeps
         // the larger budget free for all other rays.
-        sphere_trace(ray, t_near, t_far, 256, 1.2e-3, |p| {
+        sphere_trace(ray, t_near, t_far, 256, TRACE_EPSILON, |p| {
             self.geometry.eval_sdf(p)
         })
     }
@@ -425,6 +594,7 @@ impl SceneFrame for PoleFrame<'_> {
 mod tests {
     use super::*;
     use crate::math::hash2;
+    use crate::sdf::estimate_normal;
 
     // Every shape of v0.1.0 without bounds, as the reference for culling.
     fn unculled(p: Vec3, sway: f32) -> SdfSample {
@@ -514,6 +684,16 @@ mod tests {
         res
     }
 
+    // Centers and half-extents of the near arms, far arms, transformer and scene.
+    const REGIONS: [(Vec3, Vec3); 6] = [
+        (Vec3::new(0.0, 8.75, 0.115), Vec3::new(1.3, 0.6, 0.3)),
+        (Vec3::new(0.0, 7.65, 0.115), Vec3::new(1.3, 0.6, 0.3)),
+        (Vec3::new(0.0, 7.75, SPAN), Vec3::new(1.3, 0.3, 0.2)),
+        (Vec3::new(0.0, 6.65, -SPAN), Vec3::new(1.3, 0.3, 0.2)),
+        (Vec3::new(-0.31, 6.57, 0.02), Vec3::new(0.5, 0.6, 0.4)),
+        (Vec3::new(0.0, 5.7, 0.0), Vec3::new(9.0, 5.7, 14.0)),
+    ];
+
     #[test]
     fn culling_preserves_distance_bits_and_materials_around_every_shape() {
         let mut seen = [0; 6];
@@ -530,15 +710,7 @@ mod tests {
             );
             seen[usize::from(expected.surface_id)] += 1;
         };
-        // Centers and half-extents of the near arms, far arms, transformer and scene.
-        for (center, half) in [
-            (Vec3::new(0.0, 8.75, 0.115), Vec3::new(1.3, 0.6, 0.3)),
-            (Vec3::new(0.0, 7.65, 0.115), Vec3::new(1.3, 0.6, 0.3)),
-            (Vec3::new(0.0, 7.75, SPAN), Vec3::new(1.3, 0.3, 0.2)),
-            (Vec3::new(0.0, 6.65, -SPAN), Vec3::new(1.3, 0.3, 0.2)),
-            (Vec3::new(-0.31, 6.57, 0.02), Vec3::new(0.5, 0.6, 0.4)),
-            (Vec3::new(0.0, 5.7, 0.0), Vec3::new(9.0, 5.7, 14.0)),
-        ] {
+        for (center, half) in REGIONS {
             for i in 0..12_000 {
                 let u = Vec3::new(hash2(i, 0), hash2(i, 1), hash2(i, 2)) * 2.0 - Vec3::ONE;
                 check(center + half * u, &poses[i as usize % poses.len()]);
@@ -600,17 +772,22 @@ mod tests {
                 assert!(exact - bound < 0.02 * exact + 0.002, "{p} at {sway}");
             }
         }
+        let mut scene = SunsetPoleCloudsScene::new();
+        let up = Ray::new(Vec3::new(5.0, 1.0, 5.0), Vec3::Y);
+        let mut frame = scene.frame(0.0);
+        assert!(!frame.may_hit(&up, 0.05, 10.0));
         for sway in [MAX_SWAY * 1.01, f32::INFINITY, f32::NAN] {
             assert_eq!(wire_bounds(Vec3::ZERO, sway), [f32::NEG_INFINITY; 4]);
+            frame.geometry = PoleGeometry::new(sway);
+            assert!(frame.may_hit(&up, 0.05, 10.0), "sway {sway}");
         }
         // The scene itself never exceeds the limit.
-        let mut scene = SunsetPoleCloudsScene::new();
         scene.wind.gust_amplitude = 1e6;
         assert!((0..900).all(|i| scene.wire_sway(i as f32 / 30.0).abs() <= MAX_SWAY));
     }
 
     #[test]
-    fn grazing_rays_leave_no_holes_in_the_far_pole() {
+    fn grazing_rays_leave_no_holes() {
         let scene = SunsetPoleCloudsScene::new();
         // A 96-step budget ran out on these rays although their neighbours hit.
         for (frame, x, y) in [(0, 189, 255), (30, 153, 252), (570, 434, 254)] {
@@ -620,6 +797,58 @@ mod tests {
                 scene.trace_primary(&ray, time).is_some(),
                 "hole in frame {frame} at {x},{y}"
             );
+        }
+
+        // The march hits anything this close. No ray through such a point may be ruled
+        // out, whether it runs along the surface or along an axis.
+        let tolerance = TRACE_EPSILON * (1.0 + 0.015 * TRACE_END);
+        let mut grazed = [0; 6];
+        for (i, (center, half)) in (0..24_000).zip(REGIONS.into_iter().cycle()) {
+            let r = |k| 2.0 * hash2(i, k) - 1.0;
+            let mut frame = scene.frame(0.0);
+            frame.geometry = PoleGeometry::new(MAX_SWAY * r(0));
+            let sdf = |p| frame.geometry.eval_sdf(p);
+            let mut p = center + half * Vec3::new(r(1), r(2), r(3));
+            let mut normal = Vec3::Y;
+            for _ in 0..6 {
+                normal = estimate_normal(p, 1e-4, &sdf);
+                p -= normal * (sdf(p).dist - 0.95 * tolerance);
+            }
+            let dir = match i % 7 {
+                0 => Vec3::AXES[i as usize % 3] * r(4).signum(),
+                _ => normal.cross(Vec3::new(r(4), r(5), r(6))).normalize(),
+            };
+            let t = 20.0 * hash2(i, 7);
+            let ray = Ray::new(p - dir * t, dir);
+            let sample = sdf(ray.at(t));
+            match scene.bounds.intersect(&ray, 0.05, TRACE_END) {
+                Some((near, far)) if near <= t && t <= far && sample.dist < tolerance => {
+                    assert!(frame.may_hit(&ray, near, far), "{ray:?} grazes {sample:?}");
+                    grazed[usize::from(sample.surface_id)] += 1;
+                }
+                _ => {}
+            }
+        }
+        assert!(grazed[1..].iter().all(|&n| n > 200), "{grazed:?}");
+
+        // Rays that are ruled out never hit. They include most of the sky.
+        for time in [0.0, 5.0, 14.0] {
+            let (camera, frame) = (scene.camera(time), scene.frame(time));
+            let sdf = |p| frame.geometry.eval_sdf(p);
+            let (mut inside, mut skipped) = (0, 0);
+            for i in 0..96 * 54 {
+                let ray = camera.ray(i % 96, i / 96, 96, 54, (0.5, 0.5));
+                let Some((near, far)) = scene.bounds.intersect(&ray, 0.05, TRACE_END) else {
+                    continue;
+                };
+                inside += 1;
+                if !frame.may_hit(&ray, near, far) {
+                    skipped += 1;
+                    let hit = sphere_trace(&ray, near, far, 256, TRACE_EPSILON, sdf);
+                    assert!(hit.is_none(), "{ray:?} at {time} s");
+                }
+            }
+            assert!(skipped * 5 > inside * 4, "{skipped} of {inside}");
         }
     }
 
