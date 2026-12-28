@@ -205,7 +205,7 @@ class Untyped:
 
 
 @contextlib.contextmanager
-def silent_about(ending, failures=math.inf, gone=()):
+def silent_about(ending, failures=math.inf, gone=(), error=OSError(5, "Input/output error")):
     """List the marks without types, and let the first requests for names with this ending fail.
     The first listing has the names in `gone`, too."""
     scandir, lstat, gone = os.scandir, os.lstat, list(gone)
@@ -221,7 +221,7 @@ def silent_about(ending, failures=math.inf, gone=()):
         nonlocal failures
         if str(path).endswith(ending) and failures:
             failures -= 1
-            raise OSError(5, "Input/output error")
+            raise error
         return lstat(path, **options)
 
     with mock.patch.object(os, "scandir", listing), mock.patch.object(os, "lstat", asked):
@@ -741,6 +741,12 @@ class FarmTest(unittest.TestCase):
                         self.assertIn("farm: cannot use the shared folder: [Errno 5]", printed)
                         self.assertEqual(self.files("marks/*"), before)
         self.assertFalse(out.exists())
+        # A folder that seems gone at the first question and is there at the next one.
+        expected = folder.board()
+        with silent_about(".done", 1, error=FileNotFoundError()):
+            self.assertEqual(folder.board(), expected)
+        with silent_about(".done", error=FileNotFoundError()):
+            self.assertRaises(FileNotFoundError, folder.board)
         job, paths = folder.manifest.jobs[0], self.rendered()
         with silent_about(".done"):
             self.assertRaises(OSError, folder.close, job, 1)

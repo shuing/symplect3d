@@ -383,7 +383,9 @@ def is_folder(entry):
     if entry.is_dir(follow_symlinks=False):
         return True
     if not entry.is_file(follow_symlinks=False):
-        os.lstat(entry.path)  # A name that is gone is no file, either. This makes it an error.
+        # Neither: ask again, since a name that was gone for a moment may be back, and as a
+        # folder. One that stays gone is an error.
+        return stat.S_ISDIR(os.lstat(entry.path).st_mode)
     return False
 
 
