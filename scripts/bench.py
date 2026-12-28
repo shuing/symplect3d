@@ -16,6 +16,11 @@ import sys
 import tempfile
 from pathlib import Path
 
+try:
+    import resource
+except ImportError:  # Windows
+    resource = None
+
 SCENES = ["sunset_pole_clouds", "snow_shore_macro"]
 
 
@@ -26,15 +31,24 @@ def positive(value):
     return number
 
 
+def child_cpu_ms():
+    """CPU time of all finished child processes in ms. os.times only counts ticks of 10 ms."""
+    if resource is None:
+        used = os.times()
+        return (used.children_user + used.children_system) * 1000
+    used = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return (used.ru_utime + used.ru_stime) * 1000
+
+
 def render(binary, scene, threads, args, out):
     """Render one pair. Return its output hashes, render time and CPU time in ms."""
     command = [binary, "render", "--scene", scene, "--pass", "both",
                "--width", args.width, "--height", args.height, "--frame", args.frame,
                "--samples", args.samples, "--out", out, "--qa-json", out / "qa.json"]
-    before = os.times()
+    before = child_cpu_ms()
     done = subprocess.run([str(part) for part in command], capture_output=True, text=True,
                           env={**os.environ, "RAYON_NUM_THREADS": str(threads)})
-    after = os.times()
+    cpu = child_cpu_ms() - before
     shown = re.search(r" in ([0-9.]+) ms", done.stdout)
     if done.returncode != 0 or not shown:
         raise RuntimeError(f"{binary} failed on {scene}: {done.stderr.strip()}")
@@ -44,8 +58,6 @@ def render(binary, scene, threads, args, out):
         path = out / name
         hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest()
         path.unlink()
-    cpu = (after.children_user - before.children_user
-           + after.children_system - before.children_system) * 1000
     return hashes, float(shown[1]), cpu
 
 
