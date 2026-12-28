@@ -202,6 +202,44 @@ fn wire_offset(z: Vec4, sway: f32) -> [Vec4; 2] {
     ]
 }
 
+/// The axis of one wire.
+#[inline]
+fn wire_segments(ix: f32, arm_y: f32, sway: f32) -> [(Vec3, Vec3); 4] {
+    let anchor = Vec3::new(ix, arm_y + ANCHOR_RISE, ANCHOR_Z);
+    let far_pos = Vec3::new(ix, arm_y - END_DROP, SPAN);
+    let far_neg = Vec3::new(ix, arm_y - END_DROP, -SPAN);
+    let mid_pos = Vec3::new(ix + sway, arm_y - MID_DROP, SPAN * 0.5);
+    let mid_neg = Vec3::new(ix - sway * 0.85, arm_y - MID_DROP, -SPAN * 0.5);
+
+    [
+        (anchor, mid_pos),
+        (mid_pos, far_pos),
+        (anchor, mid_neg),
+        (mid_neg, far_neg),
+    ]
+}
+
+/// Where the point of a wire at `p` is once the sway has changed from `from` to `to`: it
+/// keeps its place along its segment and its offset from the axis. The offset would turn
+/// with the segment, by less than 0.1 mm at this radius, which this ignores.
+fn swayed(p: Vec3, from: f32, to: f32) -> Vec3 {
+    let mut nearest = (f32::INFINITY, Vec3::ZERO);
+    for (ix, arm_y) in WIRE_ANCHORS {
+        let segments = wire_segments(ix, arm_y, from)
+            .into_iter()
+            .zip(wire_segments(ix, arm_y, to));
+        for ((a, b), (next_a, next_b)) in segments {
+            let along = ((p - a).dot(b - a) / (b - a).length_squared()).clamp(0.0, 1.0);
+            let axis = a.lerp(b, along);
+            let distance = p.distance_squared(axis);
+            if distance < nearest.0 {
+                nearest = (distance, next_a.lerp(next_b, along) - axis);
+            }
+        }
+    }
+    p + nearest.1
+}
+
 /// The part of a ray inside the scene bounds.
 struct Sightline {
     origin: Vec3,
@@ -528,17 +566,9 @@ impl PoleGeometry {
             sway,
             wire_radius: WIRE_RADIUS,
             wires: WIRE_ANCHORS.map(|(ix, arm_y)| {
-                let anchor = Vec3::new(ix, arm_y + ANCHOR_RISE, ANCHOR_Z);
-                let far_pos = Vec3::new(ix, arm_y - END_DROP, SPAN);
-                let far_neg = Vec3::new(ix, arm_y - END_DROP, -SPAN);
-                let mid_pos = Vec3::new(ix + sway, arm_y - MID_DROP, SPAN * 0.5);
-                let mid_neg = Vec3::new(ix - sway * 0.85, arm_y - MID_DROP, -SPAN * 0.5);
-                [
-                    Strand::new(mid_neg, far_neg),
-                    Strand::new(anchor, mid_neg),
-                    Strand::new(anchor, mid_pos),
-                    Strand::new(mid_pos, far_pos),
-                ]
+                let [to_pos, past_pos, to_neg, past_neg] =
+                    wire_segments(ix, arm_y, sway).map(|(start, end)| Strand::new(start, end));
+                [past_neg, to_neg, to_pos, past_pos]
             }),
             courses: [
                 [-SPAN, WIRE_JOINTS[0]],
@@ -798,6 +828,19 @@ impl Scene for SunsetPoleCloudsScene {
         }
         self.frame(time_sec).shade_pair(ray, hit)
     }
+
+    /// Only the wires move. Clouds are not surfaces and have no motion here.
+    fn position_at(&self, hit: &Hit, from: f32, to: f32) -> Option<Vec3> {
+        match hit.surface_id {
+            SURF_POLE | SURF_STEEL | SURF_INSULATOR | SURF_TRANSFORMER => Some(hit.position),
+            SURF_WIRE => Some(swayed(
+                hit.position,
+                self.wire_sway(from),
+                self.wire_sway(to),
+            )),
+            _ => None,
+        }
+    }
 }
 
 impl PoleFrame<'_> {
@@ -990,21 +1033,12 @@ mod tests {
     }
 
     fn wire(ix: f32, arm_y: f32, sway: f32) -> CapsuleBatch {
-        let anchor = Vec3::new(ix, arm_y + ANCHOR_RISE, ANCHOR_Z);
-        let far_pos = Vec3::new(ix, arm_y - END_DROP, SPAN);
-        let far_neg = Vec3::new(ix, arm_y - END_DROP, -SPAN);
-        let mid_pos = Vec3::new(ix + sway, arm_y - MID_DROP, SPAN * 0.5);
-        let mid_neg = Vec3::new(ix - sway * 0.85, arm_y - MID_DROP, -SPAN * 0.5);
+        CapsuleBatch::new(wire_segments(ix, arm_y, sway), WIRE_RADIUS)
+    }
 
-        CapsuleBatch::new(
-            [
-                (anchor, mid_pos),
-                (mid_pos, far_pos),
-                (anchor, mid_neg),
-                (mid_neg, far_neg),
-            ],
-            WIRE_RADIUS,
-        )
+    fn wire_offset(z: f32, sway: f32) -> Vec2 {
+        let [x, y] = super::wire_offset(Vec4::splat(z), sway);
+        Vec2::new(x.x, y.x)
     }
 
     // Every shape of v0.1.0 without bounds, as the reference for culling.
@@ -1093,6 +1127,24 @@ mod tests {
         }
 
         res
+    }
+
+    #[test]
+    fn points_of_a_wire_move_with_its_sway() {
+        let (from, to) = (-0.07f32, 0.05);
+        for (ix, arm_y) in WIRE_ANCHORS {
+            for z in [-12.0, -6.9, -3.0, 2.0, 4.0, 6.9, 11.0] {
+                let anchor = Vec3::new(ix, arm_y, 0.0);
+                // A point beside the axis, by the formula of the culling bounds.
+                let at = |sway| anchor + wire_offset(z, sway).extend(z);
+                let beside = Vec3::new(0.6, 0.8, 0.0) * WIRE_RADIUS;
+                let moved = swayed(at(from) + beside, from, to);
+                let error = moved.distance(at(to) + beside);
+                assert!(error < 2e-4, "{ix} {arm_y} {z}: {error}");
+                // The point does move, so the check is not of a still wire.
+                assert!(at(from).distance(at(to)) > 0.01);
+            }
+        }
     }
 
     // Centers and half-extents of the near arms, far arms, transformer and scene.

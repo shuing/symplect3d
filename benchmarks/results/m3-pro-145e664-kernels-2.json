@@ -1,0 +1,1438 @@
+{
+  "runs": 5,
+  "identical": true,
+  "sha256": {
+    "fluid": {
+      "state": "0f6f0b3416959437"
+    },
+    "rigid": {
+      "state": "a9af08ee8344fd90"
+    },
+    "sea": {
+      "state": "97f82ff875063f66"
+    },
+    "medium": {
+      "state": "3c950cffdc4f48b7"
+    }
+  },
+  "results": [
+    {
+      "kernel": "fluid",
+      "threads": 1,
+      "build": "current",
+      "median_ms": 39.6491,
+      "min_ms": 38.0944,
+      "mean_ms": 39.6082,
+      "q1_ms": 39.5581,
+      "q3_ms": 39.6514,
+      "median_cpu_ms": 1202.0,
+      "min_cpu_ms": 1196.7,
+      "mean_cpu_ms": 1201.6,
+      "q1_cpu_ms": 1201.8,
+      "q3_cpu_ms": 1203.1,
+      "median_wall_ms": 1203.5,
+      "median_instructions": 25659620716,
+      "median_cycles": 4433890685,
+      "unit": "cell",
+      "updates": 92160,
+      "steps": 30,
+      "updates_per_second": 2324391
+    },
+    {
+      "kernel": "fluid",
+      "threads": 1,
+      "build": "same",
+      "median_ms": 39.5451,
+      "min_ms": 38.2181,
+      "mean_ms": 39.6012,
+      "q1_ms": 39.5357,
+      "q3_ms": 39.663,
+      "median_cpu_ms": 1203.6,
+      "min_cpu_ms": 1195.4,
+      "mean_cpu_ms": 1201.4,
+      "q1_cpu_ms": 1198.1,
+      "q3_cpu_ms": 1203.7,
+      "median_wall_ms": 1203.7,
+      "median_instructions": 25660152577,
+      "median_cycles": 4433148401,
+      "unit": "cell",
+      "updates": 92160,
+      "steps": 30,
+      "updates_per_second": 2330504
+    },
+    {
+      "kernel": "fluid",
+      "threads": 2,
+      "build": "current",
+      "median_ms": 21.7982,
+      "min_ms": 21.0625,
+      "mean_ms": 21.7797,
+      "q1_ms": 21.7481,
+      "q3_ms": 21.8198,
+      "median_cpu_ms": 1264.1,
+      "min_cpu_ms": 1260.9,
+      "mean_cpu_ms": 1266.5,
+      "q1_cpu_ms": 1262.5,
+      "q3_cpu_ms": 1264.4,
+      "median_wall_ms": 665.2,
+      "median_instructions": 25881645167,
+      "median_cycles": 4536676883,
+      "unit": "cell",
+      "updates": 92160,
+      "steps": 30,
+      "updates_per_second": 4227872
+    },
+    {
+      "kernel": "fluid",
+      "threads": 2,
+      "build": "same",
+      "median_ms": 21.7989,
+      "min_ms": 21.1201,
+      "mean_ms": 21.782,
+      "q1_ms": 21.748,
+      "q3_ms": 21.8103,
+      "median_cpu_ms": 1262.6,
+      "min_cpu_ms": 1258.8,
+      "mean_cpu_ms": 1265.2,
+      "q1_cpu_ms": 1260.3,
+      "q3_cpu_ms": 1269.2,
+      "median_wall_ms": 665.6,
+      "median_instructions": 25879444635,
+      "median_cycles": 4523708645,
+      "unit": "cell",
+      "updates": 92160,
+      "steps": 30,
+      "updates_per_second": 4227736
+    },
+    {
+      "kernel": "fluid",
+      "threads": 4,
+      "build": "current",
+      "median_ms": 12.0789,
+      "min_ms": 11.6331,
+      "mean_ms": 12.0644,
+      "q1_ms": 12.0426,
+      "q3_ms": 12.0991,
+      "median_cpu_ms": 1366.9,
+      "min_cpu_ms": 1360.4,
+      "mean_cpu_ms": 1374.4,
+      "q1_cpu_ms": 1366.1,
+      "q3_cpu_ms": 1371.6,
+      "median_wall_ms": 375.9,
+      "median_instructions": 26179745290,
+      "median_cycles": 4721256644,
+      "unit": "cell",
+      "updates": 92160,
+      "steps": 30,
+      "updates_per_second": 7629834
+    },
+    {
+      "kernel": "fluid",
+      "threads": 4,
+      "build": "same",
+      "median_ms": 12.1252,
+      "min_ms": 11.6192,
+      "mean_ms": 12.1052,
+      "q1_ms": 12.1205,
+      "q3_ms": 12.1359,
+      "median_cpu_ms": 1358.4,
+      "min_cpu_ms": 1349.4,
+      "mean_cpu_ms": 1370.8,
+      "q1_cpu_ms": 1354.9,
+      "q3_cpu_ms": 1384.5,
+      "median_wall_ms": 369.9,
+      "median_instructions": 26172783102,
+      "median_cycles": 4697596197,
+      "unit": "cell",
+      "updates": 92160,
+      "steps": 30,
+      "updates_per_second": 7600699
+    },
+    {
+      "kernel": "fluid",
+      "threads": 8,
+      "build": "current",
+      "median_ms": 9.7213,
+      "min_ms": 9.3835,
+      "mean_ms": 9.8206,
+      "q1_ms": 9.7024,
+      "q3_ms": 9.7733,
+      "median_cpu_ms": 2070.3,
+      "min_cpu_ms": 1999.9,
+      "mean_cpu_ms": 2064.6,
+      "q1_cpu_ms": 2050.9,
+      "q3_cpu_ms": 2079.4,
+      "median_wall_ms": 309.0,
+      "median_instructions": 27423658749,
+      "median_cycles": 6630908398,
+      "unit": "cell",
+      "updates": 92160,
+      "steps": 30,
+      "updates_per_second": 9480214
+    },
+    {
+      "kernel": "fluid",
+      "threads": 8,
+      "build": "same",
+      "median_ms": 9.7056,
+      "min_ms": 9.3173,
+      "mean_ms": 9.6848,
+      "q1_ms": 9.6756,
+      "q3_ms": 9.7139,
+      "median_cpu_ms": 2057.6,
+      "min_cpu_ms": 2037.9,
+      "mean_cpu_ms": 2061.7,
+      "q1_cpu_ms": 2056.7,
+      "q3_cpu_ms": 2060.5,
+      "median_wall_ms": 298.8,
+      "median_instructions": 27435880296,
+      "median_cycles": 6603798945,
+      "unit": "cell",
+      "updates": 92160,
+      "steps": 30,
+      "updates_per_second": 9495549
+    },
+    {
+      "kernel": "fluid",
+      "threads": 11,
+      "build": "current",
+      "median_ms": 10.3265,
+      "min_ms": 9.8185,
+      "mean_ms": 10.4341,
+      "q1_ms": 10.323,
+      "q3_ms": 10.3482,
+      "median_cpu_ms": 2580.8,
+      "min_cpu_ms": 2516.0,
+      "mean_cpu_ms": 2577.2,
+      "q1_cpu_ms": 2576.3,
+      "q3_cpu_ms": 2585.5,
+      "median_wall_ms": 328.1,
+      "median_instructions": 28248215729,
+      "median_cycles": 8068670463,
+      "unit": "cell",
+      "updates": 92160,
+      "steps": 30,
+      "updates_per_second": 8924611
+    },
+    {
+      "kernel": "fluid",
+      "threads": 11,
+      "build": "same",
+      "median_ms": 10.5807,
+      "min_ms": 9.6647,
+      "mean_ms": 10.6899,
+      "q1_ms": 10.4732,
+      "q3_ms": 11.0076,
+      "median_cpu_ms": 2588.3,
+      "min_cpu_ms": 2553.0,
+      "mean_cpu_ms": 2586.5,
+      "q1_cpu_ms": 2572.6,
+      "q3_cpu_ms": 2603.2,
+      "median_wall_ms": 333.5,
+      "median_instructions": 28240646909,
+      "median_cycles": 8077173100,
+      "unit": "cell",
+      "updates": 92160,
+      "steps": 30,
+      "updates_per_second": 8710199
+    },
+    {
+      "kernel": "rigid",
+      "threads": 1,
+      "build": "current",
+      "median_ms": 0.6878,
+      "min_ms": 0.068,
+      "mean_ms": 0.6845,
+      "q1_ms": 0.6772,
+      "q3_ms": 0.6883,
+      "median_cpu_ms": 885.5,
+      "min_cpu_ms": 871.9,
+      "mean_cpu_ms": 882.5,
+      "q1_cpu_ms": 872.0,
+      "q3_cpu_ms": 889.2,
+      "median_wall_ms": 888.2,
+      "median_instructions": 13365922311,
+      "median_cycles": 3234313226,
+      "unit": "body",
+      "updates": 100,
+      "steps": 1500,
+      "updates_per_second": 145391
+    },
+    {
+      "kernel": "rigid",
+      "threads": 1,
+      "build": "same",
+      "median_ms": 0.6837,
+      "min_ms": 0.0677,
+      "mean_ms": 0.6835,
+      "q1_ms": 0.68,
+      "q3_ms": 0.6866,
+      "median_cpu_ms": 883.4,
+      "min_cpu_ms": 875.4,
+      "mean_cpu_ms": 883.3,
+      "q1_cpu_ms": 882.6,
+      "q3_cpu_ms": 883.4,
+      "median_wall_ms": 885.7,
+      "median_instructions": 13371570935,
+      "median_cycles": 3237640329,
+      "unit": "body",
+      "updates": 100,
+      "steps": 1500,
+      "updates_per_second": 146263
+    },
+    {
+      "kernel": "rigid",
+      "threads": 2,
+      "build": "current",
+      "median_ms": 0.6753,
+      "min_ms": 0.0677,
+      "mean_ms": 0.6757,
+      "q1_ms": 0.6738,
+      "q3_ms": 0.6763,
+      "median_cpu_ms": 874.6,
+      "min_cpu_ms": 872.0,
+      "mean_cpu_ms": 875.2,
+      "q1_cpu_ms": 873.5,
+      "q3_cpu_ms": 875.5,
+      "median_wall_ms": 877.3,
+      "median_instructions": 13372641844,
+      "median_cycles": 3231342999,
+      "unit": "body",
+      "updates": 100,
+      "steps": 1500,
+      "updates_per_second": 148082
+    },
+    {
+      "kernel": "rigid",
+      "threads": 2,
+      "build": "same",
+      "median_ms": 0.676,
+      "min_ms": 0.0677,
+      "mean_ms": 0.6766,
+      "q1_ms": 0.6758,
+      "q3_ms": 0.6763,
+      "median_cpu_ms": 876.1,
+      "min_cpu_ms": 872.3,
+      "mean_cpu_ms": 876.3,
+      "q1_cpu_ms": 873.3,
+      "q3_cpu_ms": 876.3,
+      "median_wall_ms": 878.4,
+      "median_instructions": 13372663593,
+      "median_cycles": 3238462273,
+      "unit": "body",
+      "updates": 100,
+      "steps": 1500,
+      "updates_per_second": 147929
+    },
+    {
+      "kernel": "rigid",
+      "threads": 4,
+      "build": "current",
+      "median_ms": 0.674,
+      "min_ms": 0.0676,
+      "mean_ms": 0.6745,
+      "q1_ms": 0.6721,
+      "q3_ms": 0.6771,
+      "median_cpu_ms": 870.6,
+      "min_cpu_ms": 867.4,
+      "mean_cpu_ms": 872.3,
+      "q1_cpu_ms": 868.6,
+      "q3_cpu_ms": 876.0,
+      "median_wall_ms": 872.9,
+      "median_instructions": 13372712748,
+      "median_cycles": 3227320029,
+      "unit": "body",
+      "updates": 100,
+      "steps": 1500,
+      "updates_per_second": 148368
+    },
+    {
+      "kernel": "rigid",
+      "threads": 4,
+      "build": "same",
+      "median_ms": 0.6754,
+      "min_ms": 0.0677,
+      "mean_ms": 0.675,
+      "q1_ms": 0.6716,
+      "q3_ms": 0.6786,
+      "median_cpu_ms": 875.2,
+      "min_cpu_ms": 861.8,
+      "mean_cpu_ms": 873.4,
+      "q1_cpu_ms": 865.9,
+      "q3_cpu_ms": 879.5,
+      "median_wall_ms": 877.0,
+      "median_instructions": 13371769612,
+      "median_cycles": 3218777440,
+      "unit": "body",
+      "updates": 100,
+      "steps": 1500,
+      "updates_per_second": 148060
+    },
+    {
+      "kernel": "rigid",
+      "threads": 8,
+      "build": "current",
+      "median_ms": 0.6726,
+      "min_ms": 0.0677,
+      "mean_ms": 0.6722,
+      "q1_ms": 0.6715,
+      "q3_ms": 0.6731,
+      "median_cpu_ms": 866.5,
+      "min_cpu_ms": 863.4,
+      "mean_cpu_ms": 866.8,
+      "q1_cpu_ms": 864.9,
+      "q3_cpu_ms": 868.5,
+      "median_wall_ms": 868.0,
+      "median_instructions": 13373549460,
+      "median_cycles": 3227089924,
+      "unit": "body",
+      "updates": 100,
+      "steps": 1500,
+      "updates_per_second": 148677
+    },
+    {
+      "kernel": "rigid",
+      "threads": 8,
+      "build": "same",
+      "median_ms": 0.6716,
+      "min_ms": 0.0677,
+      "mean_ms": 0.6716,
+      "q1_ms": 0.6701,
+      "q3_ms": 0.6729,
+      "median_cpu_ms": 866.8,
+      "min_cpu_ms": 864.7,
+      "mean_cpu_ms": 867.3,
+      "q1_cpu_ms": 865.0,
+      "q3_cpu_ms": 868.3,
+      "median_wall_ms": 868.2,
+      "median_instructions": 13373708789,
+      "median_cycles": 3226521366,
+      "unit": "body",
+      "updates": 100,
+      "steps": 1500,
+      "updates_per_second": 148898
+    },
+    {
+      "kernel": "rigid",
+      "threads": 11,
+      "build": "current",
+      "median_ms": 0.6727,
+      "min_ms": 0.0676,
+      "mean_ms": 0.6727,
+      "q1_ms": 0.6725,
+      "q3_ms": 0.6734,
+      "median_cpu_ms": 868.3,
+      "min_cpu_ms": 862.9,
+      "mean_cpu_ms": 867.9,
+      "q1_cpu_ms": 867.9,
+      "q3_cpu_ms": 868.8,
+      "median_wall_ms": 870.3,
+      "median_instructions": 13374688940,
+      "median_cycles": 3232709454,
+      "unit": "body",
+      "updates": 100,
+      "steps": 1500,
+      "updates_per_second": 148655
+    },
+    {
+      "kernel": "rigid",
+      "threads": 11,
+      "build": "same",
+      "median_ms": 0.6739,
+      "min_ms": 0.0678,
+      "mean_ms": 0.6732,
+      "q1_ms": 0.6713,
+      "q3_ms": 0.6748,
+      "median_cpu_ms": 869.3,
+      "min_cpu_ms": 861.8,
+      "mean_cpu_ms": 867.0,
+      "q1_cpu_ms": 864.5,
+      "q3_cpu_ms": 869.5,
+      "median_wall_ms": 870.5,
+      "median_instructions": 13374762219,
+      "median_cycles": 3237893534,
+      "unit": "body",
+      "updates": 100,
+      "steps": 1500,
+      "updates_per_second": 148390
+    },
+    {
+      "kernel": "sea",
+      "threads": 1,
+      "build": "current",
+      "median_ms": 11.1417,
+      "min_ms": 10.9922,
+      "mean_ms": 11.1472,
+      "q1_ms": 11.1379,
+      "q3_ms": 11.1577,
+      "median_cpu_ms": 929.5,
+      "min_cpu_ms": 926.7,
+      "mean_cpu_ms": 930.2,
+      "q1_cpu_ms": 929.5,
+      "q3_cpu_ms": 931.1,
+      "median_wall_ms": 933.9,
+      "median_instructions": 22432726643,
+      "median_cycles": 3425479381,
+      "unit": "texel",
+      "updates": 278528,
+      "steps": 80,
+      "updates_per_second": 24998699
+    },
+    {
+      "kernel": "sea",
+      "threads": 1,
+      "build": "same",
+      "median_ms": 11.1305,
+      "min_ms": 11.0111,
+      "mean_ms": 11.1341,
+      "q1_ms": 11.1297,
+      "q3_ms": 11.1315,
+      "median_cpu_ms": 927.5,
+      "min_cpu_ms": 925.2,
+      "mean_cpu_ms": 929.6,
+      "q1_cpu_ms": 926.4,
+      "q3_cpu_ms": 930.6,
+      "median_wall_ms": 931.5,
+      "median_instructions": 22433252873,
+      "median_cycles": 3423226284,
+      "unit": "texel",
+      "updates": 278528,
+      "steps": 80,
+      "updates_per_second": 25023853
+    },
+    {
+      "kernel": "sea",
+      "threads": 2,
+      "build": "current",
+      "median_ms": 6.5373,
+      "min_ms": 6.4679,
+      "mean_ms": 6.5393,
+      "q1_ms": 6.5352,
+      "q3_ms": 6.5437,
+      "median_cpu_ms": 965.7,
+      "min_cpu_ms": 955.8,
+      "mean_cpu_ms": 964.9,
+      "q1_cpu_ms": 957.6,
+      "q3_cpu_ms": 972.2,
+      "median_wall_ms": 553.6,
+      "median_instructions": 22545796572,
+      "median_cycles": 3491097075,
+      "unit": "texel",
+      "updates": 278528,
+      "steps": 80,
+      "updates_per_second": 42605969
+    },
+    {
+      "kernel": "sea",
+      "threads": 2,
+      "build": "same",
+      "median_ms": 6.5387,
+      "min_ms": 6.4655,
+      "mean_ms": 6.5418,
+      "q1_ms": 6.5313,
+      "q3_ms": 6.555,
+      "median_cpu_ms": 967.6,
+      "min_cpu_ms": 954.3,
+      "mean_cpu_ms": 963.8,
+      "q1_cpu_ms": 956.0,
+      "q3_cpu_ms": 968.6,
+      "median_wall_ms": 551.5,
+      "median_instructions": 22548445233,
+      "median_cycles": 3494627380,
+      "unit": "texel",
+      "updates": 278528,
+      "steps": 80,
+      "updates_per_second": 42596846
+    },
+    {
+      "kernel": "sea",
+      "threads": 4,
+      "build": "current",
+      "median_ms": 4.2829,
+      "min_ms": 4.2277,
+      "mean_ms": 4.2876,
+      "q1_ms": 4.2828,
+      "q3_ms": 4.2893,
+      "median_cpu_ms": 1059.5,
+      "min_cpu_ms": 1045.4,
+      "mean_cpu_ms": 1070.5,
+      "q1_cpu_ms": 1058.5,
+      "q3_cpu_ms": 1087.8,
+      "median_wall_ms": 367.1,
+      "median_instructions": 22793697572,
+      "median_cycles": 3721369536,
+      "unit": "texel",
+      "updates": 278528,
+      "steps": 80,
+      "updates_per_second": 65032571
+    },
+    {
+      "kernel": "sea",
+      "threads": 4,
+      "build": "same",
+      "median_ms": 4.2799,
+      "min_ms": 4.2215,
+      "mean_ms": 4.2909,
+      "q1_ms": 4.2796,
+      "q3_ms": 4.2986,
+      "median_cpu_ms": 1054.6,
+      "min_cpu_ms": 1044.2,
+      "mean_cpu_ms": 1062.5,
+      "q1_cpu_ms": 1044.6,
+      "q3_cpu_ms": 1084.4,
+      "median_wall_ms": 366.8,
+      "median_instructions": 22779233123,
+      "median_cycles": 3708675584,
+      "unit": "texel",
+      "updates": 278528,
+      "steps": 80,
+      "updates_per_second": 65078156
+    },
+    {
+      "kernel": "sea",
+      "threads": 8,
+      "build": "current",
+      "median_ms": 3.8575,
+      "min_ms": 3.7091,
+      "mean_ms": 3.8825,
+      "q1_ms": 3.8561,
+      "q3_ms": 3.9178,
+      "median_cpu_ms": 1628.8,
+      "min_cpu_ms": 1622.8,
+      "mean_cpu_ms": 1632.9,
+      "q1_cpu_ms": 1625.0,
+      "q3_cpu_ms": 1638.0,
+      "median_wall_ms": 329.5,
+      "median_instructions": 23821527728,
+      "median_cycles": 5289008672,
+      "unit": "texel",
+      "updates": 278528,
+      "steps": 80,
+      "updates_per_second": 72204277
+    },
+    {
+      "kernel": "sea",
+      "threads": 8,
+      "build": "same",
+      "median_ms": 3.8402,
+      "min_ms": 3.6913,
+      "mean_ms": 3.8427,
+      "q1_ms": 3.8254,
+      "q3_ms": 3.8453,
+      "median_cpu_ms": 1623.1,
+      "min_cpu_ms": 1617.7,
+      "mean_cpu_ms": 1629.9,
+      "q1_cpu_ms": 1622.0,
+      "q3_cpu_ms": 1637.7,
+      "median_wall_ms": 328.0,
+      "median_instructions": 23796039293,
+      "median_cycles": 5272419382,
+      "unit": "texel",
+      "updates": 278528,
+      "steps": 80,
+      "updates_per_second": 72529556
+    },
+    {
+      "kernel": "sea",
+      "threads": 11,
+      "build": "current",
+      "median_ms": 3.6795,
+      "min_ms": 3.402,
+      "mean_ms": 3.7018,
+      "q1_ms": 3.6744,
+      "q3_ms": 3.7185,
+      "median_cpu_ms": 2023.7,
+      "min_cpu_ms": 2010.8,
+      "mean_cpu_ms": 2019.4,
+      "q1_cpu_ms": 2012.0,
+      "q3_cpu_ms": 2024.8,
+      "median_wall_ms": 317.6,
+      "median_instructions": 24207697366,
+      "median_cycles": 6284009415,
+      "unit": "texel",
+      "updates": 278528,
+      "steps": 80,
+      "updates_per_second": 75697241
+    },
+    {
+      "kernel": "sea",
+      "threads": 11,
+      "build": "same",
+      "median_ms": 3.7058,
+      "min_ms": 3.4152,
+      "mean_ms": 3.7091,
+      "q1_ms": 3.6861,
+      "q3_ms": 3.7238,
+      "median_cpu_ms": 2014.7,
+      "min_cpu_ms": 2005.7,
+      "mean_cpu_ms": 2022.6,
+      "q1_cpu_ms": 2011.0,
+      "q3_cpu_ms": 2032.1,
+      "median_wall_ms": 316.0,
+      "median_instructions": 24199943231,
+      "median_cycles": 6264833866,
+      "unit": "texel",
+      "updates": 278528,
+      "steps": 80,
+      "updates_per_second": 75160019
+    },
+    {
+      "kernel": "medium",
+      "threads": 1,
+      "build": "current",
+      "median_ms": 41.1439,
+      "min_ms": 40.6693,
+      "mean_ms": 41.1275,
+      "q1_ms": 41.0718,
+      "q3_ms": 41.1508,
+      "median_cpu_ms": 1170.3,
+      "min_cpu_ms": 1167.9,
+      "mean_cpu_ms": 1170.7,
+      "q1_cpu_ms": 1170.2,
+      "q3_cpu_ms": 1171.4,
+      "median_wall_ms": 1172.3,
+      "median_instructions": 20876824762,
+      "median_cycles": 4383533754,
+      "unit": "ray",
+      "updates": 20736,
+      "steps": 28,
+      "updates_per_second": 503987
+    },
+    {
+      "kernel": "medium",
+      "threads": 1,
+      "build": "same",
+      "median_ms": 41.6005,
+      "min_ms": 40.7588,
+      "mean_ms": 42.9921,
+      "q1_ms": 41.1271,
+      "q3_ms": 42.5852,
+      "median_cpu_ms": 1183.1,
+      "min_cpu_ms": 1169.5,
+      "mean_cpu_ms": 1208.7,
+      "q1_cpu_ms": 1181.4,
+      "q3_cpu_ms": 1202.2,
+      "median_wall_ms": 1192.9,
+      "median_instructions": 20876711197,
+      "median_cycles": 4416532045,
+      "unit": "ray",
+      "updates": 20736,
+      "steps": 28,
+      "updates_per_second": 498456
+    },
+    {
+      "kernel": "medium",
+      "threads": 2,
+      "build": "current",
+      "median_ms": 21.039,
+      "min_ms": 20.9187,
+      "mean_ms": 22.0558,
+      "q1_ms": 21.0356,
+      "q3_ms": 21.0687,
+      "median_cpu_ms": 1196.5,
+      "min_cpu_ms": 1187.6,
+      "mean_cpu_ms": 1242.7,
+      "q1_cpu_ms": 1191.2,
+      "q3_cpu_ms": 1197.6,
+      "median_wall_ms": 608.1,
+      "median_instructions": 20884313181,
+      "median_cycles": 4396791463,
+      "unit": "ray",
+      "updates": 20736,
+      "steps": 28,
+      "updates_per_second": 985598
+    },
+    {
+      "kernel": "medium",
+      "threads": 2,
+      "build": "same",
+      "median_ms": 21.0822,
+      "min_ms": 20.9308,
+      "mean_ms": 21.5248,
+      "q1_ms": 21.079,
+      "q3_ms": 21.1313,
+      "median_cpu_ms": 1205.6,
+      "min_cpu_ms": 1186.2,
+      "mean_cpu_ms": 1239.4,
+      "q1_cpu_ms": 1196.1,
+      "q3_cpu_ms": 1247.3,
+      "median_wall_ms": 614.7,
+      "median_instructions": 20885095750,
+      "median_cycles": 4409053567,
+      "unit": "ray",
+      "updates": 20736,
+      "steps": 28,
+      "updates_per_second": 983579
+    },
+    {
+      "kernel": "medium",
+      "threads": 4,
+      "build": "current",
+      "median_ms": 10.9602,
+      "min_ms": 10.7708,
+      "mean_ms": 10.9523,
+      "q1_ms": 10.9219,
+      "q3_ms": 10.9662,
+      "median_cpu_ms": 1217.8,
+      "min_cpu_ms": 1214.9,
+      "mean_cpu_ms": 1220.1,
+      "q1_cpu_ms": 1217.7,
+      "q3_cpu_ms": 1222.7,
+      "median_wall_ms": 316.8,
+      "median_instructions": 20907487958,
+      "median_cycles": 4394876837,
+      "unit": "ray",
+      "updates": 20736,
+      "steps": 28,
+      "updates_per_second": 1891936
+    },
+    {
+      "kernel": "medium",
+      "threads": 4,
+      "build": "same",
+      "median_ms": 10.9551,
+      "min_ms": 10.7509,
+      "mean_ms": 11.1327,
+      "q1_ms": 10.9337,
+      "q3_ms": 11.116,
+      "median_cpu_ms": 1245.5,
+      "min_cpu_ms": 1218.7,
+      "mean_cpu_ms": 1250.2,
+      "q1_cpu_ms": 1234.1,
+      "q3_cpu_ms": 1252.9,
+      "median_wall_ms": 324.5,
+      "median_instructions": 20911917537,
+      "median_cycles": 4455003643,
+      "unit": "ray",
+      "updates": 20736,
+      "steps": 28,
+      "updates_per_second": 1892817
+    },
+    {
+      "kernel": "medium",
+      "threads": 8,
+      "build": "current",
+      "median_ms": 7.5266,
+      "min_ms": 7.3353,
+      "mean_ms": 7.5963,
+      "q1_ms": 7.507,
+      "q3_ms": 7.5845,
+      "median_cpu_ms": 1694.9,
+      "min_cpu_ms": 1652.0,
+      "mean_cpu_ms": 1697.7,
+      "q1_cpu_ms": 1692.0,
+      "q3_cpu_ms": 1697.5,
+      "median_wall_ms": 224.9,
+      "median_instructions": 21023098261,
+      "median_cycles": 5459107012,
+      "unit": "ray",
+      "updates": 20736,
+      "steps": 28,
+      "updates_per_second": 2755029
+    },
+    {
+      "kernel": "medium",
+      "threads": 8,
+      "build": "same",
+      "median_ms": 7.5443,
+      "min_ms": 7.3465,
+      "mean_ms": 7.5352,
+      "q1_ms": 7.497,
+      "q3_ms": 7.5739,
+      "median_cpu_ms": 1673.9,
+      "min_cpu_ms": 1652.2,
+      "mean_cpu_ms": 1668.2,
+      "q1_cpu_ms": 1655.4,
+      "q3_cpu_ms": 1677.7,
+      "median_wall_ms": 220.3,
+      "median_instructions": 21018937176,
+      "median_cycles": 5412235449,
+      "unit": "ray",
+      "updates": 20736,
+      "steps": 28,
+      "updates_per_second": 2748565
+    },
+    {
+      "kernel": "medium",
+      "threads": 11,
+      "build": "current",
+      "median_ms": 6.7783,
+      "min_ms": 6.4496,
+      "mean_ms": 6.8416,
+      "q1_ms": 6.6806,
+      "q3_ms": 6.9094,
+      "median_cpu_ms": 1956.1,
+      "min_cpu_ms": 1949.0,
+      "mean_cpu_ms": 1969.1,
+      "q1_cpu_ms": 1949.0,
+      "q3_cpu_ms": 1960.2,
+      "median_wall_ms": 200.1,
+      "median_instructions": 21109492966,
+      "median_cycles": 6038596507,
+      "unit": "ray",
+      "updates": 20736,
+      "steps": 28,
+      "updates_per_second": 3059174
+    },
+    {
+      "kernel": "medium",
+      "threads": 11,
+      "build": "same",
+      "median_ms": 6.7316,
+      "min_ms": 6.4626,
+      "mean_ms": 6.7265,
+      "q1_ms": 6.7093,
+      "q3_ms": 6.7558,
+      "median_cpu_ms": 1955.1,
+      "min_cpu_ms": 1911.1,
+      "mean_cpu_ms": 1944.1,
+      "q1_cpu_ms": 1941.6,
+      "q3_cpu_ms": 1955.8,
+      "median_wall_ms": 203.1,
+      "median_instructions": 21110836075,
+      "median_cycles": 6033428202,
+      "unit": "ray",
+      "updates": 20736,
+      "steps": 28,
+      "updates_per_second": 3080397
+    }
+  ],
+  "differences": [
+    {
+      "kernel": "fluid",
+      "threads": 1,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": 0.04,
+        "q1": -0.32,
+        "q3": 0.06
+      },
+      "cpu_ms": {
+        "median": 0.04,
+        "q1": -0.52,
+        "q3": 0.14
+      },
+      "instructions": {
+        "median": 0.0,
+        "q1": 0.0,
+        "q3": 0.0
+      },
+      "cycles": {
+        "median": -0.03,
+        "q1": -0.09,
+        "q3": 0.09
+      }
+    },
+    {
+      "kernel": "fluid",
+      "threads": 2,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": 0.12,
+        "q1": -0.04,
+        "q3": 0.23
+      },
+      "cpu_ms": {
+        "median": 0.13,
+        "q1": -0.18,
+        "q3": 0.38
+      },
+      "instructions": {
+        "median": -0.01,
+        "q1": -0.01,
+        "q3": 0.01
+      },
+      "cycles": {
+        "median": -0.16,
+        "q1": -0.37,
+        "q3": -0.03
+      }
+    },
+    {
+      "kernel": "fluid",
+      "threads": 4,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": 0.47,
+        "q1": 0.21,
+        "q3": 0.77
+      },
+      "cpu_ms": {
+        "median": -0.82,
+        "q1": -0.96,
+        "q3": 1.77
+      },
+      "instructions": {
+        "median": 0.01,
+        "q1": -0.03,
+        "q3": 0.05
+      },
+      "cycles": {
+        "median": -0.51,
+        "q1": -0.79,
+        "q3": 0.87
+      }
+    },
+    {
+      "kernel": "fluid",
+      "threads": 8,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": -0.38,
+        "q1": -1.13,
+        "q3": -0.16
+      },
+      "cpu_ms": {
+        "median": -0.48,
+        "q1": -1.09,
+        "q3": 1.9
+      },
+      "instructions": {
+        "median": 0.06,
+        "q1": -0.0,
+        "q3": 0.1
+      },
+      "cycles": {
+        "median": -0.35,
+        "q1": -0.69,
+        "q3": 1.17
+      }
+    },
+    {
+      "kernel": "fluid",
+      "threads": 11,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": 2.25,
+        "q1": 1.46,
+        "q3": 2.68
+      },
+      "cpu_ms": {
+        "median": 0.11,
+        "q1": -0.9,
+        "q3": 1.34
+      },
+      "instructions": {
+        "median": -0.03,
+        "q1": -0.07,
+        "q3": 0.03
+      },
+      "cycles": {
+        "median": -0.05,
+        "q1": -0.41,
+        "q3": 0.21
+      }
+    },
+    {
+      "kernel": "rigid",
+      "threads": 1,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": -0.18,
+        "q1": -0.6,
+        "q3": 0.44
+      },
+      "cpu_ms": {
+        "median": 0.26,
+        "q1": -0.24,
+        "q3": 0.4
+      },
+      "instructions": {
+        "median": 0.0,
+        "q1": -0.01,
+        "q3": 0.05
+      },
+      "cycles": {
+        "median": 0.11,
+        "q1": -0.1,
+        "q3": 0.27
+      }
+    },
+    {
+      "kernel": "rigid",
+      "threads": 2,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": 0.03,
+        "q1": -0.04,
+        "q3": 0.37
+      },
+      "cpu_ms": {
+        "median": 0.17,
+        "q1": -0.02,
+        "q3": 0.49
+      },
+      "instructions": {
+        "median": 0.01,
+        "q1": -0.01,
+        "q3": 0.01
+      },
+      "cycles": {
+        "median": 0.29,
+        "q1": -0.17,
+        "q3": 0.3
+      }
+    },
+    {
+      "kernel": "rigid",
+      "threads": 4,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": -0.25,
+        "q1": -0.62,
+        "q3": 0.97
+      },
+      "cpu_ms": {
+        "median": 0.07,
+        "q1": -0.64,
+        "q3": 0.76
+      },
+      "instructions": {
+        "median": -0.0,
+        "q1": -0.01,
+        "q3": 0.0
+      },
+      "cycles": {
+        "median": -0.22,
+        "q1": -0.26,
+        "q3": -0.15
+      }
+    },
+    {
+      "kernel": "rigid",
+      "threads": 8,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": -0.15,
+        "q1": -0.27,
+        "q3": 0.04
+      },
+      "cpu_ms": {
+        "median": -0.17,
+        "q1": -0.19,
+        "q3": 0.57
+      },
+      "instructions": {
+        "median": 0.0,
+        "q1": 0.0,
+        "q3": 0.0
+      },
+      "cycles": {
+        "median": -0.02,
+        "q1": -0.03,
+        "q3": 0.04
+      }
+    },
+    {
+      "kernel": "rigid",
+      "threads": 11,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": 0.07,
+        "q1": -0.3,
+        "q3": 0.31
+      },
+      "cpu_ms": {
+        "median": -0.18,
+        "q1": -0.39,
+        "q3": 0.06
+      },
+      "instructions": {
+        "median": 0.0,
+        "q1": 0.0,
+        "q3": 0.01
+      },
+      "cycles": {
+        "median": 0.09,
+        "q1": -0.08,
+        "q3": 0.33
+      }
+    },
+    {
+      "kernel": "sea",
+      "threads": 1,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": -0.09,
+        "q1": -0.31,
+        "q3": -0.03
+      },
+      "cpu_ms": {
+        "median": -0.22,
+        "q1": -0.34,
+        "q3": -0.06
+      },
+      "instructions": {
+        "median": 0.0,
+        "q1": 0.0,
+        "q3": 0.01
+      },
+      "cycles": {
+        "median": -0.06,
+        "q1": -0.07,
+        "q3": -0.01
+      }
+    },
+    {
+      "kernel": "sea",
+      "threads": 2,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": 0.13,
+        "q1": -0.08,
+        "q3": 0.27
+      },
+      "cpu_ms": {
+        "median": 0.19,
+        "q1": -1.67,
+        "q3": 1.33
+      },
+      "instructions": {
+        "median": -0.01,
+        "q1": -0.02,
+        "q3": 0.02
+      },
+      "cycles": {
+        "median": 0.13,
+        "q1": -0.84,
+        "q3": 0.64
+      }
+    },
+    {
+      "kernel": "sea",
+      "threads": 4,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": -0.16,
+        "q1": -0.22,
+        "q3": 0.62
+      },
+      "cpu_ms": {
+        "median": -1.41,
+        "q1": -4.01,
+        "q3": 2.48
+      },
+      "instructions": {
+        "median": -0.15,
+        "q1": -0.22,
+        "q3": 0.16
+      },
+      "cycles": {
+        "median": -1.16,
+        "q1": -2.88,
+        "q3": 1.92
+      }
+    },
+    {
+      "kernel": "sea",
+      "threads": 8,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": -0.99,
+        "q1": -2.31,
+        "q3": -0.13
+      },
+      "cpu_ms": {
+        "median": -0.18,
+        "q1": -0.91,
+        "q3": 0.92
+      },
+      "instructions": {
+        "median": -0.21,
+        "q1": -0.21,
+        "q3": 0.03
+      },
+      "cycles": {
+        "median": -0.31,
+        "q1": -0.32,
+        "q3": 0.17
+      }
+    },
+    {
+      "kernel": "sea",
+      "threads": 11,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": 0.71,
+        "q1": -1.97,
+        "q3": 1.43
+      },
+      "cpu_ms": {
+        "median": -0.5,
+        "q1": -0.63,
+        "q3": 1.06
+      },
+      "instructions": {
+        "median": -0.03,
+        "q1": -0.16,
+        "q3": 0.19
+      },
+      "cycles": {
+        "median": -0.41,
+        "q1": -0.88,
+        "q3": 0.84
+      }
+    },
+    {
+      "kernel": "medium",
+      "threads": 1,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": 1.29,
+        "q1": 0.02,
+        "q3": 3.5
+      },
+      "cpu_ms": {
+        "median": 1.1,
+        "q1": 0.64,
+        "q3": 2.72
+      },
+      "instructions": {
+        "median": 0.0,
+        "q1": -0.0,
+        "q3": 0.0
+      },
+      "cycles": {
+        "median": 0.75,
+        "q1": 0.71,
+        "q3": 0.85
+      }
+    },
+    {
+      "kernel": "medium",
+      "threads": 2,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": 0.19,
+        "q1": 0.13,
+        "q3": 0.5
+      },
+      "cpu_ms": {
+        "median": 1.52,
+        "q1": -0.86,
+        "q3": 4.7
+      },
+      "instructions": {
+        "median": 0.01,
+        "q1": 0.0,
+        "q3": 0.01
+      },
+      "cycles": {
+        "median": 0.66,
+        "q1": -0.4,
+        "q3": 4.53
+      }
+    },
+    {
+      "kernel": "medium",
+      "threads": 4,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": 0.26,
+        "q1": 0.11,
+        "q3": 1.42
+      },
+      "cpu_ms": {
+        "median": 1.86,
+        "q1": 1.35,
+        "q3": 2.87
+      },
+      "instructions": {
+        "median": 0.02,
+        "q1": 0.02,
+        "q3": 0.03
+      },
+      "cycles": {
+        "median": 1.27,
+        "q1": 0.73,
+        "q3": 2.23
+      }
+    },
+    {
+      "kernel": "medium",
+      "threads": 8,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": -0.14,
+        "q1": -0.28,
+        "q3": 0.15
+      },
+      "cpu_ms": {
+        "median": -1.17,
+        "q1": -2.52,
+        "q3": -0.58
+      },
+      "instructions": {
+        "median": -0.02,
+        "q1": -0.03,
+        "q3": 0.02
+      },
+      "cycles": {
+        "median": -0.98,
+        "q1": -1.57,
+        "q3": -0.38
+      }
+    },
+    {
+      "kernel": "medium",
+      "threads": 11,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": -1.02,
+        "q1": -2.22,
+        "q3": -0.38
+      },
+      "cpu_ms": {
+        "median": -0.95,
+        "q1": -2.3,
+        "q3": 0.31
+      },
+      "instructions": {
+        "median": 0.01,
+        "q1": 0.0,
+        "q3": 0.03
+      },
+      "cycles": {
+        "median": -0.68,
+        "q1": -1.65,
+        "q3": 0.26
+      }
+    }
+  ],
+  "only_in": {},
+  "commits": {
+    "current": "145e664",
+    "same": "145e664"
+  },
+  "environment": {
+    "machine": "Apple M3 Pro",
+    "cores": 11,
+    "arch": "arm64",
+    "os": "macOS-27.2.1-arm64-arm-64bit",
+    "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13) (Homebrew)",
+    "load": [
+      7.58,
+      4.26
+    ]
+  }
+}

@@ -169,6 +169,21 @@ impl Default for ClothStep {
     }
 }
 
+/// Triangles of a smooth surface over a [Cloth], for drawing. See [Cloth::refined_mesh].
+#[derive(Debug, Clone)]
+pub struct ClothMesh {
+    /// Vertices per row.
+    pub columns: usize,
+    pub rows: usize,
+    /// In m, row by row.
+    pub positions: Vec<Vec3>,
+    /// Unit normals of the surface with the orientation of [Cloth::normal], or zero where
+    /// the surface is degenerate.
+    pub normals: Vec<Vec3>,
+    /// Two triangles per cell, wound so that their faces agree with the normals.
+    pub triangles: Vec<[u32; 3]>,
+}
+
 /// A rectangular sheet of [Fabric] sampled at `columns * rows` vertices, row by row.
 ///
 /// ```
@@ -301,6 +316,77 @@ impl Cloth {
         let along_row = at((column + 1).min(self.columns - 1), row) - at(column.max(1) - 1, row);
         let along_column = at(column, (row + 1).min(self.rows - 1)) - at(column, row.max(1) - 1);
         along_column.cross(along_row).normalize_or_zero()
+    }
+
+    /// A finer mesh for drawing, with `factor` cells along each side of a cell of the
+    /// sheet. The simulation does not change.
+    ///
+    /// The surface is the uniform cubic B-spline with the vertices as control points,
+    /// continued beyond the border with mirrored points. It keeps flat and evenly
+    /// stretched sheets and the four corners, but smooths everything else: it passes near
+    /// the other vertices, pinned ones included, not through them. It does so even with a
+    /// factor of 1, and it does not keep the sheet out of colliders.
+    ///
+    /// Fails for a factor of 0, for more than 67108864 vertices and for a state that is
+    /// not finite.
+    pub fn refined_mesh(&self, factor: usize) -> Result<ClothMesh, &'static str> {
+        const MAX_VERTICES: usize = 1 << 26;
+        let fine = |n: usize| (n - 1).checked_mul(factor)?.checked_add(1);
+        let size = fine(self.columns)
+            .zip(fine(self.rows))
+            .filter(|&(c, r)| factor > 0 && c.checked_mul(r).is_some_and(|n| n <= MAX_VERTICES));
+        let Some((columns, rows)) = size else {
+            return Err("cloth refinement needs a positive factor and at most 67108864 vertices");
+        };
+        let p = &self.positions;
+        if [p.x.len(), p.y.len(), p.z.len()] != [self.inv_mass.len(); 3] {
+            return Err("cloth component lengths differ from the grid");
+        }
+        if !(0..p.len()).all(|i| p.get(i).is_finite()) {
+            return Err("non-finite cloth state");
+        }
+
+        // Evaluate the tensor product one direction at a time: first along every row.
+        let across = Spline::new(self.columns, factor);
+        let along = Spline::new(self.rows, factor);
+        let mut points = Vec::with_capacity(self.rows * columns);
+        let mut slopes = Vec::with_capacity(self.rows * columns);
+        for row in 0..self.rows {
+            for sample in &across.samples {
+                let at = |column| p.get(row * self.columns + column);
+                let (point, slope) = sample.evaluate(self.columns, at);
+                points.push(point);
+                slopes.push(slope);
+            }
+        }
+        let mut mesh = ClothMesh {
+            columns,
+            rows,
+            positions: Vec::with_capacity(columns * rows),
+            normals: Vec::with_capacity(columns * rows),
+            triangles: Vec::with_capacity(2 * (columns - 1) * (rows - 1)),
+        };
+        for sample in &along.samples {
+            for column in 0..columns {
+                let at = |row| points[row * columns + column];
+                let (point, down) = sample.evaluate(self.rows, at);
+                let right = sample.blend(self.rows, |row| slopes[row * columns + column]);
+                if !point.is_finite() {
+                    return Err("non-finite refined cloth");
+                }
+                mesh.positions.push(point);
+                mesh.normals.push(down.cross(right).normalize_or_zero());
+            }
+        }
+        for row in 1..rows {
+            for column in 1..columns {
+                let d = (row * columns + column) as u32;
+                let [a, b, c] = [d - columns as u32 - 1, d - columns as u32, d - 1];
+                mesh.triangles.push([a, c, b]);
+                mesh.triangles.push([b, c, d]);
+            }
+        }
+        Ok(mesh)
     }
 
     /// FNV-1a hash of the raw position and velocity bits, for reproducibility checks.
@@ -452,6 +538,86 @@ impl Cloth {
         self.positions = now;
         self.velocities = velocities;
         Ok(())
+    }
+}
+
+/// Sample positions of a uniform cubic B-spline through `count` control points.
+struct Spline {
+    samples: Vec<SplineSample>,
+}
+
+/// One position: the segment it lies in and the weights of the four points around it.
+struct SplineSample {
+    segment: usize,
+    weights: [f32; 4],
+    /// Derivative of the weights by the parameter of the segment.
+    slopes: [f32; 4],
+}
+
+impl Spline {
+    fn new(count: usize, factor: usize) -> Self {
+        let samples = (0..=(count - 1) * factor)
+            .map(|k| {
+                // The last sample ends the last segment instead of starting another.
+                let segment = (k / factor).min(count - 2);
+                let s = (k - segment * factor) as f32 / factor as f32;
+                let r = 1.0 - s;
+                SplineSample {
+                    segment,
+                    weights: [
+                        r * r * r,
+                        (3.0 * s - 6.0) * s * s + 4.0,
+                        ((3.0 - 3.0 * s) * s + 3.0) * s + 1.0,
+                        s * s * s,
+                    ]
+                    .map(|w| w / 6.0),
+                    slopes: [
+                        -r * r,
+                        (3.0 * s - 4.0) * s,
+                        (2.0 - 3.0 * s) * s + 1.0,
+                        s * s,
+                    ]
+                    .map(|w| w * 0.5),
+                }
+            })
+            .collect();
+        Self { samples }
+    }
+}
+
+impl SplineSample {
+    /// The four control points, with mirrored ones beyond the ends.
+    fn points(&self, count: usize, at: impl Fn(usize) -> Vec3) -> [Vec3; 4] {
+        let i = self.segment;
+        let before = if i == 0 {
+            at(0) * 2.0 - at(1)
+        } else {
+            at(i - 1)
+        };
+        let after = if i + 2 == count {
+            at(count - 1) * 2.0 - at(count - 2)
+        } else {
+            at(i + 2)
+        };
+        [before, at(i), at(i + 1), after]
+    }
+
+    fn blend(&self, count: usize, at: impl Fn(usize) -> Vec3) -> Vec3 {
+        let p = self.points(count, at);
+        let w = self.weights;
+        p[0] * w[0] + p[1] * w[1] + p[2] * w[2] + p[3] * w[3]
+    }
+
+    /// Value and derivative.
+    fn evaluate(&self, count: usize, at: impl Fn(usize) -> Vec3) -> (Vec3, Vec3) {
+        let p = self.points(count, at);
+        let (w, d) = (self.weights, self.slopes);
+        // The slope weights add up to zero, so differences from one point lose less to
+        // rounding and give exactly zero for equal points.
+        (
+            p[0] * w[0] + p[1] * w[1] + p[2] * w[2] + p[3] * w[3],
+            (p[0] - p[1]) * d[0] + (p[2] - p[1]) * d[2] + (p[3] - p[1]) * d[3],
+        )
     }
 }
 

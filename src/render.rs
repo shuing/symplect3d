@@ -4,12 +4,14 @@
 use std::io::{self, ErrorKind, Write};
 use std::num::NonZeroU32;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use glam::{DVec3, Vec3};
 
-use crate::backend::ComputeBackend;
+use crate::backend::{try_for_each_in_order, ComputeBackend};
 use crate::camera::Camera;
-use crate::color::{beauty_to_u8, clay_to_u8};
+use crate::color::{BlockQuantizer, Lanes, BLOCK};
 use crate::math::Ray;
 use crate::output::replace_file;
 use crate::sdf::Hit;
@@ -166,6 +168,20 @@ pub struct DualRenderOutput {
     pub geometry_hash: u64,
 }
 
+/// What [try_render_layers] renders: the pair and the images that [RenderOptions] asks for.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct RenderLayers {
+    /// The output of [try_render_with] without the extra images.
+    pub pair: DualRenderOutput,
+    /// Clay of what lies behind transparent first surfaces, asked for with
+    /// [RenderOptions::clay_behind]. Every sample without a value of
+    /// [SceneFrame::shade_clay_behind] counts with its normal Clay. `None` if it was not
+    /// asked for, or if no sample of the rendered region returned a value. The image would
+    /// then have the bytes of [DualRenderOutput::clay].
+    pub clay_behind: Option<ImageBuffer>,
+}
+
 /// Rendering configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct RenderConfig {
@@ -218,6 +234,9 @@ pub struct RenderOptions {
     /// - The camera stands still at the time of the frame.
     /// - The moments have the precision of [RenderConfig::time_sec], an `f32`.
     pub shutter: Option<NonZeroU32>,
+    /// Also render [RenderLayers::clay_behind]. Only [try_render_layers] can return it, so
+    /// [try_render_with] returns [ErrorKind::InvalidInput] if this is set.
+    pub clay_behind: bool,
 }
 
 impl RenderOptions {
@@ -233,7 +252,13 @@ impl RenderOptions {
         self
     }
 
-    /// Checks `cfg` and the options that depend on it, without a scene. [try_render_with]
+    /// Sets [Self::clay_behind].
+    pub fn clay_behind(mut self) -> Self {
+        self.clay_behind = true;
+        self
+    }
+
+    /// Checks `cfg` and the options that depend on it, without a scene. [try_render_layers]
     /// does the same before it does anything else.
     pub fn validate(&self, cfg: &RenderConfig) -> io::Result<()> {
         cfg.validate()?;
@@ -348,6 +373,19 @@ pub trait SceneFrame: Sync {
         let _ = id;
         self.shade_pair(ray, hit)
     }
+
+    /// Clay of what lies behind a transparent first surface, as linear luminance like the
+    /// Clay of [Self::shade_pair]. Return `None` where the first surface is opaque.
+    ///
+    /// The renderer calls this only with [RenderOptions::clay_behind], once for every sample
+    /// with a hit, right after [Self::shade_sample] of that sample on the same thread. It
+    /// does not trace again: a frame follows its own ray beyond `hit`. The value changes
+    /// [RenderLayers::clay_behind] only, not the pair, the geometry or its hash. A value
+    /// that is not finite stops the render.
+    fn shade_clay_behind(&self, ray: &Ray, hit: &Hit, id: SampleId) -> Option<f32> {
+        let _ = (ray, hit, id);
+        None
+    }
 }
 
 struct DirectFrame<'a, S: ?Sized> {
@@ -424,6 +462,10 @@ impl SceneFrame for Exposure<'_> {
     fn shade_sample(&self, ray: &Ray, hit: Option<&Hit>, id: SampleId) -> (Vec3, f32) {
         self.moments[id.sample as usize].shade_sample(ray, hit, id)
     }
+
+    fn shade_clay_behind(&self, ray: &Ray, hit: &Hit, id: SampleId) -> Option<f32> {
+        self.moments[id.sample as usize].shade_clay_behind(ray, hit, id)
+    }
 }
 
 /// Trait implemented by every procedural 3D scene in symplect3d.
@@ -464,6 +506,18 @@ pub trait Scene: Send + Sync {
             self.shade_beauty(ray, hit, time_sec),
             self.shade_clay(ray, hit, time_sec),
         )
+    }
+
+    /// Position at the time `to` of the surface point that `hit` shows at the time `from`,
+    /// in world coordinates and seconds. [crate::motion::try_render_motion] uses it.
+    ///
+    /// `None` means that the scene cannot tell, for example for foam or ripples on water,
+    /// which have no fixed surface point. A scene that cuts to other content between the
+    /// two times returns `None` too. The default always does. The result must depend only
+    /// on the arguments and on the scene, and a result that is not finite is an error.
+    fn position_at(&self, hit: &Hit, from: f32, to: f32) -> Option<Vec3> {
+        let _ = (hit, from, to);
+        None
     }
 }
 
@@ -522,14 +576,29 @@ pub fn try_render_dual<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
     try_render_with(scene, backend, cfg, RenderOptions::default())
 }
 
-/// Like [try_render_dual], with [RenderOptions]. Invalid options return
-/// [ErrorKind::InvalidInput] before the scene is called.
+/// Like [try_render_dual], with [RenderOptions]. Invalid options, and those that only
+/// [try_render_layers] can serve, return [ErrorKind::InvalidInput] before the scene is called.
 pub fn try_render_with<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
     scene: &S,
     backend: &B,
     cfg: RenderConfig,
     options: RenderOptions,
 ) -> io::Result<DualRenderOutput> {
+    if options.clay_behind {
+        return Err(invalid("clay_behind needs try_render_layers"));
+    }
+    Ok(try_render_layers(scene, backend, cfg, options)?.pair)
+}
+
+/// Like [try_render_with], and also returns the images that [RenderOptions] asks for. Each
+/// primary ray is still traced once. Invalid options return [ErrorKind::InvalidInput]
+/// before the scene is called.
+pub fn try_render_layers<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
+    scene: &S,
+    backend: &B,
+    cfg: RenderConfig,
+    options: RenderOptions,
+) -> io::Result<RenderLayers> {
     options.validate(&cfg)?;
     let region = options.region.unwrap_or(Region {
         x: 0,
@@ -548,51 +617,66 @@ pub fn try_render_with<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
     let mut beauty = ImageBuffer::try_new(region.width, region.height)?;
     let mut clay = ImageBuffer::try_new(region.width, region.height)?;
     let mut geometry = vec![PixelGeometry::default(); w * region.height as usize];
+    let mut behind = match options.clay_behind {
+        true => Some(ImageBuffer::try_new(region.width, region.height)?),
+        false => None,
+    };
+    // Whether any sample returned a value of its own.
+    let any_behind = AtomicBool::new(false);
+    let mut behind_rows = behind.as_mut().map(|b| b.rgb.chunks_exact_mut(w * 3));
+    let hasher = RowHasher::new(region.height as usize);
 
     let mut rows: Vec<_> = beauty
         .rgb
         .chunks_exact_mut(w * 3)
         .zip(clay.rgb.chunks_exact_mut(w * 3))
         .zip(geometry.chunks_exact_mut(w))
+        .map(|rows| (rows, behind_rows.as_mut().and_then(Iterator::next)))
         .collect();
-    backend.try_for_each_mut(&mut rows, |y, ((beauty_row, clay_row), geo_row)| {
+    try_for_each_in_order(backend, &mut rows, |y, (rows, behind_row)| {
+        let ((beauty_row, clay_row), geo_row) = rows;
         // Rays, ids and dither use the pixel numbers of the whole frame.
-        let py = region.y + y as u32;
-        let mut samples = (region.x..region.x + region.width)
-            .flat_map(|px| (0..).zip(&offsets).map(move |(s, &o)| (px, s, o)));
-        let mut rays = Vec::with_capacity(BATCH);
-        let mut ids = Vec::with_capacity(BATCH);
+        let mut next = SampleId {
+            x: region.x,
+            y: region.y + y as u32,
+            sample: 0,
+        };
+        let end = region.x + region.width;
+        let mut rays = [Ray::new(Vec3::ZERO, Vec3::Z); BATCH];
+        let mut ids = [next; BATCH];
         let mut hits = [None; BATCH];
-        let mut next = 0;
-        for (x, geo) in geo_row.iter_mut().enumerate() {
-            let px = region.x + x as u32;
-            // A long run of bright, finite f32 samples must not overflow the average.
-            let mut beauty_acc = DVec3::ZERO;
-            let mut clay_acc = 0.0f64;
-            for s in 0..offsets.len() {
-                if next == rays.len() {
-                    rays.clear();
-                    ids.clear();
-                    for (px, sample, offset) in samples.by_ref().take(BATCH) {
-                        rays.push(cam.ray(px, py, cfg.width, cfg.height, offset));
-                        ids.push(SampleId {
-                            x: px,
-                            y: py,
-                            sample,
-                        });
-                    }
-                    if !rays.iter().all(Ray::is_finite) {
-                        return Err(io::Error::new(
-                            ErrorKind::InvalidData,
-                            "non-finite camera ray",
-                        ));
-                    }
-                    hits.fill(None);
-                    frame.trace_samples(&rays, &ids, &mut hits[..rays.len()]);
-                    next = 0;
+        // A long run of bright, finite f32 samples must not overflow the average.
+        let mut beauty_acc = DVec3::ZERO;
+        let mut clay_acc = 0.0f64;
+        let mut behind_acc = 0.0f64;
+        // Averages of the pixels since the last multiple of BLOCK.
+        let mut beauty = [[0.0; BLOCK]; 3];
+        let mut clay: Lanes = [0.0; BLOCK];
+        let mut behind: Lanes = [0.0; BLOCK];
+        while next.x < end {
+            let mut count = 0;
+            let mut finite = true;
+            while count < BATCH && next.x < end {
+                let offset = offsets[next.sample as usize];
+                let ray = cam.ray(next.x, next.y, cfg.width, cfg.height, offset);
+                finite &= ray.is_finite();
+                (rays[count], ids[count]) = (ray, next);
+                count += 1;
+                next.sample += 1;
+                if next.sample == cfg.samples {
+                    (next.x, next.sample) = (next.x + 1, 0);
                 }
-                let (ray, id, hit) = (rays[next], ids[next], hits[next]);
-                next += 1;
+            }
+            if !finite {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidData,
+                    "non-finite camera ray",
+                ));
+            }
+            hits.fill(None);
+            frame.trace_samples(&rays[..count], &ids[..count], &mut hits[..count]);
+            for ((ray, &id), hit) in rays[..count].iter().zip(&ids).zip(&hits) {
+                let x = (id.x - region.x) as usize;
                 if let Some(h) = hit {
                     if !h.t.is_finite()
                         || h.t < 0.0
@@ -604,45 +688,62 @@ pub fn try_render_with<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
                             "invalid primary hit",
                         ));
                     }
-                    if s == 0 {
-                        *geo = PixelGeometry {
+                    if id.sample == 0 {
+                        geo_row[x] = PixelGeometry {
                             surface_id: h.surface_id,
                             depth: h.t,
                         };
                     }
                 }
-                let (rgb, luma) = frame.shade_sample(&ray, hit.as_ref(), id);
+                let (rgb, luma) = frame.shade_sample(ray, hit.as_ref(), id);
                 beauty_acc += rgb.as_dvec3();
                 clay_acc += f64::from(luma);
+                if behind_row.is_some() {
+                    let own = hit.and_then(|h| frame.shade_clay_behind(ray, &h, id));
+                    if own.is_some() {
+                        any_behind.store(true, Ordering::Relaxed);
+                    }
+                    behind_acc += f64::from(own.unwrap_or(luma));
+                }
+                if id.sample + 1 < cfg.samples {
+                    continue;
+                }
+                if !beauty_acc.is_finite() || !clay_acc.is_finite() || !behind_acc.is_finite() {
+                    return Err(io::Error::new(
+                        ErrorKind::InvalidData,
+                        "non-finite shading result",
+                    ));
+                }
+                let i = x % BLOCK;
+                let rgb = (beauty_acc * inv_spp).as_vec3();
+                [beauty[0][i], beauty[1][i], beauty[2][i]] = rgb.to_array();
+                clay[i] = (clay_acc * inv_spp) as f32;
+                behind[i] = (behind_acc * inv_spp) as f32;
+                (beauty_acc, clay_acc, behind_acc) = (DVec3::ZERO, 0.0, 0.0);
+                if i + 1 == BLOCK || x + 1 == w {
+                    let bytes = (x - i) * 3..(x + 1) * 3;
+                    let quantizer = BlockQuantizer::new(id.x - i as u32, id.y, cfg.frame);
+                    quantizer.beauty(&beauty, &mut beauty_row[bytes.clone()]);
+                    quantizer.clay(&clay, &mut clay_row[bytes.clone()]);
+                    if let Some(row) = behind_row {
+                        quantizer.clay(&behind, &mut row[bytes]);
+                    }
+                }
             }
-            if !beauty_acc.is_finite() || !clay_acc.is_finite() {
-                return Err(io::Error::new(
-                    ErrorKind::InvalidData,
-                    "non-finite shading result",
-                ));
-            }
-            let i = x * 3;
-            beauty_row[i..i + 3].copy_from_slice(&beauty_to_u8(
-                (beauty_acc * inv_spp).as_vec3(),
-                px,
-                py,
-                cfg.frame,
-            ));
-            clay_row[i..i + 3].copy_from_slice(&clay_to_u8(
-                (clay_acc * inv_spp) as f32,
-                px,
-                py,
-                cfg.frame,
-            ));
         }
+        let finished: &mut [_] = std::mem::take(geo_row);
+        hasher.finish(y, finished);
         Ok(())
     })?;
-    let geometry_hash = hash_geometry(&geometry);
-    Ok(DualRenderOutput {
-        beauty,
-        clay,
-        geometry,
-        geometry_hash,
+    let geometry_hash = hasher.into_hash();
+    Ok(RenderLayers {
+        pair: DualRenderOutput {
+            beauty,
+            clay,
+            geometry,
+            geometry_hash,
+        },
+        clay_behind: behind.filter(|_| any_behind.into_inner()),
     })
 }
 
@@ -674,14 +775,58 @@ pub fn try_compose_split(beauty: &ImageBuffer, clay: &ImageBuffer) -> io::Result
     Ok(out)
 }
 
+/// Hashes finished rows in image order while later rows still render. Each byte needs the
+/// hash of all bytes before it, so the rows cannot be hashed independently.
+struct RowHasher<'a> {
+    finished: Vec<OnceLock<&'a [PixelGeometry]>>,
+    /// The first row that is not hashed yet, and the hash of the rows before it.
+    state: Mutex<(usize, u64)>,
+}
+
+impl<'a> RowHasher<'a> {
+    fn new(rows: usize) -> Self {
+        Self {
+            finished: (0..rows).map(|_| OnceLock::new()).collect(),
+            state: Mutex::new((0, FNV_OFFSET)),
+        }
+    }
+
+    /// Adds a finished row and hashes the rows that are ready, unless another worker does.
+    fn finish(&self, y: usize, row: &'a [PixelGeometry]) {
+        let _ = self.finished[y].set(row);
+        if let Ok(mut state) = self.state.try_lock() {
+            self.advance(&mut state);
+        }
+    }
+
+    fn advance(&self, (next, hash): &mut (usize, u64)) {
+        while let Some(row) = self.finished.get(*next).and_then(OnceLock::get) {
+            *hash = extend_hash(*hash, row);
+            *next += 1;
+        }
+    }
+
+    /// Hashes the rows that no worker got to.
+    fn into_hash(self) -> u64 {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        self.advance(&mut state);
+        state.1
+    }
+}
+
+const FNV_OFFSET: u64 = 0xcbf29ce484222325;
+
 /// Deterministic 64-bit FNV-1a hash over the shared primary geometry buffer.
 pub fn hash_geometry(geo: &[PixelGeometry]) -> u64 {
+    extend_hash(FNV_OFFSET, geo)
+}
+
+fn extend_hash(mut h: u64, geo: &[PixelGeometry]) -> u64 {
     // A zero byte only multiplies the hash, so a byte and the zeros after it need one
     // multiplication by a power of the prime.
     const PRIME: u64 = 0x100000001b3;
     const PRIME_2: u64 = PRIME.wrapping_pow(2);
     const PRIME_6: u64 = PRIME.wrapping_pow(6);
-    let mut h: u64 = 0xcbf29ce484222325;
     let mut add = |byte: u8, factor: u64| h = (h ^ u64::from(byte)).wrapping_mul(factor);
     for g in geo {
         // Quantize depth to 0.1 mm for deterministic hash
@@ -790,6 +935,33 @@ mod tests {
         }
         assert_eq!(hash_geometry(&geometry), plain(&geometry));
         assert_eq!(hash_geometry(&[]), plain(&[]));
+    }
+
+    #[test]
+    fn rows_may_finish_in_any_order_and_while_another_worker_hashes() {
+        let geometry: Vec<_> = (0..40)
+            .map(|i| PixelGeometry {
+                surface_id: i,
+                depth: f32::from(i) * 0.37,
+            })
+            .collect();
+        let rows: Vec<_> = geometry.chunks(10).collect();
+        let orders = (0..256).map(|n| [n % 4, n / 4 % 4, n / 16 % 4, n / 64]);
+        for order in orders.filter(|order| (0..4).all(|y| order.contains(&y))) {
+            for busy_from in 0..=4 {
+                let hasher = RowHasher::new(4);
+                let mut lock = None;
+                for (i, &y) in order.iter().enumerate() {
+                    if i == busy_from {
+                        lock = Some(hasher.state.lock().unwrap());
+                    }
+                    hasher.finish(y, rows[y]);
+                }
+                drop(lock);
+                let case = format!("{order:?}, busy from {busy_from}");
+                assert_eq!(hasher.into_hash(), hash_geometry(&geometry), "{case}");
+            }
+        }
     }
 
     #[test]
