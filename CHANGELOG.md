@@ -4,6 +4,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+### Added
+
+- GitHub Actions checks every pull request and `main`: tests on Linux, macOS and Windows, formatting, Clippy and rustdoc with Rust 1.85.0 and stable, and the Python script tests. GPU code is compiled but not run.
+
 ## [0.1.1] - 2026-12-28
 
 ### Added
