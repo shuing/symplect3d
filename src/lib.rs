@@ -24,6 +24,7 @@ pub use glam;
 
 pub mod audio;
 pub mod backend;
+pub mod balloon;
 pub mod bvh;
 pub mod camera;
 pub mod caustics;
