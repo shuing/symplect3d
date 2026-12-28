@@ -559,7 +559,7 @@ class FarmTest(unittest.TestCase):
         claim = farm.Claim(folder, job, 1, worker)
         self.assertTrue(claim.take())
         self.assertTrue(claim.beat())
-        with mock.patch.object(farm, "is_link", return_value=True):
+        with mock.patch.object(farm, "is_link", lambda info: stat.S_ISREG(info.st_mode)):
             self.assertFalse(claim.beat())
         Path(claim.path).write_text("dam")  # A beat that was cut off.
         self.assertTrue(claim.beat())
@@ -730,6 +730,7 @@ class FarmTest(unittest.TestCase):
         victim.write_text("keep")
         try:
             (self.dir / "link").symlink_to(self.share, target_is_directory=True)
+            os.link(victim, self.dir / "hard link")
         except OSError:
             self.skipTest("this account may not create links")
         folder = self.folder()
@@ -758,6 +759,21 @@ class FarmTest(unittest.TestCase):
             self.assertRaises(farm.Refused, write)
             Path(path).unlink()
             Path(path).mkdir()
+        # A beat writes to a file that exists, so this link leads to one with the same name.
+        claim, marks = farm.Claim(folder, job, 1, self.worker()), Path(folder.marks)
+        twin = outside / Path(claim.path).name
+        twin.write_text("{}")
+        marks.rmdir()
+        marks.symlink_to(outside, target_is_directory=True)
+        self.assertTrue(claim.beat())
+        self.assertEqual(twin.read_text(), "{}")
+        twin.unlink()
+        marks.unlink()
+        marks.mkdir()
+        os.link(victim, claim.path)
+        self.assertFalse(claim.beat())
+        self.assertEqual(victim.read_text(), "keep")
+        Path(claim.path).unlink()
         self.assertEqual(list(outside.iterdir()), [])
         # The names of files may be links, too. The claim is skipped and the result replaced.
         Path(folder.mark(job, 1, "claim")).symlink_to(self.dir / "created")

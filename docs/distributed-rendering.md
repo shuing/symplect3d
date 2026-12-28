@@ -93,7 +93,7 @@ Workers that wait look for jobs every two seconds or more often.
 
 | Event | What happens |
 | --- | --- |
-| A worker is killed, crashes or loses its network | Its claim stops changing. After six beats, three minutes by default, another worker marks the attempt as failed and the job is free again. |
+| A worker is killed, crashes or loses its network | Its claim stops changing. After six beats, three minutes by default, another worker marks the attempt as failed and the job is free again. Workers look at the claims between jobs and while they wait, so this can take up to two of their jobs longer. |
 | A machine sleeps and wakes up | The same. If it still finishes its old render, both results have the same bytes and the first one counts. |
 | Ctrl-C, `SIGTERM` or a closed terminal | The worker stops its renderer and gives the job back at once. This does not count as a failure. |
 | The renderer fails or its QA does not pass | The job is tried again after the others, by default three times in all. Then it is skipped, `status` shows the reason and `work` ends with exit code 1. `check --retry` returns such jobs to the queue. |
@@ -126,7 +126,7 @@ So choose jobs of a minute or more, and a beat that is at least twice the delay 
 
 ## Manifests and folders from other people
 
-A manifest cannot run a command. It holds numbers and three checked words, and the script turns them into one fixed form of `symplect3d render`. It refuses unknown and repeated fields, values beyond the limits of the renderer, gaps or overlaps between bands, more than 100,000 jobs and files larger than 32 MiB. The path of the renderer and that of the folder come from your own command line. Below the shared folder the script writes nothing through a symbolic link or a Windows junction.
+A manifest cannot run a command. It holds numbers and three checked words, and the script turns them into one fixed form of `symplect3d render`. It refuses unknown and repeated fields, values beyond the limits of the renderer, gaps or overlaps between bands, more than 100,000 jobs and files larger than 32 MiB. The path of the renderer and that of the folder come from your own command line. Below the shared folder the script writes nothing through a symbolic link, a hard link or a Windows junction.
 
 This does not make the other people trustworthy:
 

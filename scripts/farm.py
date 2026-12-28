@@ -570,18 +570,21 @@ class Claim:
             if (any(os.path.exists(self.folder.mark(self.job, self.attempt, kind))
                     for kind in ("done", "failed")) and self.folder.is_done(self.job)):
                 return False
+            self.folder.guard()
             if is_link(os.lstat(self.path)):
                 return False  # Windows has no O_NOFOLLOW.
             flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
             with os.fdopen(os.open(self.path, flags), "r+b") as file:
+                if os.fstat(file.fileno()).st_nlink > 1:
+                    return False  # A hard link. The file may belong to another folder.
                 # A sync tool lets two machines create the same claim and keeps one of them.
                 if parse_mark(file.read(MAX_MARK)).get("worker", mine) != mine:
                     return False
                 file.seek(0)
                 file.write(self.content())
                 file.truncate()
-        except OSError:
-            pass  # The folder may answer again at the next beat.
+        except (OSError, Refused):
+            pass  # The folder may answer again at the next beat. Publishing refuses a link.
         return True
 
 
