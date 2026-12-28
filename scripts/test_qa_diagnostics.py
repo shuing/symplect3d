@@ -66,6 +66,44 @@ class DiagnosticTests(unittest.TestCase):
         self.report.write_text("[" * 100_000, encoding="utf-8")
         self.assertEqual(self.run_cli(*pair, "--qa-json", str(self.report)), (2, ""))
 
+    def test_a_third_image_adds_its_own_fields_and_changes_nothing_else(self):
+        pair = ("--beauty", self.b, "--clay", self.c)
+        code, without = self.run_cli(*pair)
+        self.assertEqual(code, 0)
+        self.assertNotIn("clay_behind", without)
+        behind = str(self.root / "behind.png")
+        # One vertical edge, far from the Beauty edge: none of it overlaps.
+        image = np.zeros_like(self.image)
+        image[:, 3:] = 255
+        self.assertTrue(cv2.imwrite(behind, image))
+        code, text = self.run_cli(*pair, "--clay-behind", behind)
+        report = json.loads(text)
+        self.assertEqual(code, 0)
+        self.assertEqual(report.pop("clay_behind_edge_overlap_ratio"), 0.0)
+        self.assertEqual(report.pop("clay_behind_max_chroma_diff"), 0)
+        self.assertEqual(report.pop("clay_behind_non_neutral_px"), 0)
+        self.assertEqual(report, json.loads(without))
+        self.assertEqual(report["clay_edge_overlap_ratio"], 1.0)
+        # The same edge as Beauty overlaps entirely.
+        self.assertEqual(qa.analyze_pair(self.b, self.c, clay_behind_path=self.b)
+                         ["clay_behind_edge_overlap_ratio"], 1.0)
+
+    def test_a_third_image_must_be_neutral_and_of_the_same_size(self):
+        behind = str(self.root / "behind.png")
+        image = self.image.copy()
+        image[0, 0, 0] = 7
+        self.assertTrue(cv2.imwrite(behind, image))
+        result = qa.analyze_pair(self.b, self.c, clay_behind_path=behind)
+        self.assertFalse(result["pass"])
+        self.assertEqual(result["clay_behind_non_neutral_px"], 1)
+        self.assertEqual(result["clay_behind_max_chroma_diff"], 7)
+        self.assertEqual(result["clay_non_neutral_px"], 0)
+        self.assertTrue(cv2.imwrite(behind, self.image[:2]))
+        with self.assertRaises(ValueError):
+            qa.analyze_pair(self.b, self.c, clay_behind_path=behind)
+        with self.assertRaises(ValueError):
+            qa.analyze_pair(self.b, self.c, clay_behind_path=str(self.root / "absent.png"))
+
     def test_matching_edges_and_maps(self):
         result = qa.analyze_pair(self.b, self.c, out_dir=str(self.root))
         self.assertTrue(result["pass"])

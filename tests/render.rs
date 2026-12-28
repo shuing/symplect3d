@@ -6,11 +6,13 @@ use std::sync::Mutex;
 use glam::Vec3;
 use symplect3d::backend::{BackendCapabilities, ComputeBackend, CpuRayonBackend};
 use symplect3d::camera::Camera;
+use symplect3d::color::clay_to_u8;
 use symplect3d::field::{ParticleField, WindField};
 use symplect3d::math::{hash3, Ray};
 use symplect3d::render::{
-    hash_geometry, sample_offset, try_render_dual, try_render_with, DualRenderOutput, ImageBuffer,
-    Region, RenderConfig, RenderOptions, SampleId, Scene, SceneFrame,
+    hash_geometry, sample_offset, try_render_dual, try_render_layers, try_render_with,
+    DualRenderOutput, ImageBuffer, Region, RenderConfig, RenderOptions, SampleId, Scene,
+    SceneFrame,
 };
 use symplect3d::scenes::BuiltinScene;
 use symplect3d::sdf::Hit;
@@ -1085,4 +1087,248 @@ fn blur_does_not_depend_on_threads_and_crops_like_a_sharp_frame() {
     let sharp = render(1, RenderOptions::default());
     assert!(one.beauty.rgb != sharp.beauty.rgb);
     assert_same_output(&render(3, shutter(2).region(region)), &crop(&one, region));
+}
+
+/// A clear pane on one side of the view, an opaque wall on the other and open sky above.
+#[derive(Default)]
+struct Pane {
+    traces: AtomicUsize,
+    behind_calls: AtomicUsize,
+    /// Returned behind the pane instead of the value of the moment.
+    fixed: Option<f32>,
+}
+
+struct PaneFrame<'a> {
+    pane: &'a Pane,
+    time: f32,
+}
+
+const CLEAR: u16 = 1;
+const OPAQUE: u16 = 2;
+const PANE_CLAY: f32 = 0.25;
+const SKY_CLAY: f32 = 0.5;
+
+fn pane_surface(dir: Vec3) -> Option<u16> {
+    (dir.y < 0.1).then_some(if dir.x > 0.0 { CLEAR } else { OPAQUE })
+}
+
+/// The Clay of one sample in the third image, stated apart from the renderer.
+fn pane_behind(surface: Option<u16>, sample: u32, time: f32) -> f32 {
+    match surface {
+        // Every other sample sees something behind the pane.
+        Some(CLEAR) if sample % 2 == 0 => 8.0 * time,
+        Some(_) => PANE_CLAY,
+        None => SKY_CLAY,
+    }
+}
+
+impl Scene for Pane {
+    fn name(&self) -> &'static str {
+        "pane"
+    }
+    fn description(&self) -> &'static str {
+        "clear and opaque surfaces side by side"
+    }
+    fn camera(&self, _: f32) -> Camera {
+        Camera::look_at(Vec3::ZERO, Vec3::Z, Vec3::Y, 45.0)
+    }
+    fn prepare_frame(&self, cfg: RenderConfig) -> std::io::Result<Box<dyn SceneFrame + '_>> {
+        Ok(Box::new(PaneFrame {
+            pane: self,
+            time: cfg.time_sec(),
+        }))
+    }
+    fn trace_primary(&self, _: &Ray, _: f32) -> Option<Hit> {
+        unreachable!()
+    }
+    fn shade_beauty(&self, _: &Ray, _: Option<&Hit>, _: f32) -> Vec3 {
+        unreachable!()
+    }
+    fn shade_clay(&self, _: &Ray, _: Option<&Hit>, _: f32) -> f32 {
+        unreachable!()
+    }
+}
+
+impl SceneFrame for PaneFrame<'_> {
+    fn trace_primary(&self, ray: &Ray) -> Option<Hit> {
+        self.pane.traces.fetch_add(1, Ordering::Relaxed);
+        pane_surface(ray.dir).map(|surface_id| Hit {
+            t: 2.0,
+            position: ray.at(2.0),
+            normal: Vec3::NEG_Z,
+            surface_id,
+        })
+    }
+
+    fn shade_pair(&self, _: &Ray, hit: Option<&Hit>) -> (Vec3, f32) {
+        (Vec3::splat(0.3), hit.map_or(SKY_CLAY, |_| PANE_CLAY))
+    }
+
+    fn shade_clay_behind(&self, _: &Ray, hit: &Hit, id: SampleId) -> Option<f32> {
+        self.pane.behind_calls.fetch_add(1, Ordering::Relaxed);
+        let value = self.pane.fixed.unwrap_or(8.0 * self.time);
+        (hit.surface_id == CLEAR && id.sample % 2 == 0).then_some(value)
+    }
+}
+
+const PANE_CFG: RenderConfig = RenderConfig {
+    width: 24,
+    height: 16,
+    frame: 3,
+    fps: 24,
+    samples: 5,
+};
+
+fn behind() -> RenderOptions {
+    RenderOptions::default().clay_behind()
+}
+
+/// The third image of [Pane], from its rule and the public sample positions, with the
+/// number of samples that hit.
+fn expected_behind(cfg: RenderConfig, time: impl Fn(u32) -> f32) -> (Vec<u8>, usize) {
+    let cam = Pane::default().camera(0.0);
+    let (mut rgb, mut hits) = (Vec::new(), 0);
+    for py in 0..cfg.height {
+        for px in 0..cfg.width {
+            let mut sum = 0.0f64;
+            for s in 0..cfg.samples {
+                let offset = sample_offset(s, cfg.samples).unwrap();
+                let surface = pane_surface(cam.ray(px, py, cfg.width, cfg.height, offset).dir);
+                hits += usize::from(surface.is_some());
+                sum += f64::from(pane_behind(surface, s, time(s)));
+            }
+            let mean = (sum / f64::from(cfg.samples)) as f32;
+            rgb.extend(clay_to_u8(mean, px, py, cfg.frame));
+        }
+    }
+    (rgb, hits)
+}
+
+#[test]
+fn clay_behind_replaces_only_the_samples_that_return_a_value() {
+    let plain = try_render_dual(&Pane::default(), &CpuRayonBackend, PANE_CFG).unwrap();
+    let pane = Pane::default();
+    let layers = try_render_layers(&pane, &CpuRayonBackend, PANE_CFG, behind()).unwrap();
+    let (expected, hits) = expected_behind(PANE_CFG, |_| PANE_CFG.time_sec());
+    let image = layers.clay_behind.expect("the pane is in view");
+    assert_eq!((image.width, image.height), (24, 16));
+    assert_eq!(image.rgb, expected);
+    assert!(image.rgb.chunks_exact(3).all(|p| p == [p[0]; 3]));
+    assert_ne!(image.rgb, plain.clay.rgb);
+    assert_same_output(&layers.pair, &plain);
+    // One trace per sample, misses included, and one call for each sample with a hit.
+    let samples = 24 * 16 * 5;
+    assert!(hits > 0 && hits < samples);
+    assert_eq!(pane.traces.into_inner(), samples);
+    assert_eq!(pane.behind_calls.into_inner(), hits);
+}
+
+#[test]
+fn clay_behind_is_computed_only_on_request() {
+    let pane = Pane::default();
+    let layers =
+        try_render_layers(&pane, &CpuRayonBackend, PANE_CFG, RenderOptions::default()).unwrap();
+    assert!(layers.clay_behind.is_none());
+    try_render_dual(&pane, &CpuRayonBackend, PANE_CFG).unwrap();
+    assert_eq!(pane.behind_calls.load(Ordering::Relaxed), 0);
+
+    let traces = pane.traces.load(Ordering::Relaxed);
+    let error = try_render_with(&pane, &CpuRayonBackend, PANE_CFG, behind()).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(pane.traces.load(Ordering::Relaxed), traces);
+}
+
+#[test]
+fn a_scene_without_clay_behind_keeps_every_bit_and_gets_no_third_image() {
+    let cfg = RenderConfig {
+        width: 64,
+        height: 36,
+        frame: 0,
+        fps: 30,
+        samples: 4,
+    };
+    for id in BuiltinScene::all() {
+        let scene = id.build();
+        let plain = try_render_dual(scene.as_ref(), &CpuRayonBackend, cfg).unwrap();
+        let layers = try_render_layers(scene.as_ref(), &CpuRayonBackend, cfg, behind()).unwrap();
+        assert!(layers.clay_behind.is_none());
+        assert_same_output(&layers.pair, &plain);
+    }
+}
+
+#[test]
+fn regions_of_clay_behind_match_the_full_frame() {
+    let render =
+        |options| try_render_layers(&Pane::default(), &CpuRayonBackend, PANE_CFG, options).unwrap();
+    let full = render(behind());
+    let full_behind = full.clay_behind.clone().unwrap();
+    let crop_of = |image: &ImageBuffer, r: Region| -> Vec<u8> {
+        (r.y..r.y + r.height)
+            .flat_map(|y| {
+                let start = ((y * image.width + r.x) * 3) as usize;
+                image.rgb[start..start + r.width as usize * 3].to_vec()
+            })
+            .collect()
+    };
+    let region = |x, y, width, height| Region {
+        x,
+        y,
+        width,
+        height,
+    };
+    let mut without = 0;
+    // Across the edge of the pane, then each half alone.
+    for r in [
+        region(5, 3, 13, 9),
+        region(0, 0, 12, 16),
+        region(12, 0, 12, 16),
+    ] {
+        let part = render(behind().region(r));
+        assert_same_output(&part.pair, &crop(&full.pair, r));
+        // Without a transparent sample, the Clay of the region stands for the image.
+        without += usize::from(part.clay_behind.is_none());
+        let image = part.clay_behind.as_ref().unwrap_or(&part.pair.clay);
+        assert_eq!(image.rgb, crop_of(&full_behind, r), "{r:?}");
+    }
+    assert_eq!(without, 1);
+}
+
+#[test]
+fn clay_behind_does_not_depend_on_threads() {
+    let render = |threads| {
+        pool(threads).install(|| {
+            try_render_layers(&Pane::default(), &CpuRayonBackend, PANE_CFG, behind()).unwrap()
+        })
+    };
+    let one = render(1);
+    let serial = try_render_layers(&Pane::default(), &Serial, PANE_CFG, behind()).unwrap();
+    for other in [render(4), serial] {
+        assert_same_output(&one.pair, &other.pair);
+        assert_eq!(
+            one.clay_behind.as_ref().unwrap().rgb,
+            other.clay_behind.unwrap().rgb
+        );
+    }
+}
+
+#[test]
+fn each_sample_sees_behind_the_surface_at_its_own_moment() {
+    let cfg = PANE_CFG;
+    let options = behind().shutter(NonZeroU32::MIN);
+    let layers = try_render_layers(&Pane::default(), &CpuRayonBackend, cfg, options).unwrap();
+    let k = cfg.samples;
+    let (expected, _) = expected_behind(cfg, |s| (cfg.frame * k + s) as f32 / (cfg.fps * k) as f32);
+    assert_eq!(layers.clay_behind.unwrap().rgb, expected);
+}
+
+#[test]
+fn a_non_finite_value_behind_stops_the_render() {
+    for bad in [f32::NAN, f32::INFINITY] {
+        let pane = Pane {
+            fixed: Some(bad),
+            ..Pane::default()
+        };
+        let error = try_render_layers(&pane, &CpuRayonBackend, PANE_CFG, behind()).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    }
 }
