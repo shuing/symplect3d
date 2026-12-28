@@ -1,8 +1,10 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use symplect3d::render::ImageBuffer;
 
 struct Scratch(PathBuf);
 
@@ -59,6 +61,8 @@ fn help_version_info_and_scene_list() {
         (vec!["render", "--help"], "timeline"),
         (vec!["audio", "-h"], "--duration"),
         (vec!["render", "--scene", "pole", "--help"], "EXIT CODES"),
+        (vec!["--help"], "--region <X,Y,W,H>"),
+        (vec!["--help"], "--shutter <degrees>"),
         (vec!["--version"], env!("CARGO_PKG_VERSION")),
         (vec!["info"], "CUDA required  : false"),
         (vec!["info"], "GPU adapters   : "),
@@ -250,6 +254,168 @@ fn failed_png_write_does_not_publish_a_success_report() {
     assert!(!dir.0.join("report.json").exists());
 }
 
+#[test]
+fn an_encoded_png_holds_the_bytes_of_save_png() {
+    let dir = Scratch::new();
+    let mut image = ImageBuffer::new(31, 7);
+    for (i, value) in image.rgb.iter_mut().enumerate() {
+        *value = (i * 37 % 251) as u8;
+    }
+    let encoded = image.encode_png().unwrap();
+    fs::write(dir.0.join("saved"), b"old").unwrap();
+    encoded.save(dir.0.join("encoded")).unwrap();
+    image.save_png(dir.0.join("saved")).unwrap();
+    assert_eq!(dir.read("encoded"), dir.read("saved"));
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+
+    let bytes = dir.read("encoded");
+    let mut reader = png::Decoder::new(bytes.as_slice()).read_info().unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut pixels).unwrap();
+    assert_eq!((info.width, info.height), (31, 7));
+    assert_eq!(info.color_type, png::ColorType::Rgb);
+    assert_eq!(pixels, image.rgb);
+
+    image.rgb.pop();
+    let error = image.encode_png().unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(image.save_png(dir.0.join("saved")).is_err());
+    assert_eq!(dir.read("saved"), bytes);
+}
+
+#[test]
+fn every_pass_writes_the_same_files_and_lines_at_any_thread_count() {
+    let results = ["1", "4"].map(|threads| {
+        let dir = Scratch::new();
+        let mut lines = String::new();
+        for pass in ["beauty", "clay", "both", "split", "timeline"] {
+            let line = format!(
+                "render --pass {pass} --width 24 --height 16 --frame 239 --frames 2 \
+                 --out {pass} --qa-json {pass}/qa.json"
+            );
+            let mut command = dir.command(&line.split_whitespace().collect::<Vec<_>>());
+            let output = command.env("RAYON_NUM_THREADS", threads).output().unwrap();
+            assert!(output.status.success());
+            for line in String::from_utf8(output.stdout).unwrap().lines() {
+                // All but the time.
+                let (before, rest) = line.split_once(" in ").unwrap();
+                let after = rest.split_once(" ms").unwrap().1;
+                lines += &format!("{before}{after}\n");
+            }
+        }
+        let mut files = Vec::new();
+        for pass in fs::read_dir(&dir.0).unwrap() {
+            for file in fs::read_dir(pass.unwrap().path()).unwrap() {
+                let path = file.unwrap().path();
+                let name = path.strip_prefix(&dir.0).unwrap().to_owned();
+                files.push((name, fs::read(path).unwrap()));
+            }
+        }
+        files.sort();
+        (lines, files)
+    });
+    // 2 frames of 6 images and 5 reports.
+    assert_eq!(results[0].1.len(), 22);
+    assert!(results[0] == results[1]);
+}
+
+/// The message of the platform for writing a file over a directory.
+fn write_over_directory(dir: &Path) -> String {
+    fs::File::create(dir).unwrap_err().to_string()
+}
+
+#[test]
+fn a_failed_write_names_the_frame_and_the_file() {
+    let render = "render --width 24 --height 16 --frames 2 --out case --qa-json case/qa.json";
+    let render: Vec<_> = render.split(' ').collect();
+    let good = Scratch::new();
+    good.run(&render, 0);
+    let outputs = ["beauty", "clay", "qa"].map(|kind| {
+        let extension = if kind == "qa" { "json" } else { "png" };
+        move |frame: u32| format!("{kind}_{frame:04}.{extension}")
+    });
+    for (written_before, blocked) in outputs.iter().enumerate() {
+        let dir = Scratch::new();
+        let path = Path::new("case").join(blocked(1));
+        fs::create_dir_all(dir.0.join(&path)).unwrap();
+        let output = dir.run(&render, 1);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!(
+                "symplect3d: frame 0001: cannot write {}: {}\n",
+                path.display(),
+                write_over_directory(&dir.0.join(&path))
+            )
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(stdout.lines().count(), 1, "{stdout}");
+        assert!(stdout.contains("frame 0000"), "{stdout}");
+        // The first frame and the earlier files of the second one, and nothing else.
+        let mut expected: Vec<_> = outputs.iter().map(|name| name(0)).collect();
+        expected.extend(outputs[..written_before].iter().map(|name| name(1)));
+        for name in &expected {
+            let name = format!("case/{name}");
+            assert_eq!(dir.read(&name), good.read(&name), "{name}");
+        }
+        let count = fs::read_dir(dir.0.join("case")).unwrap().count();
+        assert_eq!(count, expected.len() + 1, "{}", path.display());
+    }
+}
+
+#[test]
+fn a_failed_audio_write_or_directory_names_the_path() {
+    let dir = Scratch::new();
+    fs::create_dir(dir.0.join("wind.wav")).unwrap();
+    let output = dir.run(&["audio", "--duration", "0.01", "--out", "wind.wav"], 1);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        format!(
+            "symplect3d: cannot write wind.wav: {}\n",
+            write_over_directory(&dir.0.join("wind.wav"))
+        )
+    );
+    fs::write(dir.0.join("file"), b"").unwrap();
+    let output = dir.run(&["audio", "--out", "file/wind.wav"], 1);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let start = "symplect3d: cannot create the directory file: ";
+    assert!(stderr.starts_with(start), "{stderr}");
+    let output = dir.run(&["render", "--out", "file"], 1);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.starts_with(start), "{stderr}");
+}
+
+/// An access control list can allow writing a file and creating one beside it, but not
+/// replacing it. That message names both files itself.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_refused_rename_is_named_once() {
+    let dir = Scratch::new();
+    fs::create_dir(dir.0.join("out")).unwrap();
+    fs::write(dir.0.join("out/beauty_0000.png"), b"old").unwrap();
+    let chmod = |args: &[&str]| {
+        let mut command = Command::new("/bin/chmod");
+        assert!(command
+            .current_dir(&dir.0)
+            .args(args)
+            .status()
+            .unwrap()
+            .success());
+    };
+    chmod(&["+a", "everyone deny delete", "out/beauty_0000.png"]);
+    chmod(&["+a", "everyone deny delete_child", "out"]);
+    let line = "render --pass beauty --width 8 --height 4";
+    let output = dir.command(&line.split(' ').collect::<Vec<_>>()).output();
+    chmod(&["-N", "out", "out/beauty_0000.png"]);
+    let output = output.unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    let start = "symplect3d: frame 0000: cannot replace out/beauty_0000.png (";
+    assert!(stderr.starts_with(start), "{stderr}");
+    assert!(!stderr.contains("cannot write"), "{stderr}");
+    assert!(stderr.contains(".symplect3d-0.tmp"), "{stderr}");
+    assert_eq!(dir.read("out/beauty_0000.png"), b"old");
+}
+
 /// A file size limit of zero stops every write like a full disk or a kill signal does.
 #[cfg(unix)]
 #[test]
@@ -381,6 +547,7 @@ fn an_image_is_never_replaced_by_a_report_under_another_spelling() {
             );
             let stderr = String::from_utf8_lossy(&output.stderr);
             assert_eq!(stderr.contains("same file"), one_file, "{image}: {stderr}");
+            assert!(!stderr.contains("cannot write"), "{image}: {stderr}");
             assert_eq!(&dir.read("beauty_0000.png")[..4], b"\x89PNG", "{image}");
         }
     }
@@ -442,4 +609,97 @@ fn a_report_can_be_discarded() {
     let dir = Scratch::new();
     let line = "render --pass beauty --width 8 --height 4 --out . --qa-json NUL";
     dir.run(&line.split(' ').collect::<Vec<_>>(), 0);
+}
+
+fn decode(bytes: &[u8]) -> (usize, usize, Vec<u8>) {
+    let mut reader = png::Decoder::new(bytes).read_info().unwrap();
+    let mut rgb = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut rgb).unwrap();
+    (info.width as usize, info.height as usize, rgb)
+}
+
+#[test]
+fn a_region_is_the_same_part_of_the_full_render() {
+    let dir = Scratch::new();
+    let line = "render --width 16 --height 9 --samples 4 --frame 7";
+    let full: Vec<_> = line.split(' ').chain(["--out", "full"]).collect();
+    dir.run(&full, 0);
+    let part = line
+        .split(' ')
+        .chain(["--out", "part", "--region", "5,2,11,7"]);
+    dir.run(&part.collect::<Vec<_>>(), 0);
+    for name in ["beauty_0007.png", "clay_0007.png"] {
+        let (width, _, full) = decode(&dir.read(&format!("full/{name}")));
+        let (w, h, part) = decode(&dir.read(&format!("part/{name}")));
+        assert_eq!((w, h), (11, 7));
+        for (y, row) in part.chunks_exact(11 * 3).enumerate() {
+            let start = ((y + 2) * width + 5) * 3;
+            assert_eq!(row, &full[start..start + 11 * 3], "{name}, row {y}");
+        }
+    }
+}
+
+#[test]
+fn invalid_regions_exit_with_2_and_write_nothing() {
+    let dir = Scratch::new();
+    for region in [
+        "0,0,0,1",
+        "0,0,1,0",
+        "640,0,1,1",
+        "0,360,1,1",
+        "1,0,640,1",
+        "4294967295,0,2,1",
+        "0,0,1",
+        "0,0,1,1,1",
+        "0,0,1,x",
+        "-1,0,1,1",
+        "0, 0,1,1",
+        "",
+    ] {
+        let args = ["render", "--region", region, "--qa-json", "r/qa.json"];
+        dir.run(&args, 2);
+    }
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+}
+
+#[test]
+fn shutter_renders_both_scenes_and_is_no_blur_at_one_sample() {
+    let dir = Scratch::new();
+    for scene in ["pole", "shore"] {
+        let line = "render --width 16 --height 9 --frame 100 --scene";
+        for (out, more) in [
+            ("sharp", &[][..]),
+            ("one", &["--shutter", "180"]),
+            ("four", &["--shutter", "360", "--samples", "4"]),
+        ] {
+            let out = format!("{scene}/{out}");
+            let args = line.split(' ').chain([scene, "--out", &out]);
+            dir.run(&args.chain(more.iter().copied()).collect::<Vec<_>>(), 0);
+        }
+        for name in ["beauty_0100.png", "clay_0100.png"] {
+            let sharp = dir.read(&format!("{scene}/sharp/{name}"));
+            assert_eq!(sharp, dir.read(&format!("{scene}/one/{name}")));
+            assert!(dir.0.join(format!("{scene}/four/{name}")).exists());
+        }
+    }
+}
+
+#[test]
+fn invalid_shutters_explain_themselves_and_write_nothing() {
+    let dir = Scratch::new();
+    for value in ["0", "7", "361", "720", "-180", "180.0", "oops"] {
+        let output = dir.run(&["render", "--shutter", value], 2);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("divide 360"), "{value}: {stderr}");
+    }
+    // Frame or rate times samples and part no longer fits u32.
+    for args in [
+        "render --shutter 180 --frame 4294967295",
+        "render --shutter 180 --frame 2147483647 --frames 2",
+        "render --shutter 1 --fps 4294967295",
+        "render --shutter 360 --samples 16 --frame 268435456 --qa-json r/qa.json",
+    ] {
+        dir.run(&args.split(' ').collect::<Vec<_>>(), 2);
+    }
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
 }
