@@ -67,9 +67,9 @@ Checked against the v0.2.0 source and the [guide](../../docs/guide.md). There is
 |---|---|---|
 | 15 s vertical 4K at 30 fps | A CLI that takes width, height, fps and frame count. Output is 8-bit PNG | This rock shore scene. Video export (the guide shows FFmpeg steps) |
 | Realistic picture and Clay | Beauty and Clay from the same primary hits. A one-frame cut between them (timeline) | A gradual peel that follows the flow |
-| Show meshes, particles, velocity | Particle simulation (`ParticleField`), velocity fields on a grid (`FluidGrid`) | Render passes that show them |
+| Show meshes, particles, velocity | Particle simulation (`ParticleField`), velocity fields on a grid (`FluidGrid`), triangle meshes (`Bvh`), the motion of each pixel to the next frame (`render --motion`) | Render passes that show meshes, particles or velocity fields in the picture |
 | Waves and water flow | Analytic waves (`WaveField`), a sea of many wavelengths (`Sea`), thin films running on surfaces (`Film`), air and grains in a box (`FluidGrid`) | Simulation of 3D water, breaking waves |
-| Bubble sizes and behavior | Foam intensity on waves (used for surface color and roughness) | Individual bubbles, merging, bursting, thin-film interference |
+| Bubble sizes and behavior | Foam intensity on waves (used for surface color and roughness). Separate bubbles on a wall that press, coarsen and burst, and soap film colors (`Lather`, `FilmReflectance`) | Bubbles on the sea, bubbles that merge when a film between them breaks |
 | Water absorption and refraction | Refraction, Fresnel reflection and absorption per color (`ClearMedium`), light patterns under water (`caustics`), the `clear_water` example | Refraction and water absorption in the built-in scenes |
 | Rock detail and changing wetness | Procedural boulders (snowy shore scene), a wet sand material, rolling rocks (`RigidWorld`) | Wet rock, drying or water running off over time |
 | Water sound tied to the picture | Synthesized 48 kHz 24-bit stereo ambience (wind, surf). Strike sounds of the shishi-odoshi | Sound tied to a rock shore's motion, bubble sounds |

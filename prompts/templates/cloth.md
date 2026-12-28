@@ -32,12 +32,13 @@ Read `docs/guide.md` and the source of the modules below before you write code.
 - `cloth::Cloth::new(columns, rows, size, fabric, place)`, `step_with(&backend, ClothStep { .. }, air, collider)`, `positions`, `normal`, `index`.
 - `cloth::Fabric::{SILK, LINEN, COTTON, WOOL}` and `.wet(1.5)`.
 - `field::WindField::at_time` as the air closure and an `sdf` function as the collider. `examples/cloth_drape.rs` does this and writes OBJ files.
+- `Cloth::refined_mesh(factor)` for a finer, smooth mesh, and `bvh::Bvh` with `bvh::ray_triangle` to intersect it. `examples/smooth_cloth.rs` draws a sheet this way and is a starting point.
 
 ## What you must build yourself
 
 Check this against the current source first. Comment every approximation and list it in the report.
 
-- A renderer for the mesh. The engine simulates cloth but does not draw it: intersect the triangles yourself and smooth the surface by subdivision.
+- The `render::Scene` that draws the mesh: camera, materials and lighting of each fabric. The refined mesh does not keep the sheet out of colliders.
 - Self-collision, if the shot needs it. The cloth does not collide with itself.
 
 ## Look and motion

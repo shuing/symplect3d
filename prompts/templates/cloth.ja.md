@@ -32,12 +32,13 @@ cargo run --release --manifest-path ../cloth-work/Cargo.toml
 - `cloth::Cloth::new(columns, rows, size, fabric, place)`、`step_with(&backend, ClothStep { .. }, air, collider)`、`positions`、`normal`、`index`。
 - `cloth::Fabric::{SILK, LINEN, COTTON, WOOL}` と `.wet(1.5)`。
 - 風は `field::WindField::at_time`、衝突相手は `sdf` の関数を渡します。`examples/cloth_drape.rs` がこの使い方をしていて、OBJ を書き出します。
+- 細かくなめらかな網は `Cloth::refined_mesh(factor)` で作り、`bvh::Bvh` と `bvh::ray_triangle` で光線と交差させます。`examples/smooth_cloth.rs` がこの方法で布を描いていて、出発点になります。
 
 ## 自分で作るもの
 
 着手時に現在のソースで確認してください。使った近似はコードのコメントに書き、報告にも挙げます。
 
-- メッシュの描画。エンジンは布を計算しますが描きません。三角形との交差を自作し、細分割で面をなめらかにします。
+- メッシュを描く `render::Scene`。カメラ、素材ごとの材質、照明を作ります。細分した網は、布が衝突相手にめり込むことを防ぎません。
 - 必要な場合の自己衝突。布は自分自身とは衝突しません。
 
 ## 見た目と動き

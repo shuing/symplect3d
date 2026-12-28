@@ -30,13 +30,16 @@ Read `docs/guide.md` and the source of the modules below before you write code.
 ## What the engine gives you
 
 - `film::Film` with `film::Liquid::SHAMPOO` or `WATER`: `pour`, `set_relief`, `step_with`, and `sample` for height and slope. `examples/shower_film.rs` is a working starting point (its skin strips must be replaced with a wall).
+- `foam::Lather`: bubbles that slide on a wall, press on each other, coarsen and burst (`Froth`, `add`, `step_with`).
+- `foam::FilmReflectance` for the interference colors of a soap film. `examples/lather.rs` draws a lather and one bubble, and its wall can be your starting point.
 - `render::Scene`, `sdf`, `material::LightingRig`.
 
 ## What you must build yourself
 
 Check this against the current source first. Comment every approximation and list it in the report.
 
-- Bubbles, their contact walls and interference colors.
+- The `render::Scene` that draws the bubbles. The drawing in `examples/lather.rs` is part of the example, not of the library.
+- Foam carried by the running water, and films that merge. `Lather` does neither, and the liquid of a burst film is not added to `film::Film`.
 - Drops. The film does not drip, bead or pull strings.
 
 ## Look and motion
