@@ -388,9 +388,8 @@ Use `angle()`, `water_level()` and `outflow()` for drawing. `poured()` counts th
 | `src/strand.rs` | `Fiber` presets and the solver `Strands` for threads and hair with pins, wind drag, SDF contact and friction |
 | `src/yarn.rs` | Private solver for stretch and bending along eight yarns, shared by cloth and strands |
 | `src/leaf.rs` | `Leaf` presets and the rigid-body solver `Leaves` for thin plates in wind, with SDF contact and friction |
-| `src/shishi_odoshi.rs` | `Tube` geometry, water balance, hinge dynamics, impacts and resonances |
+| `src/shishi_odoshi.rs` | `Tube` shapes and the solver `ShishiOdoshi` for a bamboo tube that fills, tips, empties and knocks on a stone, with water balance, hinge dynamics, impacts and resonances |
 | `src/film.rs` | `Liquid` presets and the solver `Film` for thin layers that run, drain and level on walls, floors and ceilings |
-| `src/shishi_odoshi.rs` | `Tube` shapes and the solver `ShishiOdoshi` for a bamboo tube that fills, tips, empties and knocks on a stone |
 | `src/subsurface.rs` | `Skin` pigments, the layered diffusion solver `Subsurface` and shading of translucent bodies |
 | `src/gpu.rs` | Feature `wgpu`: `Gpu` device selection with a bit check, `Kernel` launches, batched noise and particle steps |
 | `src/gpu/*.wgsl` | Exact arithmetic on `u32` or native `f32`, noise, the particle step and the frame around every kernel |
@@ -404,9 +403,8 @@ Use `angle()`, `water_level()` and `outflow()` for drawing. `poured()` counts th
 | `examples/cloth_drape.rs` | Drops four fabrics onto a ball, prints timings and state hashes, and writes OBJ meshes |
 | `examples/thread_curtain.rs` | Blows five kinds of fiber against a ball, prints timings and state hashes, and renders Beauty and Clay |
 | `examples/typhoon_leaves.rs` | Blows three kinds of leaves past a post, prints timings and state hashes, and renders Beauty and Clay |
-| `examples/shishi_odoshi.rs` | Renders the pouring tube and synthesizes the impacts from the same simulation |
+| `examples/shishi_odoshi.rs` | Fills a bamboo tube until it tips and knocks, prints the blows, timings and hashes, and from the same simulation synthesizes the knocks as a WAV and renders the pouring tube as Beauty and Clay |
 | `examples/skin_fingers.rs` | Renders four fingers of different skin in side light as Beauty and Clay |
-| `examples/shishi_odoshi.rs` | Fills a bamboo tube until it tips and knocks, prints the blows, timings and hashes, writes the knocks as a WAV, and renders Beauty and Clay |
 | `examples/shower_film.rs` | Pours water, mucus and shampoo down skin, prints timings and state hashes, and renders Beauty and Clay |
 | `examples/gpu_particles.rs` | Advances particles on the CPU and the GPU, prints timings and state hashes, and fails if they differ |
 | `scripts/qa_diagnostics.py` | OpenCV (`cv2`) quantitative QA & diagnostic map generator |

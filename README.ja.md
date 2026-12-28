@@ -388,9 +388,8 @@ fn main() -> std::io::Result<()> {
 | `src/strand.rs` | 繊維のプリセット `Fiber` と、糸や髪の毛のソルバー `Strands`（固定点、風の抗力、SDF との接触と摩擦） |
 | `src/yarn.rs` | 糸 8 本ずつの伸びと曲げを解く非公開のソルバー。布と糸で共用 |
 | `src/leaf.rs` | 葉のプリセット `Leaf` と、風の中の薄い板を扱う剛体ソルバー `Leaves`（SDF との接触と摩擦） |
-| `src/shishi_odoshi.rs` | 竹筒 `Tube` の形状、水の収支、支点まわりの運動、衝突と共鳴 |
+| `src/shishi_odoshi.rs` | 形状のプリセット `Tube` と、水がたまって傾き、空になって石を打つ竹筒のソルバー `ShishiOdoshi`（水の収支、支点まわりの運動、衝突と共鳴） |
 | `src/film.rs` | 液体のプリセット `Liquid` と、壁、床、天井を流れて平らになる薄い層のソルバー `Film` |
-| `src/shishi_odoshi.rs` | 形状のプリセット `Tube` と、水がたまって傾き、空になって石を打つ竹筒のソルバー `ShishiOdoshi` |
 | `src/subsurface.rs` | 皮膚の色素 `Skin`、多層の拡散ソルバー `Subsurface`、半透明の物体のシェーディング |
 | `src/gpu.rs` | feature `wgpu`：ビット照合つきの GPU 選択 `Gpu`、カーネル `Kernel` の実行、ノイズの一括計算、粒子の更新 |
 | `src/gpu/*.wgsl` | `u32` またはネイティブの `f32` による正確な演算、ノイズ、粒子の更新、各カーネルの共通の枠組み |
@@ -404,9 +403,8 @@ fn main() -> std::io::Result<()> {
 | `examples/cloth_drape.rs` | 4 種類の布を球に落とし、所要時間と状態のハッシュを表示して OBJ メッシュを書き出す例 |
 | `examples/thread_curtain.rs` | 5 種類の繊維を球に吹きつけ、所要時間と状態のハッシュを表示して Beauty と Clay に描画する例 |
 | `examples/typhoon_leaves.rs` | 3 種類の葉を柱のわきへ吹き飛ばし、所要時間と状態のハッシュを表示して Beauty と Clay に描画する例 |
-| `examples/shishi_odoshi.rs` | 同じシミュレーションから竹筒が水をこぼす様子を描画し、打音を合成する例 |
+| `examples/shishi_odoshi.rs` | 竹筒に水をためて傾かせて石を打たせ、打撃、所要時間、ハッシュを表示する例。同じシミュレーションから打撃音を合成して WAV に書き出し、水をこぼす様子を Beauty と Clay に描画 |
 | `examples/skin_fingers.rs` | 肌の異なる 4 本の指を横からの光で Beauty と Clay に描画する例 |
-| `examples/shishi_odoshi.rs` | 竹筒に水をためて傾かせて石を打たせ、打撃、所要時間、ハッシュを表示し、打撃音を WAV に書き出して Beauty と Clay に描画する例 |
 | `examples/shower_film.rs` | 水、粘液、シャンプーを肌に流し、所要時間と状態のハッシュを表示して Beauty と Clay に描画する例 |
 | `examples/gpu_particles.rs` | 粒子を CPU と GPU で進め、所要時間と状態のハッシュを表示し、結果が違えば失敗する例 |
 | `scripts/qa_diagnostics.py` | OpenCV（`cv2`）定量 QA ＆診断マップ生成スクリプト |

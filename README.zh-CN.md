@@ -388,9 +388,8 @@ fn main() -> std::io::Result<()> {
 | `src/strand.rs` | 纤维预设 `Fiber` 与线绳和头发的求解器 `Strands`（固定点、风阻、SDF 接触与摩擦） |
 | `src/yarn.rs` | 每次求解 8 根纱线拉伸和弯曲的私有求解器，由布料和线绳共用 |
 | `src/leaf.rs` | 叶片预设 `Leaf` 与风中薄板的刚体求解器 `Leaves`（SDF 接触与摩擦） |
-| `src/shishi_odoshi.rs` | 竹筒 `Tube` 的几何形状、水量平衡、绕支点的运动、碰撞与共振 |
+| `src/shishi_odoshi.rs` | 形状预设 `Tube` 与求解器 `ShishiOdoshi`，模拟竹筒蓄水、倾倒、排空并敲击石头的过程（水量平衡、绕支点的运动、碰撞与共振） |
 | `src/film.rs` | 液体预设 `Liquid` 与薄层求解器 `Film`，用于在墙面、地面和天花板上流动、排液和变平的液膜 |
-| `src/shishi_odoshi.rs` | 形状预设 `Tube` 与求解器 `ShishiOdoshi`，模拟竹筒蓄水、倾倒、排空并敲击石头的过程 |
 | `src/subsurface.rs` | 皮肤色素 `Skin`、多层扩散求解器 `Subsurface` 与半透明物体着色 |
 | `src/gpu.rs` | 特性 `wgpu`：带逐位核对的 GPU 选择 `Gpu`、内核 `Kernel` 的运行、批量噪声和粒子更新 |
 | `src/gpu/*.wgsl` | 基于 `u32` 或原生 `f32` 的精确运算、噪声、粒子更新，以及每个内核共用的框架 |
@@ -404,9 +403,8 @@ fn main() -> std::io::Result<()> {
 | `examples/cloth_drape.rs` | 让四种布料落到球上，输出耗时与状态哈希，并写出 OBJ 网格 |
 | `examples/thread_curtain.rs` | 把五种纤维吹向一个球，输出耗时与状态哈希，并渲染为 Beauty 和 Clay |
 | `examples/typhoon_leaves.rs` | 让三种叶子飞过柱子，输出耗时与状态哈希，并渲染为 Beauty 和 Clay |
-| `examples/shishi_odoshi.rs` | 用同一次模拟的结果渲染竹筒倒水的画面并合成敲击声 |
+| `examples/shishi_odoshi.rs` | 向竹筒注水直到它倾倒并敲击石头，输出敲击、耗时与哈希，并用同一次模拟的结果合成敲击声写成 WAV，把竹筒倒水的画面渲染为 Beauty 和 Clay |
 | `examples/skin_fingers.rs` | 在侧光下将四根不同肤色的手指渲染为 Beauty 和 Clay |
-| `examples/shishi_odoshi.rs` | 向竹筒注水直到它倾倒并敲击石头，输出敲击、耗时与哈希，把敲击声写成 WAV，并渲染为 Beauty 和 Clay |
 | `examples/shower_film.rs` | 把水、黏液和洗发水浇到皮肤上，输出耗时与状态哈希，并渲染为 Beauty 和 Clay |
 | `examples/gpu_particles.rs` | 分别在 CPU 和 GPU 上推进粒子，输出耗时与状态哈希，结果不同则失败 |
 | `scripts/qa_diagnostics.py` | OpenCV（`cv2`）定量质检与诊断图生成工具 |
