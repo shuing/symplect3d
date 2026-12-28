@@ -1,0 +1,678 @@
+//! The JSON of the command line, read by a strict parser.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+#[derive(Debug, Clone, PartialEq)]
+enum Value {
+    Null,
+    Bool(bool),
+    Number(f64),
+    Text(String),
+    List(Vec<Value>),
+    Object(BTreeMap<String, Value>),
+}
+
+use Value::{Bool, List, Null, Number, Object, Text};
+
+const BLANK: [char; 4] = [' ', '\t', '\r', '\n'];
+
+/// Reads one value and nothing else. A repeated name is an error as well.
+fn parse(text: &str) -> Option<Value> {
+    let mut rest = text.trim_start_matches(BLANK);
+    let value = parse_value(&mut rest)?;
+    rest.is_empty().then_some(value)
+}
+
+fn skip(rest: &mut &str, token: &str) -> Option<()> {
+    *rest = rest.strip_prefix(token)?.trim_start_matches(BLANK);
+    Some(())
+}
+
+fn parse_value(rest: &mut &str) -> Option<Value> {
+    if skip(rest, "{").is_some() {
+        let mut fields = BTreeMap::new();
+        while skip(rest, "}").is_none() {
+            if !fields.is_empty() {
+                skip(rest, ",")?;
+            }
+            let name = parse_string(rest)?;
+            skip(rest, ":")?;
+            if fields.insert(name, parse_value(rest)?).is_some() {
+                return None;
+            }
+        }
+        return Some(Object(fields));
+    }
+    if skip(rest, "[").is_some() {
+        let mut items = Vec::new();
+        while skip(rest, "]").is_none() {
+            if !items.is_empty() {
+                skip(rest, ",")?;
+            }
+            items.push(parse_value(rest)?);
+        }
+        return Some(List(items));
+    }
+    if rest.starts_with('"') {
+        return parse_string(rest).map(Text);
+    }
+    let in_word = |c: char| c.is_ascii_alphanumeric() || "+-.".contains(c);
+    let end = rest.find(|c| !in_word(c)).unwrap_or(rest.len());
+    let word = &rest[..end];
+    skip(rest, word)?;
+    match word {
+        "null" => Some(Null),
+        "true" => Some(Bool(true)),
+        "false" => Some(Bool(false)),
+        _ => parse_number(word).map(Number),
+    }
+}
+
+fn parse_number(word: &str) -> Option<f64> {
+    let plain = word.strip_prefix('-').unwrap_or(word);
+    let (plain, exponent) = plain.split_once(['e', 'E']).unwrap_or((plain, "0"));
+    let (whole, fraction) = plain.split_once('.').unwrap_or((plain, "0"));
+    let exponent = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if ![whole, fraction, exponent].into_iter().all(digits) {
+        return None;
+    }
+    if whole.len() > 1 && whole.starts_with('0') {
+        return None;
+    }
+    word.parse().ok()
+}
+
+fn parse_string(rest: &mut &str) -> Option<String> {
+    let mut chars = rest.strip_prefix('"')?.chars();
+    // An escape can be half of a character.
+    let mut utf16 = Vec::new();
+    loop {
+        match chars.next()? {
+            '"' => break,
+            '\\' => utf16.push(match chars.next()? {
+                c @ ('"' | '\\' | '/') => c as u16,
+                'b' => 8,
+                't' => 9,
+                'n' => 10,
+                'f' => 12,
+                'r' => 13,
+                'u' => {
+                    let (digits, after) = chars.as_str().split_at_checked(4)?;
+                    if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        return None;
+                    }
+                    chars = after.chars();
+                    u16::from_str_radix(digits, 16).ok()?
+                }
+                _ => return None,
+            }),
+            '\0'..='\x1f' => return None,
+            c => utf16.extend_from_slice(c.encode_utf16(&mut [0; 2])),
+        }
+    }
+    *rest = chars.as_str().trim_start_matches(BLANK);
+    String::from_utf16(&utf16).ok()
+}
+
+impl std::ops::Index<&str> for Value {
+    type Output = Value;
+
+    fn index(&self, name: &str) -> &Value {
+        match self {
+            Object(fields) => fields.get(name),
+            _ => None,
+        }
+        .unwrap_or_else(|| panic!("no {name:?} in {self:?}"))
+    }
+}
+
+impl Value {
+    fn names(&self) -> Vec<&str> {
+        match self {
+            Object(fields) => fields.keys().map(String::as_str).collect(),
+            _ => panic!("{self:?} is not an object"),
+        }
+    }
+
+    fn items(&self) -> &[Value] {
+        match self {
+            List(items) => items,
+            _ => panic!("{self:?} is not a list"),
+        }
+    }
+
+    fn number(&self) -> f64 {
+        match self {
+            Number(value) => *value,
+            _ => panic!("{self:?} is not a number"),
+        }
+    }
+
+    fn text(&self) -> &str {
+        match self {
+            Text(value) => value,
+            _ => panic!("{self:?} is not a string"),
+        }
+    }
+}
+
+#[test]
+fn the_parser_of_these_tests_is_strict() {
+    let text = r#" {"a": [1, -0.5e+2, true, null], "\u00e9\ud83d\ude00\/": "\"\\\n", "é": {}} "#;
+    let value = parse(text).unwrap();
+    assert_eq!(
+        value["a"],
+        List(vec![Number(1.0), Number(-50.0), Bool(true), Null])
+    );
+    assert_eq!(value["é😀/"], Text("\"\\\n".into()));
+    assert_eq!(value["é"], Object(BTreeMap::new()));
+    for text in [
+        "",
+        "{",
+        "[1,]",
+        "[,1]",
+        "[1 2]",
+        "{\"a\":1,}",
+        "{a:1}",
+        "{\"a\" 1}",
+        "[1]]",
+        "1 2",
+        "\"a",
+        "\"\n\"",
+        r#""\x""#,
+        r#""\u12""#,
+        r#""\u+123""#,
+        r#""\ud83d""#,
+        "NaN",
+        "inf",
+        "01",
+        "1.",
+        ".5",
+        "+1",
+        "1e",
+        "--1",
+        "True",
+        "{\"a\":1,\"a\":1}",
+    ] {
+        assert_eq!(parse(text), None, "{text}");
+    }
+}
+
+/// Part of the names of the directory, the user and the host in these tests. No output may
+/// contain it, because people publish reports and logs.
+const PRIVATE: &str = "symplect3d-json-";
+
+/// A directory for the commands of a test, and variables for them.
+struct Scratch(PathBuf, &'static [(&'static str, &'static str)]);
+
+impl Scratch {
+    fn new() -> Self {
+        Self::with_variables(&[])
+    }
+
+    fn with_variables(variables: &'static [(&'static str, &'static str)]) -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("{PRIVATE}{}-{id}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        fs::create_dir(&dir).unwrap();
+        Self(dir, variables)
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_symplect3d"));
+        let names = ["USER", "LOGNAME", "USERNAME", "HOSTNAME", "COMPUTERNAME"];
+        command
+            .current_dir(&self.0)
+            .envs(names.map(|name| (name, PRIVATE)))
+            .envs(["HOME", "USERPROFILE"].map(|name| (name, &self.0)))
+            .env("RAYON_NUM_THREADS", "2")
+            .envs(self.1.iter().copied())
+            .args(args);
+        command
+    }
+
+    fn run(&self, args: &[&str], code: i32) -> Output {
+        let output = self.command(args).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(code), "{args:?}: {stderr}");
+        for text in [String::from_utf8_lossy(&output.stdout), stderr] {
+            assert!(!text.contains(PRIVATE), "{args:?}: {text}");
+        }
+        output
+    }
+
+    fn read(&self, name: &str) -> Value {
+        let text = fs::read_to_string(self.0.join(name)).unwrap();
+        assert!(!text.contains(PRIVATE), "{text}");
+        assert!(text.ends_with("}\n"), "{text}");
+        parse(&text).expect(&text)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The part that all three reports share.
+fn check_environment(report: &Value, kind: &str, others: &[&str]) {
+    assert_eq!(report["schema"], Number(1.0));
+    assert_eq!(report["type"], Text(kind.into()));
+    assert_eq!(report["version"], Text(env!("CARGO_PKG_VERSION").into()));
+    let shared = ["build", "cpu", "memory_bytes", "schema", "type", "version"];
+    let mut names = [&shared[..], others].concat();
+    names.sort_unstable();
+    assert_eq!(report.names(), names);
+
+    let build = &report["build"];
+    let names = ["arch", "cpu_features", "debug", "env", "os"];
+    assert_eq!(build.names(), names);
+    assert_eq!(build["arch"], Text(std::env::consts::ARCH.into()));
+    assert_eq!(build["os"], Text(std::env::consts::OS.into()));
+    assert_eq!(build["debug"], Bool(cfg!(debug_assertions)));
+
+    let cpu = &report["cpu"];
+    assert_eq!(cpu.names(), ["available", "features", "logical", "model"]);
+    let available = std::thread::available_parallelism().unwrap().get();
+    assert_eq!(cpu["available"], Number(available as f64));
+    // A program runs only on CPUs that have what its build needs.
+    for feature in build["cpu_features"].items() {
+        assert!(cpu["features"].items().contains(feature), "{feature:?}");
+    }
+    if cfg!(any(target_os = "linux", target_os = "macos")) {
+        assert!(cpu["logical"].number() >= available as f64);
+        assert!(report["memory_bytes"].number() > 1e8);
+    }
+}
+
+#[test]
+fn info_describes_the_program_and_the_computer() {
+    let dir = Scratch::new();
+    let output = dir.run(&["info", "--json"], 0);
+    let info = parse(std::str::from_utf8(&output.stdout).unwrap()).unwrap();
+    check_environment(&info, "info", &["backends", "gpu_adapters", "scenes"]);
+
+    let [cpu] = info["backends"].items() else {
+        panic!("{:?}", info["backends"]);
+    };
+    assert_eq!(cpu["worker_threads"], Number(2.0));
+    assert_eq!(cpu["cuda_required"], Bool(false));
+    assert_eq!(cpu["deterministic"], Bool(true));
+    assert_eq!(info["gpu_adapters"] == Null, !cfg!(feature = "wgpu"));
+
+    let mut list = String::new();
+    for scene in info["scenes"].items() {
+        let (name, description) = (scene["name"].text(), scene["description"].text());
+        list += &format!("{name:<22} {description}\n");
+    }
+    let output = dir.run(&["list-scenes"], 0);
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), list);
+}
+
+const SMALL: [&str; 6] = ["--width", "32", "--height", "18", "--runs", "2"];
+
+#[test]
+fn benchmark_reports_the_pictures_of_render() {
+    let dir = Scratch::new();
+    let path = "reports/速さ 1.json";
+    let options = ["--json", path, "--threads", "3", "--estimate", "96,54,2"];
+    let output = dir.run(&[&["benchmark"], &SMALL[..], &options[..]].concat(), 0);
+    let report = dir.read(path);
+    check_environment(&report, "benchmark", &["estimates", "renders", "threads"]);
+    // The option wins over the variable.
+    assert_eq!(report["threads"], Number(3.0));
+
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let scenes = ["sunset_pole_clouds", "snow_shore_macro"];
+    let sizes = [("32", "18", "1"), ("32", "18", "4"), ("64", "36", "1")];
+    let expected = scenes
+        .iter()
+        .flat_map(|scene| sizes.map(|size| (scene, size)));
+    assert_eq!(report["renders"].items().len(), 6);
+    for (row, (scene, (width, height, samples))) in report["renders"].items().iter().zip(expected) {
+        dir.run(
+            &[
+                "render",
+                "--scene",
+                scene,
+                "--width",
+                width,
+                "--height",
+                height,
+                "--samples",
+                samples,
+                "--qa-json",
+                "qa.json",
+            ],
+            0,
+        );
+        let qa = dir.read("qa.json");
+        for name in [
+            "scene",
+            "width",
+            "height",
+            "geometry_hash",
+            "beauty_crc32",
+            "clay_crc32",
+        ] {
+            assert_eq!(row[name], qa[name], "{name}");
+        }
+        assert_eq!(row["samples"], Number(samples.parse().unwrap()));
+        assert_eq!(row["runs"], Number(2.0));
+        assert!(stdout.contains(qa["geometry_hash"].text()));
+        let median = row["median_ms"].number();
+        assert!(0.0 < row["min_ms"].number() && row["min_ms"].number() <= median);
+        assert!(row["spread"].number() >= 0.0);
+        let pixels = row["width"].number() * row["height"].number();
+        let ns = median * 1e6 / pixels;
+        assert!((row["ns_per_pixel"].number() - ns).abs() < 1.0 + ns * 0.01);
+        let ns = ns / row["samples"].number();
+        assert!((row["ns_per_ray"].number() - ns).abs() < 1.0 + ns * 0.01);
+    }
+    assert_eq!(report["estimates"].items().len(), 2);
+    for (row, scene) in report["estimates"].items().iter().zip(scenes) {
+        assert_eq!(row["scene"], Text(scene.into()));
+        let planned = ["width", "height", "samples"].map(|name| row[name].number());
+        assert_eq!(planned, [96.0, 54.0, 2.0]);
+        assert!(row["ms"].number() > 0.0);
+        assert!(row["from"].text().contains("32x18"), "{row:?}");
+    }
+}
+
+#[test]
+fn autotune_recommends_a_count_that_it_measured() {
+    let dir = Scratch::new();
+    let output = dir.run(
+        &[&["autotune", "--json", "tune.json"], &SMALL[..]].concat(),
+        0,
+    );
+    let report = dir.read("tune.json");
+    let others = [
+        "fastest_threads",
+        "height",
+        "recommended_threads",
+        "samples",
+        "tolerance",
+        "trials",
+        "width",
+    ];
+    check_environment(&report, "autotune", &others);
+    let median = |name: &str| {
+        let mut trials = report["trials"].items().iter();
+        let trial = trials.find(|trial| trial["threads"] == report[name]);
+        trial.unwrap()["median_ms"].number()
+    };
+    let fastest = median("fastest_threads");
+    let trials = report["trials"].items();
+    let available = report["cpu"]["available"].number();
+    assert!(trials[0]["threads"].number() >= available);
+    assert!(trials.len() > 1 || available == 1.0);
+    for trial in trials {
+        assert!(trial["median_ms"].number() >= fastest);
+        // The second round leaves out counts that turned out far too slow.
+        assert!([1.0, 2.0].contains(&trial["runs"].number()), "{trial:?}");
+    }
+    assert_eq!(trials[0]["runs"], Number(2.0));
+    let limit = fastest * (1.0 + report["tolerance"].number()) + 0.001;
+    assert!(median("recommended_threads") <= limit);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let option = format!("--threads {},", report["recommended_threads"].number());
+    assert!(stdout.contains(&option), "{stdout}");
+    // It saves nothing but the report.
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
+}
+
+#[test]
+fn threads_change_no_file() {
+    let dir = Scratch::new();
+    let read = |count: &str| {
+        let report = format!("{count}/qa.json");
+        let args = [
+            "render", "--scene", "shore", "--width", "48", "--height", "27",
+        ];
+        let files = ["--threads", count, "--out", count, "--qa-json", &report];
+        dir.run(&[&args[..], &files[..]].concat(), 0);
+        ["beauty_0000.png", "clay_0000.png", "qa.json"]
+            .map(|name| fs::read(dir.0.join(count).join(name)).unwrap())
+    };
+    let one = read("1");
+    for count in ["2", "4", "8"] {
+        assert!(read(count) == one, "{count} threads");
+    }
+}
+
+#[test]
+fn progress_goes_to_standard_error_after_each_frame() {
+    let dir = Scratch::new();
+    let args = [
+        "render",
+        "--progress",
+        "--width",
+        "8",
+        "--height",
+        "4",
+        "--frame",
+        "7",
+    ];
+    let options = ["--frames", "4", "--threads", "3"];
+    let output = dir.run(&[&args[..], &options[..]].concat(), 0);
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(stderr.lines().count(), 4, "{stderr}");
+    let mut before = 0.0;
+    for (i, line) in stderr.lines().enumerate() {
+        let event = parse(line).expect(line);
+        let names = [
+            "done",
+            "frame",
+            "frames",
+            "schema",
+            "seconds",
+            "seconds_left",
+            "share",
+            "threads",
+            "type",
+        ];
+        assert_eq!(event.names(), names);
+        assert_eq!(event["schema"], Number(1.0));
+        assert_eq!(event["type"], Text("progress".into()));
+        assert_eq!(event["threads"], Number(3.0));
+        let done = i as f64 + 1.0;
+        assert_eq!(event["frame"], Number(6.0 + done));
+        assert_eq!(event["done"], Number(done));
+        assert_eq!(event["frames"], Number(4.0));
+        assert_eq!(event["share"], Number(done / 4.0));
+        let seconds = event["seconds"].number();
+        assert!(seconds >= before, "{stderr}");
+        before = seconds;
+        let left = seconds / done * (4.0 - done);
+        assert!(
+            (event["seconds_left"].number() - left).abs() < 0.01,
+            "{stderr}"
+        );
+    }
+    // The other output stays as it is without the option.
+    let plain = dir.run(&[&args[..1], &args[2..], &["--frames", "4"]].concat(), 0);
+    assert!(plain.stderr.is_empty());
+    let lines = |stdout: Vec<u8>| {
+        let text = String::from_utf8(stdout).unwrap();
+        let without_time = |line: &str| {
+            let (start, end) = line.split_once(" in ").unwrap();
+            format!("{start}{}", end.split_once(" | ").unwrap().1)
+        };
+        text.lines().map(without_time).collect::<Vec<_>>()
+    };
+    assert_eq!(lines(plain.stdout), lines(output.stdout));
+}
+
+/// Runs a command that fails, with and without `--errors json`. Returns the code and the message.
+fn fail(dir: &Scratch, args: &[&str], exit_code: i32) -> (String, String) {
+    let plain = dir.run(args, exit_code);
+    let json = dir.run(&[args, &["--errors", "json"]].concat(), exit_code);
+    assert_eq!(plain.stdout, json.stdout);
+    let stderr = String::from_utf8(json.stderr).unwrap();
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    let error = parse(&stderr).expect(&stderr);
+    let names = ["code", "exit_code", "message", "schema", "type"];
+    assert_eq!(error.names(), names);
+    assert_eq!(error["schema"], Number(1.0));
+    assert_eq!(error["type"], Text("error".into()));
+    assert_eq!(error["exit_code"], Number(exit_code.into()));
+    let message = error["message"].text();
+    let plain = String::from_utf8(plain.stderr).unwrap();
+    assert_eq!(plain, format!("symplect3d: {message}\n"));
+    (error["code"].text().into(), message.into())
+}
+
+#[test]
+fn errors_can_be_json() {
+    let dir = Scratch::new();
+    for args in [
+        &["render", "--scene", "名前 \"x\"\\\n\u{1}"][..],
+        &["render", "--fps"],
+        &["render", "--threads", "0"],
+        &["render", "--threads", "4097"],
+        &["benchmark", "--threads", "4294967298"],
+        &["audio", "--threads", "1"],
+        &["benchmark", "--runs", "0"],
+        &["benchmark", "--width", "20000", "--height", "1"],
+        &["benchmark", "--estimate", "1920,1080"],
+        &["benchmark", "--estimate", "0,1,1"],
+        &["benchmark", "--json", "."],
+        &["autotune", "--threads", "1"],
+        &["autotune", "--json", ".."],
+        &["info", "--json", "report.json"],
+        &["info", "--unknown"],
+        &["list-scenes", "--json"],
+        &["名前"],
+    ] {
+        let (code, message) = fail(&dir, args, 2);
+        assert_eq!(code, "invalid_arguments", "{message}");
+    }
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+
+    // A file where a directory is needed. Windows allows no quotes in names, which also fails,
+    // and takes the backslash for a separator.
+    let name = if cfg!(windows) {
+        "名前 \"x\""
+    } else {
+        "名前 \"x\"\\"
+    };
+    if cfg!(unix) {
+        fs::write(dir.0.join(name), "").unwrap();
+    }
+    let path = format!("{name}/a.json");
+    for command in ["benchmark", "autotune"] {
+        let (code, message) = fail(&dir, &[command, "--json", &path], 1);
+        assert_eq!(code, "io_error");
+        let start = format!("cannot create the directory {name}: ");
+        assert!(message.starts_with(&start), "{message}");
+    }
+
+    for (format, message) in [
+        (&["--errors"][..], "missing value for --errors"),
+        (&["--errors", "xml"], "--errors expects json, got \"xml\""),
+    ] {
+        let output = dir.run(&[&["render"], format].concat(), 2);
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(stderr, format!("symplect3d: {message}\n"));
+    }
+}
+
+/// Rayon would panic at its first use, or start thousands of threads.
+#[test]
+fn a_variable_that_asks_for_too_many_threads_is_an_error() {
+    let dir = Scratch::with_variables(&[("RAYON_NUM_THREADS", "5000")]);
+    for args in [
+        &["info"][..],
+        &["info", "--json"],
+        &["render"],
+        &["benchmark"],
+    ] {
+        let (code, message) = fail(&dir, args, 1);
+        assert_eq!(code, "io_error");
+        assert_eq!(message, "RAYON_NUM_THREADS must be at most 4096, got 5000");
+    }
+    // The option wins over the variable, and autotune does not use it.
+    let size = ["--width", "8", "--height", "4"];
+    dir.run(&[&["render", "--threads", "2"], &size[..]].concat(), 0);
+    dir.run(&[&["autotune"], &SMALL[..]].concat(), 0);
+}
+
+/// No address space has room for such a stack, so the system refuses every thread, as it does
+/// in a container that has reached its limit.
+#[cfg(all(unix, target_pointer_width = "64"))]
+#[test]
+fn threads_that_the_system_refuses_are_an_error() {
+    let dir = Scratch::with_variables(&[("RUST_MIN_STACK", "1152921504606846976")]);
+    for (args, start) in [
+        (&["info"][..], "cannot start the worker threads: "),
+        (&["info", "--json"], "cannot start the worker threads: "),
+        (&["render"], "cannot start the worker threads: "),
+        (&["render", "--threads", "3"], "cannot start 3 threads: "),
+        (&["benchmark"], "cannot start the worker threads: "),
+        (&["benchmark", "--threads", "3"], "cannot start 3 threads: "),
+        // The number of CPUs decides how many it starts.
+        (&["autotune"], "cannot start "),
+    ] {
+        let (code, message) = fail(&dir, args, 1);
+        assert_eq!(code, "io_error");
+        assert!(message.starts_with(start), "{message}");
+    }
+}
+
+/// These links lead to absolute paths, which would show the name of the directory.
+#[cfg(unix)]
+#[test]
+fn messages_name_files_only_as_the_arguments_do() {
+    use std::os::unix::fs::symlink;
+
+    let dir = Scratch::new();
+    fs::write(dir.0.join("file"), "").unwrap();
+    fs::create_dir(dir.0.join("same")).unwrap();
+    for (link, target) in [
+        ("link", "file"),
+        ("loop", "loop"),
+        ("wind.wav", "same"),
+        ("same/beauty_0000.png", "image"),
+        ("same/clay_0000.png", "image"),
+    ] {
+        symlink(dir.0.join(target), dir.0.join(link)).unwrap();
+    }
+    for (option, value, start) in [
+        ("--out", "link", "cannot create the directory link: "),
+        ("--qa-json", "loop", "cannot check the output loop: "),
+    ] {
+        let (_, message) = fail(&dir, &["render", option, value], 1);
+        assert!(message.starts_with(start), "{message}");
+    }
+    let (_, message) = fail(&dir, &["audio", "--out", "wind.wav"], 1);
+    assert!(message.starts_with("cannot write wind.wav: "), "{message}");
+    let (_, message) = fail(&dir, &["render", "--out", "same"], 2);
+    let expected = "outputs same/beauty_0000.png and same/clay_0000.png are the same file";
+    assert_eq!(message, expected);
+}
+
+#[cfg(unix)]
+#[test]
+fn arguments_that_are_not_utf8_also_fail_with_json() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = Scratch::new();
+    let mut command = dir.command(&["render", "--errors", "json", "--out"]);
+    let output = command.arg(OsStr::from_bytes(b"\xff")).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let error = parse(std::str::from_utf8(&output.stderr).unwrap()).unwrap();
+    assert_eq!(error["code"], Text("invalid_arguments".into()));
+    assert_eq!(
+        error["message"],
+        Text("arguments must be valid UTF-8".into())
+    );
+}
