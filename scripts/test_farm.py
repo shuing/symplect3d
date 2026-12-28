@@ -1235,7 +1235,7 @@ class FarmTest(unittest.TestCase):
 
         packed, bomb = zlib.compress(b"\1" * 64), zlib.compress(bytes(10**7))
         self.assertEqual(farm.read_png(image(packed), 5, 4), b"\1" * 64)
-        self.assertEqual(farm.read_png(image(packed[:5], b"", packed[5:]), 5, 4), b"\1" * 64)
+        self.assertEqual(farm.read_png(image(packed[:5], b"", packed[5:], b""), 5, 4), b"\1" * 64)
         bad = [good[:size] for size in range(len(good))]
         bad += [good[:i] + bytes([good[i] ^ 1]) + good[i + 1:] for i in range(len(good))]
         bad += [good + b"x", b"x" + good, image(packed[:-1]), image(zlib.compress(b"\1" * 63)),
@@ -1246,7 +1246,10 @@ class FarmTest(unittest.TestCase):
                 encode(4, [row[:12] for row in rows], [1] * 4), png(), png(start), png(end),
                 png((b"IDAT", packed), end), png(start, start, (b"IDAT", packed), end),
                 png(start, (b"tEXt", b""), (b"IDAT", packed), end), png(start, (b"IDAT", packed)),
-                png(start, (b"IDAT", packed), end, end)]
+                png(start, (b"IDAT", packed), end, end),
+                # Something after the end of the image data or inside the end of the file.
+                image(packed + b"x"), image(packed, b"x"), image(packed, b"", b"x"),
+                image(packed, packed), png(start, (b"IDAT", packed), (b"IEND", b"x"))]
         tracemalloc.start()
         self.addCleanup(tracemalloc.stop)
         for data in bad:

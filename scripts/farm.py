@@ -865,16 +865,18 @@ def read_png(data, width, height):
     chunks = png_chunks(data)
     if next(chunks, None) != (b"IHDR", png_header(width, height)):
         raise Failed(form)
-    size, rows, unpack, kind = height * (1 + 3 * width), bytearray(), zlib.decompressobj(), None
+    size, rows, unpack, chunk = height * (1 + 3 * width), bytearray(), zlib.decompressobj(), None
     try:
-        for kind, body in chunks:
-            if kind != b"IDAT" or len(rows) > size:
+        for chunk in chunks:
+            if chunk[0] != b"IDAT" or len(rows) > size:
                 break
             # One byte more than expected is enough to notice an image that would fill the memory.
-            rows += unpack.decompress(body, size + 1 - len(rows))
+            rows += unpack.decompress(chunk[1], size + 1 - len(rows))
+            if unpack.unused_data:
+                raise Failed("the image data goes on after its end")
     except zlib.error as error:
         raise Failed(f"the image data is damaged: {error}") from None
-    if kind != b"IEND" or next(chunks, None):
+    if chunk != (b"IEND", b"") or next(chunks, None):
         raise Failed(form)
     if len(rows) != size or not unpack.eof or max(rows[::1 + 3 * width]) > 4:
         raise Failed("the image data does not fit the size of the image")
