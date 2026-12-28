@@ -58,6 +58,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - `soft_shadow` took steps of 0.02 to 1.5 in any scene. They jumped over the occluders of small scenes and ended before the far end of long ranges. The steps now follow `t_max`. Ranges of 5, as in `sunset_pole_clouds`, keep their bits.
 - `sphere_trace` measured normals across at least 0.1 mm, which turned those of a hair by 60 degrees on average. The offset now follows `epsilon` down to 64 rounding units of the coordinates.
 - `Gpu::launch` rejects kernels from another device, which could silently run a different kernel. It checks aligned buffer sizes and avoids wrapping shader indices at the largest item counts.
+- `scripts/qa_diagnostics.py` exits with 2 for a report nested too deeply to parse. It printed a traceback and exited with 1, the code for failed QA.
 - WGSL `from_u32` rounds the full unsigned range with a signed binary scale, including subnormal results. `neg` returns the same canonical NaN as the other arithmetic functions.
 - `ImageBuffer::save_png`, `QaReport::save_json` and `synthesize_wav` wrote directly to the requested path. An interruption or a full disk left a truncated file there and destroyed the previous one, and two renders into one directory could mix their bytes. They and `save_wav` now write a temporary file beside it and rename it when it is complete. A replaced file loses its access control list and extended attributes. Files with several hard links or with another owner or group are still written in place.
 

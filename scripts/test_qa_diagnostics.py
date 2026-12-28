@@ -63,6 +63,8 @@ class DiagnosticTests(unittest.TestCase):
         self.report.write_text("{", encoding="utf-8")
         for args in ((*pair, "--qa-json", str(self.report)), (*pair, "--diag-out", self.b), pair[:2]):
             self.assertEqual(self.run_cli(*args), (2, ""))
+        self.report.write_text("[" * 100_000, encoding="utf-8")
+        self.assertEqual(self.run_cli(*pair, "--qa-json", str(self.report)), (2, ""))
 
     def test_matching_edges_and_maps(self):
         result = qa.analyze_pair(self.b, self.c, out_dir=str(self.root))
