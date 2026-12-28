@@ -348,6 +348,10 @@ class Renderer:
 #   results/<job>.<attempt>.<file>  an image or a QA report
 # Nothing is removed, and only the owner of a claim changes it. A job goes on under the next
 # attempt number, so two workers can never remove or overwrite each other's marks.
+#
+# The worker of an attempt that was given up may only have been slow. Before the next attempt
+# begins, a folder therefore takes the name of the `done` mark of the one before. A file cannot
+# replace a folder, nor a folder a file, so a job never has two results that count.
 
 def is_link(info):
     # A junction of Windows leads elsewhere like a symbolic link, but Python does not call it
@@ -359,6 +363,14 @@ def refuse_link(path):
     info = os.lstat(path)
     if is_link(info) or not stat.S_ISDIR(info.st_mode):
         raise Refused(f"{path} is a link or not a folder")
+
+
+def is_folder(path):
+    """Whether a folder has this name. A link to one does not keep a file from taking it."""
+    try:
+        return stat.S_ISDIR(os.lstat(path).st_mode)
+    except OSError:
+        return False
 
 
 def replace(source, target):
@@ -488,7 +500,8 @@ class Folder:
         write_whole(self.mark(job, attempt, kind), [data])
 
     def publish(self, job, attempt, paths, about):
-        """Copy the files of a finished job into the folder, and its mark as the last one."""
+        """Copy the files of a finished job into the folder, and its mark as the last one.
+        Returns False if the attempt was closed in the meantime."""
         self.guard()
         entries = {}
         for name, path in paths.items():
@@ -496,31 +509,50 @@ class Folder:
             with open(path, "rb") as source:
                 entries[name] = write_whole(self.result(job, attempt, name),
                                             iter(lambda: source.read(BLOCK), b""))
-        self.write_mark(job, attempt, "done", {**about, "files": entries})
+        try:
+            self.write_mark(job, attempt, "done", {**about, "files": entries})
+        except OSError:
+            if not is_folder(self.mark(job, attempt, "done")):
+                raise
+            return False
+        return True
+
+    def close(self, job, attempt):
+        """Keep an attempt that was given up from getting a result after all.
+        Returns False if it already has one that counts."""
+        self.guard()
+        place = self.mark(job, attempt, "done")
+        try:
+            os.mkdir(place)
+        except FileExistsError:
+            return is_folder(place) or os.path.lexists(self.mark(job, attempt, "returned"))
+        return True
+
+    def over(self, job, attempt):
+        """Whether an attempt has a result or is closed."""
+        return os.path.lexists(self.mark(job, attempt, "done"))
 
     def board(self):
-        """The status of every job, from the names of the marks alone."""
+        """The status of every job, from the names of its marks."""
         found = [{} for _ in self.manifest.jobs]
         for name in os.listdir(self.marks) if os.path.isdir(self.marks) else []:
             match = MARK.fullmatch(name)
             if match and match[1] in self.index:
                 found[self.index[match[1]]].setdefault(int(match[2]), set()).add(match[3])
-        return [self.status(marks) for marks in found]
+        return [self.status(job, marks) for job, marks in zip(self.manifest.jobs, found)]
 
-    def is_done(self, job):
-        return self.board()[self.index[job_name(job)]].state == "done"
-
-    def status(self, marks):
+    def status(self, job, marks):
         void = max((attempt for attempt, kinds in marks.items() if "returned" in kinds), default=0)
-        marks = {attempt: kinds for attempt, kinds in marks.items() if attempt > void}
-        done = [attempt for attempt, kinds in marks.items() if "done" in kinds]
-        if done:
-            return Status("done", min(done), 0)
-        last = max(marks, default=void)
-        released = sum("released" in kinds for kinds in marks.values())
-        if marks and not marks[last] & {"failed", "released"}:
-            return Status("working", last, len(marks) - released - 1)
-        failures = len(marks) - released
+        last = max(marks, default=0)
+        failures = sum(attempt > void and "released" not in kinds
+                       for attempt, kinds in marks.items())
+        if last > void:
+            given_up = marks[last] & {"failed", "released"}
+            # Only an attempt that was given up can have a folder in place of its result.
+            if "done" in marks[last] and not (given_up and is_folder(self.mark(job, last, "done"))):
+                return Status("done", last, 0)
+            if not given_up:
+                return Status("working", last, failures - 1)
         return Status("failed" if failures >= self.manifest.attempts else "free", last, failures)
 
     def record(self, job, attempt):
@@ -587,7 +619,9 @@ class Claim:
                            "worker": self.worker.name}, sort_keys=True).encode() + b"\n"
 
     def take(self):
-        """Create the claim. Only one worker succeeds."""
+        """Create the claim. Only one worker succeeds, and none if the job is done after all."""
+        if self.attempt > 1 and not self.folder.close(self.job, self.attempt - 1):
+            return False
         self.folder.guard()
         try:
             with open(self.path, "xb") as file:
@@ -597,13 +631,10 @@ class Claim:
         return True
 
     def beat(self):
-        """Give a sign of life. Returns False when somebody else has done or got the job."""
+        """Give a sign of life. Returns False when somebody else has the job."""
         mine = self.worker.name
         try:
-            # Nobody else gets the job before this attempt has one of these marks, so most beats
-            # do without the listing, which is long for a long sequence.
-            if (any(os.path.exists(self.folder.mark(self.job, self.attempt, kind))
-                    for kind in ("done", "failed")) and self.folder.is_done(self.job)):
+            if self.folder.over(self.job, self.attempt):
                 return False
             self.folder.guard()
             if is_link(os.lstat(self.path)):
@@ -761,13 +792,14 @@ class Worker:
                     stop(process)
                 rendered = self.clock() - began
                 self.rendering += rendered
-                if lost.is_set():
+                if lost.is_set() or self.folder.over(job, attempt):
                     return SUPERSEDED
                 if code is None:
                     raise Failed(f"no result after {self.renderer.timeout:g} s")
                 paths = self.renderer.results(code, self.manifest.render, job.frame, out)
-                patiently(self.folder.publish, job, attempt, paths,
-                          {"seconds": round(rendered, 3), "worker": self.name})
+                if not patiently(self.folder.publish, job, attempt, paths,
+                                 {"seconds": round(rendered, 3), "worker": self.name}):
+                    return SUPERSEDED
             finally:
                 ended.set()
                 stop(process)
@@ -983,7 +1015,7 @@ def check(args):
             except Failed as error:
                 give_back(job, entry.attempt, str(error))
                 returned += 1
-        elif entry.state == "failed" and args.retry:
+        elif entry.state == "failed" and args.retry and folder.close(job, entry.attempt):
             give_back(job, entry.attempt, "failed before")
     total = sum(len(jobs) for jobs in intact.values())
     print(f"{total} of {len(manifest.jobs)} jobs are finished and match their hashes")

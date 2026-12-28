@@ -254,6 +254,13 @@ class FarmTest(unittest.TestCase):
         return farm.Worker(folder.manifest, folder, renderer or farm.Renderer(self.binary),
                            **options)
 
+    def rendered(self):
+        """The paths of the files of a finished render of frame 0."""
+        out = Path(tempfile.mkdtemp(dir=self.dir))
+        for name, data in single(0).items():
+            (out / name.replace("_0000", "")).write_bytes(data)
+        return {path.name: path for path in out.iterdir()}
+
     def files(self, pattern):
         return sorted(path.name for path in self.share.glob(f"farm-*/{pattern}"))
 
@@ -482,12 +489,7 @@ class FarmTest(unittest.TestCase):
         workers = [self.worker() for _ in range(8)]
         workers[0].folder.create()
         job, barrier, taken = workers[0].manifest.jobs[0], threading.Barrier(8), []
-        out = self.dir / "out"
-        out.mkdir()
-        paths = {}
-        for name, data in single(0).items():
-            (out / name).write_bytes(data)
-            paths[name.replace("_0000", "")] = str(out / name)
+        paths = self.rendered()
 
         def race(worker):
             barrier.wait()
@@ -504,14 +506,148 @@ class FarmTest(unittest.TestCase):
         self.assertEqual(self.queue("check")[0], 0)
         self.assertEqual(self.files("results/~*") + self.files("marks/~*"), [])
         self.assert_joined([0])
-        # A worker that was only asleep may finish a job after its replacement. When one result
-        # is damaged, the other takes its place.
-        folder = workers[0].folder
-        folder.publish(job, 2, paths, {"worker": "late"})
-        Path(folder.result(job, 1, "qa.json")).write_text("")
-        self.assertEqual(self.queue("check")[0], 1)
+
+    def test_a_late_result_does_not_replace_a_finished_one(self):
+        self.plan("--frames", 2)
+        # The bytes of the slow worker differ, so that a mix-up shows in the frames.
+        other = farm.Renderer(self.fake("other", '"fake 1.0", 0', '"fake 1.0", 1'))
+        folder, slow = self.folder(), self.worker(other)
+        folder.create()
+        claims = [farm.Claim(slow.folder, job, 1, slow) for job in folder.manifest.jobs]
+        for claim in claims:
+            self.assertTrue(claim.take())
+            folder.write_mark(claim.job, 1, "failed", {})  # The others think that it is gone.
+        replace = farm.replace
+
+        def asleep(source, target):
+            """The slow worker falls asleep at the last moment, and the others go on."""
+            if target == folder.mark(claims[0].job, 1, "done"):
+                self.assertEqual(self.work()[0], 0)
+                self.assertEqual(self.queue("check")[0], 0)
+            replace(source, target)
+
+        with mock.patch.object(farm, "replace", asleep):
+            said = [slow.attempt(claims[0].job, 1, claims[0])]
+        self.assertEqual(self.queue("check")[0], 0)
+        self.assert_joined(range(2))
+        # The other job was over before its render ended. Nothing is copied for nothing.
+        said.append(slow.attempt(claims[1].job, 1, claims[1]))
+        self.assertEqual(said, [farm.SUPERSEDED] * 2)
+        self.assertEqual(len(self.files("results/*.1.*")), 3)
+        self.assertEqual(self.files("marks/~*"), [])
+        self.assertEqual(self.queue("check")[0], 0)
+        self.assert_joined(range(2))
+
+    def test_a_result_that_comes_before_a_second_render_counts(self):
+        self.plan()
+        folder, paths, take = self.folder(), self.rendered(), farm.Claim.take
+        folder.create()
+        job = folder.manifest.jobs[0]
+        self.assertTrue(farm.Claim(folder, job, 1, self.worker(every=0.1)).take())
+        watcher = self.worker(clock=itertools.count(0, 100).__next__)  # Each look is 100 s later.
+        with contextlib.redirect_stdout(io.StringIO()):
+            looks = [watcher.close_silent(folder.board()) for _ in range(2)]
+        self.assertEqual((looks, folder.board()), ([False, True], [("free", 1, 1)]))
+
+        def late(claim):  # Another worker has seen that the job is free, but not this result.
+            self.assertTrue(folder.publish(job, 1, paths, {"worker": "slow"}))
+            return take(claim)
+
+        with mock.patch.object(farm.Claim, "take", late):
+            code, printed = self.work()
+        self.assertEqual(code, 0, printed)
+        self.assertEqual(self.files("marks/*.2.*"), [])
+        self.assertEqual(list(self.binary.parent.glob("started-*")), [])
         self.assertEqual(self.queue("check")[0], 0)
         self.assert_joined([0])
+
+    def test_a_retry_returns_no_result_that_comes_before_it(self):
+        self.plan("--attempts", 1)
+        paths, board = self.rendered(), farm.Folder.board
+        for comes in (True, False):
+            with self.subTest(comes=comes):
+                self.share = self.dir / f"share-{comes}"
+                self.share.mkdir()
+                folder = self.folder()
+                folder.create()
+                job = folder.manifest.jobs[0]
+                self.assertTrue(farm.Claim(folder, job, 1, self.worker()).take())
+                folder.write_mark(job, 1, "failed", {})
+
+                def listed(seen):
+                    """The slow worker ends after `check` has seen that the job has failed."""
+                    found = board(seen)
+                    if comes:
+                        self.assertTrue(folder.publish(job, 1, paths, {"worker": "slow"}))
+                    return found
+
+                with mock.patch.object(farm.Folder, "board", listed):
+                    code, printed = self.queue("check", "--retry")
+                self.assertEqual((code, "Returned to the queue" in printed), (0, not comes))
+                # After the return it is too late, even if nobody has begun again.
+                self.assertEqual(folder.publish(job, 1, paths, {"worker": "slow"}), comes)
+                self.assertEqual(self.status()["done"], int(comes))
+                self.assertEqual(self.queue("check")[0], 0)
+
+    def test_the_last_attempt_decides_about_a_job(self):
+        self.plan()
+        folder, worker = self.folder(), self.worker()
+        folder.create()
+        job = folder.manifest.jobs[0]
+        kinds = {"c": "claim", "d": "done", "D": "done", "f": "failed", "r": "released",
+                 "x": "returned"}
+        # The marks of each attempt, D for a folder in place of a result, and the state.
+        for marks, state in [
+                ("", ("free", 0, 0)),
+                ("c", ("working", 1, 0)),
+                ("cd", ("done", 1, 0)),
+                ("cf", ("free", 1, 1)),
+                ("cr", ("free", 1, 0)),
+                # The worker was only slow, or it was stopped just after it had finished.
+                ("cfd", ("done", 1, 0)),
+                ("cdr", ("done", 1, 0)),
+                # The attempt was closed, but the next worker vanished before its claim.
+                ("cfD", ("free", 1, 1)),
+                ("crD", ("free", 1, 0)),
+                ("cfD c", ("working", 2, 1)),
+                ("crD c", ("working", 2, 0)),
+                ("cfD cd", ("done", 2, 0)),
+                ("cfD cr", ("free", 2, 1)),
+                ("cfD cf", ("free", 2, 2)),
+                ("cfD cfD c", ("working", 3, 2)),
+                ("cfD crD cf", ("free", 3, 2)),
+                ("cfD cfD cf", ("failed", 3, 3)),
+                ("cfD cfD cfD", ("failed", 3, 3)),
+                ("cfD cfD cfd", ("done", 3, 0)),
+                # `check` voids what came before.
+                ("cdx", ("free", 1, 0)),
+                ("cdx c", ("working", 2, 0)),
+                ("cfD cdx", ("free", 2, 0)),
+                ("cfD cdx cf", ("free", 3, 1)),
+                ("cfD cfD cfDx", ("free", 3, 0)),
+                # A sync tool lets two machines that do not see each other do both.
+                ("cfd c", ("working", 2, 1)),
+                ("cfd cd", ("done", 2, 0)),
+                ("cfd cf", ("free", 2, 2))]:
+            with self.subTest(marks=marks):
+                paths = [(letter, Path(folder.mark(job, attempt, kinds[letter])))
+                         for attempt, letters in enumerate(marks.split(), 1) for letter in letters]
+                for letter, path in paths:
+                    path.mkdir() if letter == "D" else path.touch()
+                self.assertEqual(folder.board(), [state])
+                # The next claim closes the last attempt, which changes nothing about the state.
+                # A result that counts stays, and then there is no next claim.
+                kind, last, _ = state
+                if last and kind != "working":
+                    done = Path(folder.mark(job, last, "done"))
+                    before = done.is_file()
+                    claim = farm.Claim(folder, job, last + 1, worker)
+                    self.assertEqual(claim.take(), kind != "done")
+                    self.assertEqual((done.is_file(), done.is_dir()), (before, not before))
+                    Path(claim.path).unlink(missing_ok=True)
+                    self.assertEqual(folder.board(), [state])
+                for path in Path(folder.marks).iterdir():
+                    path.rmdir() if path.is_dir() else path.unlink()
 
     def test_a_failing_job_is_tried_again_and_then_skipped(self):
         self.plan("--scene", "flaky", "--frames", 3)
@@ -559,16 +695,14 @@ class FarmTest(unittest.TestCase):
 
     def test_a_folder_that_does_not_answer_is_asked_again(self):
         self.plan()
-        replace, left = os.replace, [0]
+        replace, fails = os.replace, [True] * 2  # One more than the times to try again.
 
         def unsteady(*names):
-            left[0] -= 1
-            if left[0] >= 0:
+            if fails and fails.pop(0):
                 raise OSError(5, "Input/output error")
             return replace(*names)
 
         with mock.patch.object(farm, "replace", unsteady):
-            left[0] = 2  # One more than the times to try again.
             code, printed = self.work()
             self.assertEqual(code, 1)
             self.assertIn("cannot use the shared folder: [Errno 5]", printed)
@@ -576,8 +710,35 @@ class FarmTest(unittest.TestCase):
             self.assertEqual(self.files("results/*"), [])
             self.share = self.dir / "other"
             self.share.mkdir()
-            left[0] = 1
+            fails[:] = [False] * 3 + [True]  # The mark comes after three files.
             self.assertEqual(self.work()[0], 0)
+            self.assertEqual(fails, [])
+            self.assertEqual(self.files("marks/*"), ["f0000y0000.1.claim", "f0000y0000.1.done"])
+        self.assert_joined([0])
+
+        # The folder may also do what it is asked for while its answer gets lost.
+        self.share = self.dir / "third"
+        self.share.mkdir()
+        folder, lost = self.folder(), []
+        folder.create()
+        folder.write_mark(folder.manifest.jobs[0], 1, "failed", {})
+
+        def unheard(action):
+            def act(*names):
+                action(*names)
+                done = [os.path.basename(name) for name in names if str(name).endswith(".done")]
+                if done and done[0] not in lost:
+                    lost.extend(done)
+                    raise OSError(5, "Input/output error")
+            return act
+
+        with mock.patch.object(farm, "replace", unheard(replace)), \
+                mock.patch.object(os, "mkdir", unheard(os.mkdir)):
+            code, printed = self.work()
+        self.assertEqual(code, 0, printed)
+        self.assertEqual(lost, ["f0000y0000.1.done", "f0000y0000.2.done"])
+        self.assertEqual(self.files("marks/*"), [
+            "f0000y0000.1.done", "f0000y0000.1.failed", "f0000y0000.2.claim", "f0000y0000.2.done"])
         self.assert_joined([0])
 
     def test_a_machine_that_fails_every_job_stops(self):
@@ -631,7 +792,7 @@ class FarmTest(unittest.TestCase):
         now[0] += farm.PATIENCE * farm.BEAT + 1
         self.assertTrue(watch.silent(path))
 
-    def test_a_worker_stops_a_render_that_another_one_has_finished(self):
+    def test_a_worker_stops_a_render_that_another_one_has_taken_over(self):
         self.plan("--scene", "wait", "--frames", 2)
         folder, worker = self.folder(), self.worker(name="mine")
         folder.create()
@@ -645,19 +806,22 @@ class FarmTest(unittest.TestCase):
         self.assertTrue(claim.beat())
         self.assertEqual(json.loads(Path(claim.path).read_text())["worker"], worker.name)
         folder.write_mark(job, 1, "failed", {})  # Somebody thinks that we are gone.
-        self.assertTrue(claim.beat())
-        folder.write_mark(job, 2, "done", {})
+        self.assertTrue(claim.beat())  # The result still counts if it comes soon enough.
+        second = farm.Claim(folder, job, 2, worker)
+        self.assertTrue(second.take())
         self.assertFalse(claim.beat())
+        self.assertTrue(second.beat())
+        folder.write_mark(job, 2, "done", {})
+        self.assertFalse(second.beat())
         # A sync tool kept the claim of another machine.
-        other = farm.Claim(folder, folder.manifest.jobs[1], 1, worker)
+        job = folder.manifest.jobs[1]
+        other = farm.Claim(folder, job, 1, worker)
         self.assertTrue(other.take())
         Path(other.path).write_text(json.dumps({"worker": "other"}))
         self.assertFalse(other.beat())
 
         began = time.monotonic()  # The render would go on for 20 s.
-        third = self.worker(every=0.05)
-        with mock.patch.object(farm.Claim, "beat", return_value=False):
-            self.assertEqual(third.attempt(job, 3, claim), farm.SUPERSEDED)
+        self.assertEqual(self.worker(every=0.05).attempt(job, 1, other), farm.SUPERSEDED)
         self.assertLess(time.monotonic() - began, 10)
         self.assertEqual(self.files("results/*"), [])
 
@@ -669,8 +833,11 @@ class FarmTest(unittest.TestCase):
         claim.beat.side_effect = answers.wait  # Like a call to a server that is gone.
         worker = self.worker(farm.Renderer(self.binary, timeout=0.5), every=0.01)
         began = time.monotonic()  # The render would go on for 20 s.
-        with self.assertRaisesRegex(farm.Failed, "no result after 0.5 s"):
-            worker.attempt(worker.manifest.jobs[0], 1, claim)
+        with mock.patch.object(farm, "stop", wraps=farm.stop) as stop:
+            # The folder may take long to answer, so the render ends before it is asked again.
+            worker.folder.over = lambda *_: stop.assert_called_once()
+            with self.assertRaisesRegex(farm.Failed, "no result after 0.5 s"):
+                worker.attempt(worker.manifest.jobs[0], 1, claim)
         self.assertLess(time.monotonic() - began, 10)
         claim.beat.assert_called_once()
 
@@ -853,6 +1020,7 @@ class FarmTest(unittest.TestCase):
         for path, write in [
                 (folder.marks, farm.Claim(folder, job, 1, self.worker()).take),
                 (folder.marks, lambda: folder.write_mark(job, 1, "failed", {})),
+                (folder.marks, lambda: folder.close(job, 1)),
                 (folder.files, lambda: folder.publish(job, 1, {"qa.json": victim}, {}))]:
             Path(path).rmdir()
             Path(path).symlink_to(outside, target_is_directory=True)
@@ -882,6 +1050,15 @@ class FarmTest(unittest.TestCase):
             code, printed = self.work()
         self.assertEqual(code, 0, printed)
         self.assertEqual((victim.read_text(), (self.dir / "created").exists()), ("keep", False))
+        # A link closes no attempt, not even one to a folder, because a file can replace it. It
+        # counts as a result that `check` returns.
+        link = Path(folder.mark(job, 8, "done"))
+        for target in (outside, victim, self.dir / "created"):
+            link.symlink_to(target)
+            self.assertFalse(folder.close(job, 8))
+            self.assertEqual(folder.status(job, {8: {"done", "failed"}}).state, "done")
+            self.assertRaises(farm.Failed, folder.record, job, 8)
+            link.unlink()
         # Nor is a result read through a link, even if its record fits the file at the end.
         private, report = self.dir / "private", Path(folder.result(job, 9, "qa.json"))
         private.write_bytes(b"x" * len(str(private)))  # The size of the link itself.
@@ -893,6 +1070,8 @@ class FarmTest(unittest.TestCase):
             folder.read(job, 9, "qa.json")
         # The folder itself is the choice of the user.
         self.share = self.dir / "link"
+        self.assertEqual(self.queue("check")[0], 1)
+        self.assertEqual(self.work()[0], 0)
         self.assertEqual(self.queue("check")[0], 0)
         self.share = self.dir / "missing"
         self.assertEqual(self.work()[0], 2)

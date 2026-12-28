@@ -21,7 +21,7 @@ python3 scripts/farm.py work /Volumes/farm/shot.json --folder /Volumes/farm \
   --binary target/release/symplect3d
 ```
 
-Any machine can follow the progress and collect the frames:
+Any machine can follow the progress and, when the workers have ended, check the results and collect the frames:
 
 ```bash
 python3 scripts/farm.py status /Volumes/farm/shot.json --folder /Volumes/farm
@@ -58,18 +58,20 @@ Mount the share of the Mac on Linux, for example with `sudo mount -t cifs //mac.
 
 **The manifest** is a JSON file with the settings, the version of the renderer, a reference region with its hashes, and one line per job. The same arguments give the same bytes. It does not list the names of the output files, unlike the proposal in #66. The script derives them from the frame numbers, so nobody can point a job at another file.
 
-**The queue** is a folder `farm-<hash of the manifest>` inside the shared one. A changed manifest is a new queue, so results of other settings never mix. The names of the files tell the state of each job, and `status` only has to list them.
+**The queue** is a folder `farm-<hash of the manifest>` inside the shared one. A changed manifest is a new queue, so results of other settings never mix. The names of the marks tell the state of each job, together with whether a `done` is a file or a folder. Nobody has to open them for that.
 
 | File | Meaning |
 | --- | --- |
 | `marks/f0017y0000.1.claim` | A worker renders the job of frame 17 that starts at row 0. This is the first attempt. |
-| `marks/f0017y0000.1.done` | The results are complete. Holds the size and SHA-256 of each file. |
+| `marks/f0017y0000.1.done` | The results are complete. Holds the size and SHA-256 of each file. If it is a folder instead, the attempt was given up and can never have a result. |
 | `marks/f0017y0000.1.failed` | The renderer failed, or the worker gave no sign of life. Holds the reason. |
 | `marks/f0017y0000.1.released` | The worker was stopped and gave the job back. |
 | `marks/f0017y0000.1.returned` | `check` found a problem. This attempt and those before it are void. |
 | `results/f0017y0000.1.beauty.png` | One of the results. |
 
 **One owner.** A worker takes a job by creating the claim, which fails if the file exists. Everyone else goes on with another job. No claim is ever removed or taken from its owner. A job that has to be done again goes on under the next attempt number instead, so a worker that was only slow cannot delete or overwrite the marks of the one that replaced it.
+
+**One result.** Before a worker starts the next attempt, it creates a folder with the name of the `done` mark of the one before. If that result is there already, this fails and the job is done. Otherwise the old worker cannot publish any more, because a file cannot replace a folder. POSIX, NFS and Windows all define it that way, so one of the two comes first, however late the other is. The old worker finds the folder at its next beat and stops. So a job never has two results that count, and one that `check` has accepted stays until `check` itself returns it. A worker that was only slow can still finish its job as long as nobody else has taken it.
 
 **No common clock.** The owner changes the content of its claim with every beat. The others remember when *they* last saw it change, on their own clock, and give the job to somebody else after six beats without a change. Times from another machine and the dates of files are never used, so wrong clocks do no harm.
 
@@ -94,14 +96,14 @@ Workers that wait look for jobs every two seconds or more often.
 | Event | What happens |
 | --- | --- |
 | A worker is killed, crashes or loses its network | Its claim stops changing. After six beats, three minutes by default, another worker marks the attempt as failed and the job is free again. Workers look at the claims between jobs and while they wait, so this can take up to two of their jobs longer. |
-| A machine sleeps and wakes up | The same. If it still finishes its old render, both results have the same bytes and the first one counts. |
+| A machine sleeps and wakes up | The same, and its worker goes on with the old render when the machine wakes up. The result counts if nobody has taken the job in the meantime. Otherwise the worker stops at its next beat. |
 | Ctrl-C, `SIGTERM` or a closed terminal | The worker stops its renderer and gives the job back at once. This does not count as a failure. |
 | The renderer fails or its QA does not pass | The job is tried again after the others, by default three times in all. Then it is skipped, `status` shows the reason and `work` ends with exit code 1. `check --retry` returns such jobs to the queue. |
 | Five different jobs in a row fail on one machine | That worker stops, because the machine may be the cause, for example a full disk. Otherwise it would use up the attempts of every job. |
 | The shared folder does not answer | The worker tries again for about 20 seconds and then ends with exit code 1. No job is blamed. Start it again. Some network mounts hang instead of reporting an error. Then the worker waits until the folder answers, but `--timeout` still stops the renderer. |
 | Every worker is gone | Nothing is lost. Start one again. Claims that were left behind become free after three minutes. |
 | A result is damaged later | `check` compares every file with its hash and returns the job to the queue. Run `work` and `check` again. `join` makes the same comparison and never gives a damaged frame its final name. |
-| Two workers render the same job | This costs time and nothing else. It happens with [sync tools](#folders-of-a-sync-tool). |
+| Two workers render the same job | This costs time and nothing else, because only one of the results counts. It happens when a slow worker seemed to be gone, and with [sync tools](#folders-of-a-sync-tool). |
 
 A worker that dies cannot clean up. Its renderer finishes the current job, a directory `farm-…` stays in the temporary directory of that machine, and a file `~….tmp` can stay in the shared folder. Nobody reads these files. Delete them when no worker runs.
 
@@ -122,7 +124,9 @@ How often that happens depends on the delay of the tool (`fsWatcherDelayS` in Sy
 
 Every time both folders became equal, `check` found nothing wrong and the frames had the pixels of a single process. With a delay and a beat of 10 s, five of ten claims looked dead on the other side. With a beat of 20 or 30 s none did.
 
-So choose jobs of a minute or more, and a beat that is at least twice the delay of the tool but shorter than a job. Run `check` and `join` only when everything has arrived, because a file that is still missing looks like a damaged one. The tool leaves copies with `sync-conflict` in their names, which the script ignores.
+The table was measured before workers closed an attempt with a folder. After that change the second row was repeated: 8 of 30 jobs were rendered twice, with the same outcome. In 80 more jobs, a late result on one side met the folder that closed its attempt on the other. Syncthing kept the file 40 times and the folder 40 times, both sides became equal, and the next attempt decided about the job on both.
+
+So choose jobs of a minute or more, and a beat that is at least twice the delay of the tool but shorter than a job. Run `check` and `join` only when the workers have ended and everything has arrived. Before that, a file that is still missing looks like a damaged one, and an attempt of another machine can still replace a result that `check` has accepted. The tool leaves copies with `sync-conflict` in their names, which the script ignores.
 
 ## Manifests and folders from other people
 
@@ -179,14 +183,14 @@ The times are medians of 12 runs that alternated between the rows, up to the las
 - **Frames or bands.** With several workers, the long sequence took about the same time either way. For the four heavy frames, bands cut the wait at the end from 4.3 s to 0.8 s.
 - **Cost of a job.** One worker took 6 to 8 ms longer per job than the run without the script. The renderer needs 3 to 4 ms of that to start, and the claim, the copies and the marks take 2 to 3 ms. With `--timeout` on macOS or Linux, Python before 3.15 looks for the end of a render only every 50 ms, which adds about 30 ms.
 - **Start and end.** The first claim came after 0.05 to 0.10 s, because each worker renders the reference region first. The last worker ended up to 2 s after the last result, because a worker that waits looks for jobs only every two seconds.
-- **Long lists.** A worker reads the names of all marks before each job. That took 2 ms with 1,000 jobs, 22 ms with 10,000 and 0.4 s with 100,000.
+- **Long lists.** A worker reads the names of all marks before each job. That took 3 ms with 1,000 jobs, 30 ms with 10,000 and 0.5 s with 100,000.
 - **Saved states.** To compute and save the 60 states of the sheet took 0.24 s, and to read and check them 23 ms. Each has 222 kB. With six threads, a frame at 1280×720 with 4 samples took 0.31 s, and a region of only 8×8 pixels 0.16 s.
 
 ## What does not exist yet
 
 - **Finding workers.** You start `work` on every machine by hand or over SSH. Machines could announce themselves with DNS-SD, but a program that starts work on request needs authentication first.
-- **A network service.** Everything that touches the queue is in the class `Folder`: create a file unless it exists, replace a file, list and read. A small HTTP server with these four operations could take its place, for machines without a common folder. The attempts and the marks would stay as they are.
+- **A network service.** Everything that touches the queue is in the class `Folder`: create a file unless it exists, replace a file, close an attempt, list and read. A small HTTP server with these five operations could take its place, for machines without a common folder. The attempts and the marks would stay as they are.
 - **Authentication.** The rights of the shared folder decide who takes part. A signature on the manifest would prove who asks for the work, and one key per machine to sign the `done` marks would prove who did it.
 - **A shared cache.** A changed manifest starts an empty queue, even if most of its frames were rendered before. A cache could store each result under the hash of the arguments of its job, the version of the renderer and the hashes of the reference region. The version alone is not enough, since two development builds can share it.
-- **Rendering the last jobs twice.** A fast machine without a job could start on one that a slow machine still renders, and the first result would count. The results have the same bytes, so this would be safe.
+- **Rendering the last jobs twice.** A fast machine without a job could start on one that a slow machine still renders, and the first result would count. The results have the same bytes, so this would be safe. Today a new attempt ends the one before it, so two attempts that run side by side need a mark of their own.
 - **Other outputs.** Sound takes one machine a moment, so there are no jobs for `symplect3d audio`. Motion vectors are not supported.
