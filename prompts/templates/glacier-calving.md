@@ -15,7 +15,7 @@ A block breaks off a blue ice front and falls into the sea: cracks, the fall, a 
 The first `cargo` command checks that the engine builds and runs on your machine. The last three create your own crate next to the repository and run it.
 
 ```bash
-git clone --branch v0.1.3 https://github.com/tuzuminami/symplect3d
+git clone --branch v0.2.0 https://github.com/tuzuminami/symplect3d
 cd symplect3d
 cargo run --release --locked -- render --scene shore --pass both --width 640 --height 360 --samples 1 --out ./out/reference --qa-json ./out/reference/qa.json
 cargo new ../glacier-work
@@ -31,14 +31,15 @@ Read `docs/guide.md` and the source of the modules below before you write code.
 
 - `sdf` primitives (`sd_box`, `op_smooth_union`, `sphere_trace`, `estimate_normal`).
 - `field::ParticleField`: `push`, then `step_with(&backend, dt, |p, v| acceleration)` for spray.
-- `field::WaveField` for the sea, `material::snow_material` and `LightingRig`.
+- `field::WaveField` or `sea::Sea` for the sea, `material::snow_material` and `LightingRig`.
+- `rigid::RigidWorld` for convex bodies that fall and collide.
 
 ## What you must build yourself
 
 Check this against the current source first. Comment every approximation and list it in the report.
 
-- Fracture and rigid motion of the ice. The engine has no rigid-body contact or fracture.
-- Water splash and the spreading wave. The engine has no fluid solver.
+- Cracks and fracture of the ice. The engine has no fracture.
+- Water splash and the spreading wave. `fluid::FluidGrid` moves air and grains, not water.
 - Blue light inside the ice.
 
 ## Look and motion
@@ -60,5 +61,5 @@ Check this against the current source first. Comment every approximation and lis
 - Clay and Beauty share the primary hit: `QaReport::evaluate` reports `geometry_parity_mismatch_px == 0` and `clay_max_chroma_diff == 0`. This does not prove that the shape is right, so also look at the images.
 - One frame rendered with `RAYON_NUM_THREADS=1` and with more threads gives identical PNG bytes.
 - No flicker, jumps, objects passing through each other or floating objects in consecutive frames.
-- No large clipped areas. `beauty_clipped_white_pct` counts pixels with all channels at 250 or more. Up to v0.1.3 it counted only 255 and stayed at zero, so count them yourself there.
+- No large clipped areas. `beauty_clipped_white_pct` counts pixels with all channels at 250 or more.
 - A report lists what was built, what was approximated, render time per frame, samples, and everything that is unfinished or unverified.

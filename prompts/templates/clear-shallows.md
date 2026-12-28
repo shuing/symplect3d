@@ -15,7 +15,7 @@ A shallow lagoon with white sand. The water is the subject: refraction, color th
 The first `cargo` command checks that the engine builds and runs on your machine. The last three create your own crate next to the repository and run it.
 
 ```bash
-git clone --branch v0.1.3 https://github.com/tuzuminami/symplect3d
+git clone --branch v0.2.0 https://github.com/tuzuminami/symplect3d
 cd symplect3d
 cargo run --release --locked -- render --scene shore --pass both --width 640 --height 360 --samples 1 --out ./out/reference --qa-json ./out/reference/qa.json
 cargo new ../shallows-work
@@ -29,7 +29,8 @@ Read `docs/guide.md` and the source of the modules below before you write code.
 
 ## What the engine gives you
 
-- `field::WaveField` for the surface height, `field::CloudField` and `field::WindField` for the sky.
+- `field::WaveField` or `sea::Sea` for the surface height, `heightmap::HeightMap` to intersect it out to the horizon, `field::CloudField` and `field::WindField` for the sky.
+- `refraction::ClearMedium` for refraction, the Fresnel mix and absorption per color, and `caustics::caustics` for the light pattern on the seabed. `examples/clear_water.rs` is a working starting point.
 - `material::LightingRig::sample_sky` for what the water reflects.
 - `math::fbm2`, `math::Fbm2Memo` for seabed ripples.
 - `render::Scene` to draw your own geometry.
@@ -38,9 +39,8 @@ Read `docs/guide.md` and the source of the modules below before you write code.
 
 Check this against the current source first. Comment every approximation and list it in the report.
 
-- Refraction, absorption per color along the path under water, and the Fresnel mix with the reflection. The engine has none of these.
-- Caustics computed from the same surface as the one you draw.
-- Decide what Clay shows: if the water surface is the primary hit, Clay is opaque and the QA checks do not verify the seabed. State your choice in the report.
+- The seabed, the shore and everything seen through the water. Keep the caustics computed from the same surface as the one you draw.
+- Decide what Clay shows: if the water surface is the primary hit, Clay is opaque and does not show the seabed. `render::try_render_layers` can also save a Clay image of what lies behind the water. State your choice in the report.
 
 ## Look and motion
 
@@ -61,5 +61,5 @@ Check this against the current source first. Comment every approximation and lis
 - Clay and Beauty share the primary hit: `QaReport::evaluate` reports `geometry_parity_mismatch_px == 0` and `clay_max_chroma_diff == 0`. This does not prove that the shape is right, so also look at the images.
 - One frame rendered with `RAYON_NUM_THREADS=1` and with more threads gives identical PNG bytes.
 - No flicker, jumps, objects passing through each other or floating objects in consecutive frames.
-- No large clipped areas. `beauty_clipped_white_pct` counts pixels with all channels at 250 or more. Up to v0.1.3 it counted only 255 and stayed at zero, so count them yourself there.
+- No large clipped areas. `beauty_clipped_white_pct` counts pixels with all channels at 250 or more.
 - A report lists what was built, what was approximated, render time per frame, samples, and everything that is unfinished or unverified.

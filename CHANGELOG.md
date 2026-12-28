@@ -4,27 +4,63 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-28
+
+symplect3d can now draw clear water with refraction and caustics, a sea that runs to the horizon, smoke and powder that surfaces stand in, moving air that carries grains, rocks that roll and collide, meshes of triangles and tens of thousands of copies of them, lather, and motion blur, and it can report the exact screen motion from one frame to the next. Each of these has an example in this repository. The Beauty images of both built-in scenes differ from those of v0.1.3 because of a fix to the sky reflection. Their Clay images and `geometry_hash` are unchanged.
+
 ### Added
 
-- `docs/guide.md`, also in Japanese and Chinese: the measurements, commands, architecture and workflow that used to be in the README, and a new section that pairs each formula with the lines that compute it. Its Rust examples are compiled as doctests.
-- `examples/render_stages.rs` draws one scene in seven stages, from its distance field to Beauty. `examples/figure_data.rs` writes the curves and meshes of the figures as JSON.
-- `docs/figures/build.py` redraws the plates and the seven stages of the README and the guide from the output of the engine.
-- `prompts/`: the requests given to AI agents to make the samples, templates to try them, an abstract version of the request the repository started from (`prompts/origin/`), and the sample pictures in `docs/images/gallery/`. Both are left out of the published crate.
+- Clear water. `refraction::ClearMedium` splits a ray at the surface, with the unpolarised Fresnel reflectance and total internal reflection, and dims light over a path by the Beer-Lambert law. `caustics::caustics` follows sunlight through a wavy surface to the floor. `examples/clear_water.rs` draws rocks and posts below the water as Beauty and Clay, and a third picture, `clay_behind.png`, with what lies below the surface, which Clay shows as opaque grey.
+- A sea. `sea::Sea` sums linear waves that obey the dispersion relation with surface tension and one depth, by an FFT on periodic tiles. `SeaFrame` gives height, slope and a bound. `examples/open_sea.rs` draws it up to the horizon.
+- Large height fields. `heightmap::HeightMap` samples a height function on a grid and intersects rays with its bilinear surface without a slope bound, skipping blocks of cells that lie below the ray. `examples/open_water.rs` draws a `WaveField` with it, and `field::WaveFrame::max_height` is public for the same use.
+- Smoke, dust and powder snow that surfaces can enter. `medium::DensityGrid` holds extinction, `medium::optical_depth` integrates it toward a light with the shadows of solids, and `medium::Medium::march` returns the scattered light and the transmittance up to a surface. Light is scattered once. `examples/ground_cloud.rs` draws a cloud on the ground around three objects.
+- Air that carries grains. `fluid::FluidGrid` is a grid with walls or open sides, sources and a force given by the caller. `examples/powder_slope.rs` lets a heavy cloud run down a slope.
+- Rigid bodies. `rigid::RigidWorld` moves bodies that fall, collide and come to rest on a height field, with mass properties from closed triangle meshes, convex hull contacts, restitution, friction and rolling resistance, and a `ContactEvent` for every point that pushed. `ContactEvent::blow` turns an impact into a push for `audio::ring`. `examples/rolling_rocks.rs` draws rocks on a slope.
+- Triangle meshes and many objects. `bvh::Bvh` is a bounding volume hierarchy over boxes with nearest and any hit queries. A closure tests the primitive, so one type serves triangles, instances and SDF objects, and equal distances go to the lower index. `bvh::ray_triangle` is a watertight test after Woop, Benthin and Wald (2013). `examples/boulder_field.rs` renders 44,000 instanced rocks through a two level tree.
+- `Cloth::refined_mesh` and `ClothMesh` give a finer mesh of a sheet for drawing, from a uniform cubic B-spline. The simulation state is unchanged. `examples/smooth_cloth.rs` renders a draped sheet with and without it.
+- Lather and soap films. `foam::FilmReflectance` gives the reflected color of a free liquid film in linear Rec.709 from its thickness and the angle of view. `foam::Lather` simulates a lather on a wall as soft bubbles that slide, coarsen, drain and burst, with the same bits for any number of threads and any order of the bubbles. `examples/lather.rs` draws lather sliding down a wet tiled wall, or one soap bubble.
+- Screen motion. `Scene::position_at` tells where a surface point is at another time, and `motion::try_render_motion` turns it into the motion of each pixel to the next frame, with a visibility mask and surface IDs. Both built-in scenes implement it; water and sky have no motion. `render --motion <path.flo>` writes a Middlebury `.flo` file with `_mask.png` and `_ids.png`. `examples/moving_shapes.rs` shows it.
+- `scripts/qa_diagnostics.py` can report the difference between two frames for each surface along the motion (`--next-beauty`, `--motion`), draw Clay edges over Beauty (`--overlay-out`) and build a labelled grid of pictures (`--grid`). Without the new options its output and exit codes are unchanged.
+- Motion blur. `render --shutter <degrees>` and `RenderOptions::shutter` take each sample at its own moment, with one prepared frame per sample. `examples/motion_blur.rs` compares it with other methods.
+- Part of a frame. `render --region X,Y,W,H` and `RenderOptions::region` render a rectangle with the pixels of the whole frame. `try_render_with` takes the options.
+- A third image of what lies behind a transparent first surface. `SceneFrame::shade_clay_behind` shades it, and `try_render_layers` returns it in `RenderLayers` when `RenderOptions::clay_behind` asks. The pair, the geometry hash and the number of primary traces do not change. `scripts/qa_diagnostics.py --clay-behind` checks that the image is neutral and reports its edge overlap with Beauty.
+- `SampleId`, `SceneFrame::trace_samples` and `SceneFrame::shade_sample` give a frame the pixel and sample of each ray. `sample_offset` is public.
+- `material::AerialPerspective` and `LightingRig::apply_aerial_perspective_with` set the density, tint and limit of the haze. `AerialPerspective::horizon` lets surfaces that run to the horizon reach the sky color. `examples/horizon_haze.rs` compares the two.
+- `Camera::project` maps a 3D point to its pixel position and depth, the inverse of `Camera::ray`.
+- Saved simulations continue with the same bits, through `Leaves::set_orientation`, `Film::state` and `Film::set_state`, and `TubeState` with `ShishiOdoshi::state` and `ShishiOdoshi::set_state`.
+- `ImageBuffer::encode_png` and `EncodedPng::save` compress an image and write it in two steps.
+- `scripts/release_check.py` runs the acceptance checks of a release build and writes `record.json` and `record.md`. `docs/release-checks.md` lists the requirements, budgets, manual checks and open items.
+- `docs/guide.md`, also in Japanese and Chinese: measurements, commands, architecture, workflow, and sections that pair each formula with the lines that compute it. Its Rust examples are compiled as doctests.
+- `examples/render_stages.rs` draws one scene in seven stages, from its distance field to Beauty. `examples/figure_data.rs` writes the data of the figures, and `docs/figures/build.py` redraws them from the output of the engine.
+- `prompts/`: the requests given to AI agents to make the samples, templates to try them, an abstract version of the request the repository started from, and the sample pictures in `docs/images/gallery/`. These are left out of the published crate.
 
 ### Changed
 
-- The READMEs are now a short illustrated introduction in three languages. The details moved to the guide.
-- When a complete output cannot be renamed over its destination, for example because a directory or another program forbids it, the write fails instead of copying into the old file. The old file stays, and the error names the `.symplect3d-*.tmp` file that may hold the new contents.
-- `render` stops with exit code 2 when two of its PNGs and reports are the same file, through symbolic links or, on Linux and macOS, hard links. It checks all outputs before rendering, and each output again before writing it, which also catches names that only the file system treats as one. It fails before rendering if it cannot check an output. Do not use `.symplect3d-<number>.tmp`, the name of a temporary file, as the name of an output.
+- The Beauty images of `sunset_pole_clouds` and `snow_shore_macro` differ from those of v0.1.3, because the sky reflection now follows the view angle (see Fixed). Clay images and `geometry_hash` are unchanged, so compare new Beauty images and their checksums only with each other. At 640×360, frame 0, 1 sample, the report changes as follows. Both sides of `beauty_clipped_white_pct` use the new definition below; the report of v0.1.3 itself shows 0.0000 for both scenes.
+
+  | Metric | pole, v0.1.3 → 0.2.0 | shore, v0.1.3 → 0.2.0 |
+  | --- | --- | --- |
+  | `clay_edge_overlap_ratio` | 0.9608 → 0.9671 | 0.7868 → 0.8096 |
+  | `sobel_gradient_correlation` | 0.905393 → 0.910735 | 0.490933 → 0.562612 |
+  | `beauty_mean_luma` | 202.609 → 202.369 | 172.217 → 173.436 |
+  | `beauty_clipped_white_pct` | 0.0000 → 0.0000 | 0.7622 → 0.7535 |
+  | `beauty_crc32` | 1566402861 → 209983428 | 2990934479 → 2842711616 |
+
+- `beauty_clipped_white_pct` counts pixels with all channels at 250 or more, in the Rust report and in `scripts/qa_diagnostics.py`. It used to count 255, which the tone curve never produces, so it was always 0 for images from the engine. Do not compare it with reports of v0.1.3 and earlier. The JSON keys, their order and `pass` are unchanged.
+- `render` stops with exit code 2 when two of its PNGs and reports are the same file, through symbolic links or, on Linux and macOS, hard links. It checks all outputs before rendering, and each output again before writing it. It fails before rendering if it cannot check an output. Do not use `.symplect3d-<number>.tmp`, the name of a temporary file, as the name of an output.
+- When a complete output cannot be renamed over its destination, the write fails instead of copying into the old file. The old file stays, and the error names the `.symplect3d-*.tmp` file that may hold the new contents.
+- `render` checks and compresses a finished frame on several cores. Files and their order are unchanged. It holds the compressed images in memory until they are written, 14 to 19 MB more at 3840×2160 in our measurements.
+- The READMEs are now a short illustrated introduction in three languages, and the details moved to the guide.
 
 ### Fixed
 
+- The sky reflection took its Fresnel term from the sun's half vector, so it changed with the sun direction even when the sun was dark. It now follows the view angle, capped at `max(1 - roughness, f0)`.
+- A failed write did not say which frame or file it was about. Errors of `render` now start with the frame number and name the file, and errors of `audio` name the file.
 - An output whose attributes could not be read was emptied before the new contents were written. It is now left as it is and an error is returned. A copy into the old file after a failed rename could lose it in the same way.
 - Cleaning up after a failed write could empty a file that had already been published, or, on Linux and macOS, remove another file that had taken the temporary name.
 - A report that was a link to a PNG replaced the image with JSON, and `render` reported success.
 - A file whose permissions were narrowed while it was being written got its old, wider permissions back.
 - An output named like a temporary file, such as `.symplect3d-0.tmp`, was visible before it was complete.
-- `beauty_clipped_white_pct` was always 0 for images from the engine, because the tone curve never produces a pixel at 255 in all channels. The Rust report and `scripts/qa_diagnostics.py` now count pixels with all channels at 250 or more. Values of this metric in reports written before the change are not comparable with new ones. The JSON keys and their order, `pass` and the rendered images are unchanged.
 
 ## [0.1.3] - 2026-12-28
 
