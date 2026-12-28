@@ -584,6 +584,50 @@ fn contacts_and_twist_give_the_same_bits_at_any_thread_count() {
 }
 
 #[test]
+fn a_released_tip_is_held_again_without_twist_from_the_shape_it_has_then() {
+    let straight = |_, s: f32| Vec3::X * s;
+    let mut strands = Strands::new(1, 9, Fiber::NYLON, |_| 0.16, straight).unwrap();
+    let mut twist = Twist::new(&strands, 0.3).unwrap();
+    let step = StrandStep {
+        dt: 1e-9,
+        substeps: 1,
+        gravity: Vec3::ZERO,
+        ..StrandStep::default()
+    };
+    // The twist that a step finds after the strand has been bent out of its plane.
+    let bent = |strands: &mut Strands, twist: &mut Twist| {
+        for node in 0..9 {
+            let x = 0.02 * node as f32;
+            let p = Vec3::new(x, 0.02 * (30.0 * x).sin(), 0.015 * (50.0 * x).cos());
+            strands.positions.set(node, p);
+            strands.velocities.set(node, Vec3::ZERO);
+        }
+        strands
+            .step_twisted(&CpuRayonBackend, twist, step, still_air, open_space)
+            .unwrap();
+        twist.angle(0)
+    };
+    twist.turn(0, 2.0).unwrap();
+    twist.release(0);
+    let mut late = twist.clone();
+    twist.turn(0, 0.0).unwrap();
+    let angle = bent(&mut strands.clone(), &mut twist);
+    assert!(angle.abs() < 1e-5, "{angle} rad out of nowhere");
+    // Held again before any step, with more than half a turn.
+    late.turn(0, 4.0).unwrap();
+    assert_eq!(late.angle(0), 4.0);
+    let angle = bent(&mut strands.clone(), &mut late);
+    assert!((angle - 4.0).abs() < 1e-5, "{angle} rad instead of 4");
+    // A released tip does not mind a segment of no length.
+    late.release(0);
+    strands.positions.set(1, strands.positions.get(0));
+    strands
+        .step_twisted(&CpuRayonBackend, &mut late, step, still_air, open_space)
+        .unwrap();
+    assert_eq!(late.angle(0), 0.0);
+}
+
+#[test]
 fn invalid_input_leaves_strands_and_twist_unchanged() {
     let place = |strand: usize, s: f32| Vec3::new(s, 0.0, 0.002 * strand as f32);
     let new = |count| Strands::new(count, 5, Fiber::COTTON, |_| 0.02, place).unwrap();

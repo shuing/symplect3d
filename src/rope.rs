@@ -346,8 +346,9 @@ struct Ends {
     tangent: [Vec3; 2],
     director: [Vec3; 2],
     angle: f32,
-    /// The angle modulo a full turn, as last measured.
-    measured: f32,
+    /// The angle modulo a full turn, as last measured. `None` after a release: the next
+    /// step takes the tip frame from the shape it finds then.
+    measured: Option<f32>,
     held: bool,
 }
 
@@ -379,7 +380,7 @@ impl Twist {
                     tangent: [root, tip],
                     director: [director, carry(&points, director)],
                     angle: 0.0,
-                    measured: 0.0,
+                    measured: Some(0.0),
                     held: true,
                 })
             })
@@ -392,7 +393,8 @@ impl Twist {
     }
 
     /// Turns the tip frame against the root frame by `angle` radians, right-handed about
-    /// the direction from root to tip. A released tip is held again first. An angle that is
+    /// the direction from root to tip. A released tip is held again first, without twist in
+    /// the shape it has at the next step. An angle that is
     /// not finite, or that would make the total twist overflow, is an error and changes
     /// nothing. Panics outside the bundle.
     pub fn turn(&mut self, strand: usize, angle: f32) -> Result<(), &'static str> {
@@ -406,7 +408,7 @@ impl Twist {
         let director = ends.director[1];
         ends.director[1] = director * cos + tangent.cross(director) * sin;
         ends.angle += angle;
-        ends.measured = wrap(f64::from(ends.measured) + f64::from(angle));
+        ends.measured = ends.measured.map(|m| wrap(f64::from(m) + f64::from(angle)));
         Ok(())
     }
 
@@ -415,6 +417,7 @@ impl Twist {
         let ends = &mut self.ends[strand];
         ends.held = false;
         ends.angle = 0.0;
+        ends.measured = None;
     }
 
     /// Twist from root to tip in radians.
@@ -464,12 +467,20 @@ impl Twist {
         }
         let carried = carry(points, ends.director[0]);
         let across = ends.tangent[1].cross(carried);
+        let last_measured = match ends.measured {
+            Some(measured) => measured,
+            None => {
+                let (sin, cos) = (portable::sin(ends.angle), portable::cos(ends.angle));
+                ends.director[1] = carried * cos + across * sin;
+                wrap(f64::from(ends.angle))
+            }
+        };
         let measured = atan2(
             f64::from(across.dot(ends.director[1])),
             f64::from(carried.dot(ends.director[1])),
         ) as f32;
-        ends.angle += wrap(f64::from(measured) - f64::from(ends.measured));
-        ends.measured = measured;
+        ends.angle += wrap(f64::from(measured) - f64::from(last_measured));
+        ends.measured = Some(measured);
         let torque = self.stiffness[strand] * ends.angle;
         // The carried frame turns by the solid angle that the tangent sweeps. Its gradient
         // at a bend is the curvature binormal over twice each segment length.
