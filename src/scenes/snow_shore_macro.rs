@@ -127,6 +127,44 @@ struct RayNoise {
 
 type RippleNoise = Fbm2Batch<{ WaveFrame::RIPPLE_OCTAVES }>;
 
+/// The noise of the ripples on the water near the camera.
+struct RippleTable(Fbm2Table<{ WaveFrame::RIPPLE_OCTAVES }, 131072>);
+
+static RIPPLES: LazyLock<RippleTable> =
+    LazyLock::new(|| RippleTable(Fbm2Table::new(RippleTable::MIN, RippleTable::MAX)));
+
+impl RippleTable {
+    // In the coordinates of WaveFrame::ripple_coord, which drift with time. For the first 30
+    // seconds of the built-in camera, at least 98% of the lookups are inside. Waves hide most
+    // of the water behind, and a box for all of it would need four times the memory.
+    const MIN: Vec2 = Vec2::new(-3.0, 0.0);
+    const MAX: Vec2 = Vec2::new(48.0, 70.0);
+
+    /// Takes any points. The memo serves those outside the table.
+    #[inline(always)]
+    fn sample(&self, [x, z]: [Vec4; 2], memo: &mut RippleNoise) -> Vec4 {
+        const MIN: [Vec4; 2] = [
+            Vec4::splat(RippleTable::MIN.x),
+            Vec4::splat(RippleTable::MIN.y),
+        ];
+        const MAX: [Vec4; 2] = [
+            Vec4::splat(RippleTable::MAX.x),
+            Vec4::splat(RippleTable::MAX.y),
+        ];
+        let inside = x.cmpge(MIN[0]) & x.cmple(MAX[0]) & z.cmpge(MIN[1]) & z.cmple(MAX[1]);
+        if any(!inside) {
+            return Self::sample_outside([x, z], memo);
+        }
+        self.0.sample([x, z])
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn sample_outside(xz: [Vec4; 2], memo: &mut RippleNoise) -> Vec4 {
+        memo.sample(xz)
+    }
+}
+
 impl RayNoise {
     #[inline]
     fn ground_height(&mut self, xz: [Vec4; 2]) -> Vec4 {
@@ -193,6 +231,7 @@ struct ShoreFrame<'a> {
     waves: WaveFrame,
     swell: SwellLanes,
     ground: &'a GroundTable,
+    ripples: &'a RippleTable,
     lighting: &'a LightingRig,
 }
 
@@ -228,6 +267,7 @@ impl SnowShoreMacroScene {
             waves: self.waves.at_time(time_sec),
             swell: SwellLanes::new(&self.waves, time_sec),
             ground: &GROUND,
+            ripples: &RIPPLES,
             lighting: &self.lighting,
         }
     }
@@ -282,7 +322,8 @@ impl ShoreFrame<'_> {
         if any(near_water) {
             let swell = self.swell.height([x, z]);
             if any(!dist.cmple(water_distance(swell + self.waves.max_ripple()))) {
-                let ripple = ripple.sample(self.waves.ripple_coord([x, z]));
+                let coord = self.waves.ripple_coord([x, z]);
+                let ripple = self.ripples.sample(coord, ripple);
                 let water = water_distance(swell + self.waves.ripple(ripple));
                 let wet = !dist.cmple(water);
                 dist = Vec4::select(wet, water, dist);
@@ -567,6 +608,36 @@ mod tests {
                     assert_eq!(id, f32::from(expected.surface_id), "{p}");
                     assert_eq!(dist.to_bits(), expected.dist.to_bits(), "{p}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn ripples_have_the_same_bits_on_and_off_their_table() {
+        let (min, max) = (RippleTable::MIN, RippleTable::MAX);
+        let mut points = Vec::new();
+        for i in 0..200 {
+            let place = min + (max - min) * (i as f32 / 199.0);
+            // Next to the edge, and farther away than the spare cells of the table reach.
+            for beyond in [-9.0, -0.001, 0.0, 0.001, 9.0] {
+                points.extend([
+                    Vec2::new(min.x - beyond, place.y),
+                    Vec2::new(max.x + beyond, place.y),
+                    Vec2::new(place.x, min.y - beyond),
+                    Vec2::new(place.x, max.y + beyond),
+                ]);
+            }
+        }
+        points.extend([Vec2::NAN, Vec2::new(9.0, f32::INFINITY)]);
+        let mut memo = RippleNoise::default();
+        // All lanes at the same edge, at different edges and at different distances.
+        for stride in [20, 1, 5, 4] {
+            for i in 0..points.len() {
+                let lanes = [0, 1, 2, 3].map(|lane| points[(i + lane * stride) % points.len()]);
+                let xz = [lanes.map(|p| p.x), lanes.map(|p| p.y)].map(Vec4::from_array);
+                let actual = RIPPLES.sample(xz, &mut memo).to_array().map(f32::to_bits);
+                let expected = lanes.map(|p| fbm2(p, WaveFrame::RIPPLE_OCTAVES as u32).to_bits());
+                assert_eq!(actual, expected, "{lanes:?}");
             }
         }
     }
