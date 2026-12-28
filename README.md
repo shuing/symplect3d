@@ -249,7 +249,15 @@ With 20,000 particles and 20 steps, the CPU and both Mesa 25.0.7 software driver
 | lavapipe (Vulkan) | 3.79 ms | 13.43 ms |
 | llvmpipe (OpenGL) | 3.51 ms | 13.53 ms |
 
-Both drivers use the CPU. Neither fuses or reorders operations on its own, so the safeguard against that is untested. Hardware GPU performance remains unverified. An Apple M3 Pro returned the same hash through Metal with the earlier exact kernels. There the median time per step was 0.49 ms on the GPU, including transfers, and 3.35 ms on one CPU thread (10 runs each, with other jobs running).
+Both drivers use the CPU, and neither fuses or reorders operations on its own. The GPU of an Apple M3 Pro does both through Metal. There, `a * b + c` written with the WGSL operators differed from the CPU for 8,703 of 50,000 inputs, each time with the result of a fused multiply-add. With the operations of `gpu::NATIVE`, none differed. The example returned the bits of the CPU with both kinds of arithmetic. It took this long per step, including transfers (median / minimum of 10 runs, with other jobs running):
+
+| Particles × steps | CPU | Native `f32` | Integers only |
+| --- | --- | --- | --- |
+| 20,000 × 20 | 2.37 / 1.41 ms (1 thread) | 0.27 / 0.26 ms | 0.42 / 0.41 ms |
+| 100,000 × 30 | 4.90 / 3.55 ms (2 threads) | 0.47 / 0.45 ms | 1.25 / 1.25 ms |
+| 1,000,000 × 30 | 21.42 / 17.07 ms (11 threads) | 3.76 / 3.71 ms | 11.40 / 11.37 ms |
+
+GPUs from other vendors remain untested.
 
 `ParticleField::step` computes the time-dependent gust once per step and shares it across particles. For 20,000 particles over 40 steps, median CPU time fell 7.5–8.9% at 1, 2 and 4 threads compared with computing the gust per particle (7 alternating runs per build and thread count). Elapsed times varied with host load.
 
@@ -380,9 +388,8 @@ Use `angle()`, `water_level()` and `outflow()` for drawing. `poured()` counts th
 | `src/strand.rs` | `Fiber` presets and the solver `Strands` for threads and hair with pins, wind drag, SDF contact and friction |
 | `src/yarn.rs` | Private solver for stretch and bending along eight yarns, shared by cloth and strands |
 | `src/leaf.rs` | `Leaf` presets and the rigid-body solver `Leaves` for thin plates in wind, with SDF contact and friction |
-| `src/shishi_odoshi.rs` | `Tube` geometry, water balance, hinge dynamics, impacts and resonances |
+| `src/shishi_odoshi.rs` | `Tube` shapes and the solver `ShishiOdoshi` for a bamboo tube that fills, tips, empties and knocks on a stone, with water balance, hinge dynamics, impacts and resonances |
 | `src/film.rs` | `Liquid` presets and the solver `Film` for thin layers that run, drain and level on walls, floors and ceilings |
-| `src/shishi_odoshi.rs` | `Tube` shapes and the solver `ShishiOdoshi` for a bamboo tube that fills, tips, empties and knocks on a stone |
 | `src/subsurface.rs` | `Skin` pigments, the layered diffusion solver `Subsurface` and shading of translucent bodies |
 | `src/gpu.rs` | Feature `wgpu`: `Gpu` device selection with a bit check, `Kernel` launches, batched noise and particle steps |
 | `src/gpu/*.wgsl` | Exact arithmetic on `u32` or native `f32`, noise, the particle step and the frame around every kernel |
@@ -396,9 +403,8 @@ Use `angle()`, `water_level()` and `outflow()` for drawing. `poured()` counts th
 | `examples/cloth_drape.rs` | Drops four fabrics onto a ball, prints timings and state hashes, and writes OBJ meshes |
 | `examples/thread_curtain.rs` | Blows five kinds of fiber against a ball, prints timings and state hashes, and renders Beauty and Clay |
 | `examples/typhoon_leaves.rs` | Blows three kinds of leaves past a post, prints timings and state hashes, and renders Beauty and Clay |
-| `examples/shishi_odoshi.rs` | Renders the pouring tube and synthesizes the impacts from the same simulation |
+| `examples/shishi_odoshi.rs` | Fills a bamboo tube until it tips and knocks, prints the blows, timings and hashes, and from the same simulation synthesizes the knocks as a WAV and renders the pouring tube as Beauty and Clay |
 | `examples/skin_fingers.rs` | Renders four fingers of different skin in side light as Beauty and Clay |
-| `examples/shishi_odoshi.rs` | Fills a bamboo tube until it tips and knocks, prints the blows, timings and hashes, writes the knocks as a WAV, and renders Beauty and Clay |
 | `examples/shower_film.rs` | Pours water, mucus and shampoo down skin, prints timings and state hashes, and renders Beauty and Clay |
 | `examples/gpu_particles.rs` | Advances particles on the CPU and the GPU, prints timings and state hashes, and fails if they differ |
 | `scripts/qa_diagnostics.py` | OpenCV (`cv2`) quantitative QA & diagnostic map generator |

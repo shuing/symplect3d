@@ -249,7 +249,15 @@ WGPU_BACKEND=vulkan LP_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
 | lavapipe (Vulkan) | 3.79 ms | 13.43 ms |
 | llvmpipe (OpenGL) | 3.51 ms | 13.53 ms |
 
-两种驱动均在 CPU 上运行。它们本身都不会融合或重排运算，因此相应的防护措施尚未得到验证。真实 GPU 的性能也尚未验证。 使用先前仅整数运算的内核时，Apple M3 Pro 通过 Metal 也得到相同的哈希。其每步耗时的中位数为 GPU 0.49 ms（含数据传输）、CPU 单线程 3.35 ms（各 10 次，期间有其他任务在运行）。
+两种驱动均在 CPU 上运行，本身都不会融合或重排运算。Apple M3 Pro 的 GPU 通过 Metal 运行时，这两种情况都会发生：直接用 WGSL 运算符编写的 `a * b + c` 在 50,000 组输入中有 8,703 组与 CPU 不同，且每次都等于融合乘加的结果。改用 `gpu::NATIVE` 的运算后，所有结果都与 CPU 一致。该示例在两种运算方式下也都与 CPU 逐位一致，每步耗时如下（含数据传输，10 次的中位数 / 最小值，期间有其他任务在运行）：
+
+| 粒子数 × 步数 | CPU | 原生 `f32` | 仅整数运算 |
+| --- | --- | --- | --- |
+| 20,000 × 20 | 2.37 / 1.41 ms（1 个线程） | 0.27 / 0.26 ms | 0.42 / 0.41 ms |
+| 100,000 × 30 | 4.90 / 3.55 ms（2 个线程） | 0.47 / 0.45 ms | 1.25 / 1.25 ms |
+| 1,000,000 × 30 | 21.42 / 17.07 ms（11 个线程） | 3.76 / 3.71 ms | 11.40 / 11.37 ms |
+
+其他厂商的 GPU 尚未验证。
 
 `ParticleField::step` 每步只计算一次随时间变化的阵风分量，供所有粒子共享。将 20,000 个粒子推进 40 步时，与逐粒子计算相比，1、2、4 个线程下的 CPU 时间中位数降低了 7.5%～8.9%（每种线程数交替运行两个版本，各 7 次）。实际耗时随主机负载波动。
 
@@ -380,9 +388,8 @@ fn main() -> std::io::Result<()> {
 | `src/strand.rs` | 纤维预设 `Fiber` 与线绳和头发的求解器 `Strands`（固定点、风阻、SDF 接触与摩擦） |
 | `src/yarn.rs` | 每次求解 8 根纱线拉伸和弯曲的私有求解器，由布料和线绳共用 |
 | `src/leaf.rs` | 叶片预设 `Leaf` 与风中薄板的刚体求解器 `Leaves`（SDF 接触与摩擦） |
-| `src/shishi_odoshi.rs` | 竹筒 `Tube` 的几何形状、水量平衡、绕支点的运动、碰撞与共振 |
+| `src/shishi_odoshi.rs` | 形状预设 `Tube` 与求解器 `ShishiOdoshi`，模拟竹筒蓄水、倾倒、排空并敲击石头的过程（水量平衡、绕支点的运动、碰撞与共振） |
 | `src/film.rs` | 液体预设 `Liquid` 与薄层求解器 `Film`，用于在墙面、地面和天花板上流动、排液和变平的液膜 |
-| `src/shishi_odoshi.rs` | 形状预设 `Tube` 与求解器 `ShishiOdoshi`，模拟竹筒蓄水、倾倒、排空并敲击石头的过程 |
 | `src/subsurface.rs` | 皮肤色素 `Skin`、多层扩散求解器 `Subsurface` 与半透明物体着色 |
 | `src/gpu.rs` | 特性 `wgpu`：带逐位核对的 GPU 选择 `Gpu`、内核 `Kernel` 的运行、批量噪声和粒子更新 |
 | `src/gpu/*.wgsl` | 基于 `u32` 或原生 `f32` 的精确运算、噪声、粒子更新，以及每个内核共用的框架 |
@@ -396,9 +403,8 @@ fn main() -> std::io::Result<()> {
 | `examples/cloth_drape.rs` | 让四种布料落到球上，输出耗时与状态哈希，并写出 OBJ 网格 |
 | `examples/thread_curtain.rs` | 把五种纤维吹向一个球，输出耗时与状态哈希，并渲染为 Beauty 和 Clay |
 | `examples/typhoon_leaves.rs` | 让三种叶子飞过柱子，输出耗时与状态哈希，并渲染为 Beauty 和 Clay |
-| `examples/shishi_odoshi.rs` | 用同一次模拟的结果渲染竹筒倒水的画面并合成敲击声 |
+| `examples/shishi_odoshi.rs` | 向竹筒注水直到它倾倒并敲击石头，输出敲击、耗时与哈希，并用同一次模拟的结果合成敲击声写成 WAV，把竹筒倒水的画面渲染为 Beauty 和 Clay |
 | `examples/skin_fingers.rs` | 在侧光下将四根不同肤色的手指渲染为 Beauty 和 Clay |
-| `examples/shishi_odoshi.rs` | 向竹筒注水直到它倾倒并敲击石头，输出敲击、耗时与哈希，把敲击声写成 WAV，并渲染为 Beauty 和 Clay |
 | `examples/shower_film.rs` | 把水、黏液和洗发水浇到皮肤上，输出耗时与状态哈希，并渲染为 Beauty 和 Clay |
 | `examples/gpu_particles.rs` | 分别在 CPU 和 GPU 上推进粒子，输出耗时与状态哈希，结果不同则失败 |
 | `scripts/qa_diagnostics.py` | OpenCV（`cv2`）定量质检与诊断图生成工具 |
