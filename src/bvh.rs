@@ -245,7 +245,7 @@ fn check_count(boxes: usize) -> io::Result<()> {
     }
 }
 
-/// Bounds in `f64`, so that areas of any finite boxes stay finite.
+/// Bounds of boxes or centres. Areas are `f64`, so that those of any finite boxes stay finite.
 #[derive(Clone, Copy)]
 struct Bounds {
     min: Vec3,
