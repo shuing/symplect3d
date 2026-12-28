@@ -61,17 +61,17 @@ No shortcuts:
 
 ## The request and symplect3d today
 
-Checked against the v0.1.3 source and the [guide](../../docs/guide.md). There is no record of which request led to which feature.
+Checked against the v0.2.0 source and the [guide](../../docs/guide.md). There is no record of which request led to which feature.
 
 | Asked for | In the repository now | Not there |
 |---|---|---|
 | 15 s vertical 4K at 30 fps | A CLI that takes width, height, fps and frame count. Output is 8-bit PNG | This rock shore scene. Video export (the guide shows FFmpeg steps) |
 | Realistic picture and Clay | Beauty and Clay from the same primary hits. A one-frame cut between them (timeline) | A gradual peel that follows the flow |
-| Show meshes, particles, velocity | Particle simulation (`ParticleField`) | Render passes that show them |
-| Waves and water flow | Analytic waves (`WaveField`), thin films running on surfaces (`Film`) | 3D fluid simulation, breaking waves |
+| Show meshes, particles, velocity | Particle simulation (`ParticleField`), velocity fields on a grid (`FluidGrid`) | Render passes that show them |
+| Waves and water flow | Analytic waves (`WaveField`), a sea of many wavelengths (`Sea`), thin films running on surfaces (`Film`), air and grains in a box (`FluidGrid`) | Simulation of 3D water, breaking waves |
 | Bubble sizes and behavior | Foam intensity on waves (used for surface color and roughness) | Individual bubbles, merging, bursting, thin-film interference |
-| Water absorption and refraction | An example that dims light from skin by liquid depth (`shower_film`) | Refraction. Water absorption in the built-in scenes |
-| Rock detail and changing wetness | Procedural boulders (snowy shore scene), a wet sand material | Wet rock, drying or water running off over time |
+| Water absorption and refraction | Refraction, Fresnel reflection and absorption per color (`ClearMedium`), light patterns under water (`caustics`), the `clear_water` example | Refraction and water absorption in the built-in scenes |
+| Rock detail and changing wetness | Procedural boulders (snowy shore scene), a wet sand material, rolling rocks (`RigidWorld`) | Wet rock, drying or water running off over time |
 | Water sound tied to the picture | Synthesized 48 kHz 24-bit stereo ambience (wind, surf). Strike sounds of the shishi-odoshi | Sound tied to a rock shore's motion, bubble sounds |
 | Approximate but keep cause and effect | Volume conservation in the film. Approximations described in module docs | Anything that guarantees this for the whole request |
 | Deterministic randomness | Hash-based randomness. Tests that results match across thread counts | — |
