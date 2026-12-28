@@ -27,6 +27,7 @@ pub mod backend;
 pub mod camera;
 pub mod cloth;
 pub mod color;
+mod device;
 pub mod field;
 pub mod film;
 #[cfg(feature = "wgpu")]

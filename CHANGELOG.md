@@ -8,8 +8,18 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 - `prompts/`: the requests given to AI agents to make the samples, templates to try them, an abstract version of the request the repository started from (`prompts/origin/`), and the sample pictures in `docs/images/gallery/`. Both are left out of the published crate.
 
+### Changed
+
+- When a complete output cannot be renamed over its destination, for example because a directory or another program forbids it, the write fails instead of copying into the old file. The old file stays, and the error names the `.symplect3d-*.tmp` file that may hold the new contents.
+- `render` stops with exit code 2 when two of its PNGs and reports are the same file, through symbolic links or, on Linux and macOS, hard links. It checks all outputs before rendering, and each output again before writing it, which also catches names that only the file system treats as one. It fails before rendering if it cannot check an output. Do not use `.symplect3d-<number>.tmp`, the name of a temporary file, as the name of an output.
+
 ### Fixed
 
+- An output whose attributes could not be read was emptied before the new contents were written. It is now left as it is and an error is returned. A copy into the old file after a failed rename could lose it in the same way.
+- Cleaning up after a failed write could empty a file that had already been published, or, on Linux and macOS, remove another file that had taken the temporary name.
+- A report that was a link to a PNG replaced the image with JSON, and `render` reported success.
+- A file whose permissions were narrowed while it was being written got its old, wider permissions back.
+- An output named like a temporary file, such as `.symplect3d-0.tmp`, was visible before it was complete.
 - `beauty_clipped_white_pct` was always 0 for images from the engine, because the tone curve never produces a pixel at 255 in all channels. The Rust report and `scripts/qa_diagnostics.py` now count pixels with all channels at 250 or more. Values of this metric in reports written before the change are not comparable with new ones. The JSON keys and their order, `pass` and the rendered images are unchanged.
 
 ## [0.1.3] - 2026-12-28
