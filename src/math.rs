@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::ops::{Add, AddAssign, Div, Mul, Sub};
 
-use glam::{Vec2, Vec3, Vec4};
+use glam::{UVec4, Vec2, Vec3, Vec4};
 
 pub mod portable;
 
@@ -150,6 +150,47 @@ pub(crate) fn sin_cos(x: f64) -> (f64, f64) {
         cos = 1.0 - cos * z / (n * (n - 1.0));
     }
     (x * sin, cos)
+}
+
+/// [portable::sin] of four numbers in lanes, with the same bits.
+#[inline]
+pub(crate) fn sin4(x: Vec4) -> Vec4 {
+    use std::f64::consts::{FRAC_2_PI, FRAC_PI_2};
+    const LIMIT: Vec4 = Vec4::splat(120.0);
+    if !x.abs().cmplt(LIMIT).all() {
+        return sin4_large(x);
+    }
+    // The operations of portable::sin in the same order. Change both. Operators on DVec4
+    // compile to vector instructions, unlike closures over arrays of f64.
+    const ROUND: f64 = 6_755_399_441_055_744.0;
+    let shifted = x.as_dvec4() * FRAC_2_PI + ROUND;
+    let turns = shifted - ROUND;
+    let rest = x.as_dvec4() - turns * FRAC_PI_2;
+    let x2 = rest * rest;
+    let sin = {
+        let x3 = rest * x2;
+        let high = 0.008_332_178_146_138_854 + x2 * -0.000_195_172_989_813_857_25;
+        (rest + x3 * -0.166_666_549_437_010_84) + x3 * x2 * high
+    };
+    let cos = {
+        let x4 = x2 * x2;
+        let high = -0.001_388_676_379_437_604 + x2 * 2.439_045_070_356_454_2e-5;
+        let low = 1.0 + x2 * -0.499_999_997_251_082_24;
+        (low + x4 * 0.041_666_623_324_344_516) + x4 * x2 * high
+    };
+    // The low bits of the shifted numbers count quarter turns.
+    let turns = UVec4::from_array(shifted.to_array().map(|v| v.to_bits() as u32));
+    let lanes = |bits: UVec4| Vec4::from_array(bits.to_array().map(f32::from_bits));
+    let even = lanes((turns & 1_u32) << 30_u32).cmpeq(Vec4::ZERO);
+    let sign = lanes(((turns & 2_u32) << 30_u32) | 1.0_f32.to_bits());
+    let value = Vec4::select(even, sin.as_vec4(), cos.as_vec4()) * sign;
+    const TINY: Vec4 = Vec4::splat(1.0 / 4096.0);
+    Vec4::select(x.abs().cmplt(TINY), x, value)
+}
+
+#[cold]
+fn sin4_large(x: Vec4) -> Vec4 {
+    Vec4::from_array(x.to_array().map(portable::sin))
 }
 
 /// Deterministic 32-bit PCG-style hash for pixel/voxel seeding.
@@ -795,6 +836,38 @@ mod tests {
             let (sin, cos) = sin_cos(x);
             assert!((sin - x.sin()).abs() < 4e-16, "sin {x}");
             assert!((cos - x.cos()).abs() < 4e-16, "cos {x}");
+        }
+    }
+
+    #[test]
+    fn sine_lanes_have_the_bits_of_the_single_sine() {
+        let check = |lanes: [f32; 4]| {
+            let actual = sin4(Vec4::from_array(lanes)).to_array();
+            let expected = lanes.map(portable::sin);
+            assert_eq!(
+                actual.map(f32::to_bits),
+                expected.map(f32::to_bits),
+                "{lanes:?}"
+            );
+        };
+        for bits in (0..f32::INFINITY.to_bits()).step_by(9_973) {
+            let x = f32::from_bits(bits);
+            check([x, -x, 119.0 * x.fract(), f32::from_bits(bits + 1)]);
+        }
+        // The first magnitudes of each path and the last ones before them.
+        let (tiny, large) = ((1.0_f32 / 4096.0).to_bits(), 120.0_f32.to_bits());
+        let edges = [tiny - 1, tiny, large - 1, large].map(f32::from_bits);
+        // Here the path for small numbers would round the other way.
+        let hard = [128.8053, 226.32365, 235.6221];
+        let special = [0.0, f32::MIN_POSITIVE, f32::MAX, f32::INFINITY, f32::NAN];
+        for x in edges.into_iter().chain(hard).chain(special) {
+            for lane in 0..4 {
+                for x in [x, -x] {
+                    let mut lanes = [0.3, -2.0, 4.0, -119.9];
+                    lanes[lane] = x;
+                    check(lanes);
+                }
+            }
         }
     }
 

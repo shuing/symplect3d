@@ -8,7 +8,7 @@ use glam::{Vec2, Vec3, Vec4};
 use crate::camera::Camera;
 use crate::field::{WaveField, WaveFrame};
 use crate::material::{snow_material, wet_sand_material, LightingRig, Material};
-use crate::math::{fbm2, lanes_in, lerp, min, portable::exp, smoothstep, Fbm2Batch, Ray};
+use crate::math::{fbm2, lanes_in, lerp, min, portable::exp, sin4, smoothstep, Fbm2Batch, Ray};
 use crate::render::{RenderConfig, Scene, SceneFrame};
 use crate::sdf::{op_smooth_union, sd_sphere, sphere_trace_batch, Hit, SdfBatch};
 
@@ -58,6 +58,55 @@ struct RayNoise {
     ripple: Fbm2Batch<{ WaveFrame::RIPPLE_OCTAVES }>,
 }
 
+/// [WaveFrame::swell] at four points in lanes.
+struct SwellLanes {
+    amplitude: f32,
+    primary: SineLanes,
+    secondary: SineLanes,
+}
+
+/// One sine of the swell.
+struct SineLanes {
+    direction: Vec2,
+    wave_number: f32,
+    phase_offset: f32,
+}
+
+impl SwellLanes {
+    // WaveField::at_time derives the same constants. Change both.
+    fn new(waves: &WaveField, t: f32) -> Self {
+        let d = waves.direction.normalize_or_zero();
+        let k = std::f32::consts::TAU / waves.wavelength.max(0.1);
+        let phase = t * waves.speed * k;
+        Self {
+            amplitude: waves.amplitude,
+            primary: SineLanes {
+                direction: d,
+                wave_number: k,
+                phase_offset: phase,
+            },
+            secondary: SineLanes {
+                direction: Vec2::new(d.x * 0.85 - d.y * 0.52, d.x * 0.52 + d.y * 0.85),
+                wave_number: k * 1.65,
+                phase_offset: phase * 1.25,
+            },
+        }
+    }
+
+    #[inline]
+    fn height(&self, xz: [Vec4; 2]) -> Vec4 {
+        self.amplitude * (0.65 * self.primary.at(xz) + 0.25 * self.secondary.at(xz))
+    }
+}
+
+impl SineLanes {
+    #[inline]
+    fn at(&self, [x, z]: [Vec4; 2]) -> Vec4 {
+        let along = x * self.direction.x + z * self.direction.y;
+        sin4(along * self.wave_number - self.phase_offset)
+    }
+}
+
 /// Procedural snow-dusted shoreline scene with breaking waves and distant mountains.
 pub struct SnowShoreMacroScene {
     pub waves: WaveField,
@@ -66,6 +115,7 @@ pub struct SnowShoreMacroScene {
 
 struct ShoreFrame<'a> {
     waves: WaveFrame,
+    swell: SwellLanes,
     lighting: &'a LightingRig,
 }
 
@@ -99,6 +149,7 @@ impl SnowShoreMacroScene {
     fn frame(&self, time_sec: f32) -> ShoreFrame<'_> {
         ShoreFrame {
             waves: self.waves.at_time(time_sec),
+            swell: SwellLanes::new(&self.waves, time_sec),
             lighting: &self.lighting,
         }
     }
@@ -156,12 +207,7 @@ impl ShoreFrame<'_> {
         let water_distance = |height: Vec4| (y - height) * 0.75;
         let near_water = !dist.cmple((y - self.waves.max_height()) * 0.75);
         if near_water.any() {
-            let [xs, zs] = [x, z].map(|v| v.to_array());
-            let mut swell = Vec4::NEG_INFINITY.to_array();
-            for i in lanes_in(near_water.bitmask()) {
-                swell[i] = self.waves.swell(Vec2::new(xs[i], zs[i]));
-            }
-            let swell = Vec4::from_array(swell);
+            let swell = self.swell.height([x, z]);
             if !dist
                 .cmple(water_distance(swell + self.waves.max_ripple()))
                 .all()
@@ -358,6 +404,28 @@ mod tests {
                         assert_eq!(dist.to_bits(), expected.dist.to_bits(), "{p} at {t}");
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn swell_lanes_have_the_bits_of_the_wave_field() {
+        let mut waves = SnowShoreMacroScene::new().waves;
+        for (t, amplitude, wavelength) in [(0.0, 0.14, 4.6), (29.97, -0.31, 4.6), (3.5, 0.2, 0.0)] {
+            (waves.amplitude, waves.wavelength) = (amplitude, wavelength);
+            let (frame, lanes) = (waves.at_time(t), SwellLanes::new(&waves, t));
+            for i in 0..4000 {
+                let points = [0, 1, 2, 3].map(|lane| {
+                    let i = (4 * i + lane) as f32;
+                    Vec2::new((i * 0.37) % 130.0 - 65.0, (i * 0.11) % 100.0 - 3.0)
+                });
+                let xz = [points.map(|p| p.x), points.map(|p| p.y)].map(Vec4::from_array);
+                let actual = lanes.height(xz).to_array().map(f32::to_bits);
+                assert_eq!(
+                    actual,
+                    points.map(|p| frame.swell(p).to_bits()),
+                    "{points:?}"
+                );
             }
         }
     }
