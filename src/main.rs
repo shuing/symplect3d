@@ -200,7 +200,11 @@ type Identity = PathBuf;
 
 #[cfg(not(unix))]
 fn identity(path: &Path) -> io::Result<Identity> {
-    fs::canonicalize(path)
+    fs::canonicalize(path).or_else(|e| match e.raw_os_error() {
+        // RAM disks and virtual drives without a system-managed letter fail with 1 or 1005.
+        Some(1 | 1005) => std::path::absolute(path),
+        _ => Err(e),
+    })
 }
 
 /// What a write to a path changes: a file, or a name in a directory if there is none yet.
