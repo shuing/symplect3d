@@ -4,6 +4,16 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+### Added
+
+- `docs/guide.md`, also in Japanese and Chinese: the measurements, commands, architecture and workflow that used to be in the README, and a new section that pairs each formula with the lines that compute it. Its Rust examples are compiled as doctests.
+- `examples/render_stages.rs` draws one scene in seven stages, from its distance field to Beauty. `examples/figure_data.rs` writes the curves and meshes of the figures as JSON.
+- `docs/figures/build.py` redraws the plates and the seven stages of the README and the guide from the output of the engine.
+
+### Changed
+
+- The READMEs are now a short illustrated introduction in three languages. The details moved to the guide.
+
 ## [0.1.3] - 2026-12-28
 
 ### Added

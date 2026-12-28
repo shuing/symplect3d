@@ -44,7 +44,7 @@ pub mod strand;
 pub mod subsurface;
 mod yarn;
 
-/// Compiles the library example in every README, so the documentation cannot go stale.
+/// Compiles the Rust examples in every README and guide, so the documentation cannot go stale.
 #[cfg(doctest)]
 mod readme_examples {
     #[doc = include_str!("../README.md")]
@@ -53,6 +53,12 @@ mod readme_examples {
     struct Japanese;
     #[doc = include_str!("../README.zh-CN.md")]
     struct SimplifiedChinese;
+    #[doc = include_str!("../docs/guide.md")]
+    struct EnglishGuide;
+    #[doc = include_str!("../docs/guide.ja.md")]
+    struct JapaneseGuide;
+    #[doc = include_str!("../docs/guide.zh-CN.md")]
+    struct SimplifiedChineseGuide;
 }
 
 #[cfg(test)]

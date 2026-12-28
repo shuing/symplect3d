@@ -74,7 +74,7 @@ Keep an optimization only if it lowers the CPU time. If a change alters the outp
 
 ## Releasing
 
-1. On a branch, set the new version in `Cargo.toml` and the headings of all three READMEs, run `cargo build` to update `Cargo.lock`, and move the entries under `[Unreleased]` in `CHANGELOG.md` to `## [X.Y.Z] - YYYY-MM-DD`.
+1. On a branch, set the new version in `Cargo.toml` and the headings of all three guides (`docs/guide*.md`), run `cargo build` to update `Cargo.lock`, and move the entries under `[Unreleased]` in `CHANGELOG.md` to `## [X.Y.Z] - YYYY-MM-DD`.
 2. Merge it into `main`, then put an annotated tag on the merge commit and push it:
 
    ```bash
@@ -101,7 +101,7 @@ A release is finished only when `gh release view vX.Y.Z` shows it.
 - **The engine is portable.** Do not add CUDA or other vendor-specific dependencies.
 - **GPU kernels match the CPU.** The files in `src/gpu/` repeat CPU code operation by operation. Change both sides together and use the functions of `gpu::NATIVE` or `gpu::EXACT` instead of bare `f32` operators.
 
-Add a regression test with each bug fix. If a change affects a measured value or a test count, update all three READMEs.
+Add a regression test with each bug fix. If a change affects a measured value or a test count, update all three guides (`docs/guide*.md`).
 
 ## AI-assisted contributions
 

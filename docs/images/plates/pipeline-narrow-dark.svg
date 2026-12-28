@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="760" viewBox="0 0 400 760" role="img" stroke-linecap="round" stroke-linejoin="round"><title>From a scene to a film: one intersection, two pictures, one check</title><clipPath id="s"><rect width="400" height="760"/></clipPath><rect width="400" height="760" fill="#14161D"/><g clip-path="url(#s)"><path d="M44 40V260" fill="none" stroke="#EDE8DF" stroke-width="3"/>
+<path d="M44 260V566" fill="none" stroke="#DB7A35" stroke-width="5"/>
+<path d="M44 320C44 360 224 320 224 376V476C224 536 44 506 44 566" fill="none" stroke="#77747A" stroke-width="5"/>
+<path d="M44 566V676" fill="none" stroke="#EDE8DF" stroke-width="3"/>
+<circle cx="44" cy="400" r="9" fill="#14161D" stroke="#DB7A35" stroke-width="5"/>
+<text x="66" y="398" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="21" font-weight="600" fill="#EDE8DF" text-anchor="start">Beauty</text>
+<text x="66" y="421" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#A3A0A3" text-anchor="start">material, light,</text>
+<text x="66" y="440" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#A3A0A3" text-anchor="start">tone curve</text>
+<circle cx="224" cy="400" r="9" fill="#14161D" stroke="#77747A" stroke-width="5"/>
+<text x="246" y="398" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="21" font-weight="600" fill="#EDE8DF" text-anchor="start">Clay</text>
+<text x="246" y="421" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#A3A0A3" text-anchor="start">one gray light,</text>
+<text x="246" y="440" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#A3A0A3" text-anchor="start">no color</text>
+<circle cx="44" cy="40" r="8" fill="#14161D" stroke="#EDE8DF" stroke-width="3"/>
+<text x="68" y="47" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="21" font-weight="600" fill="#EDE8DF" text-anchor="start">Scene</text>
+<text x="68" y="69" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#A3A0A3" text-anchor="start">camera, light, time</text>
+<text x="68" y="88" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" font-weight="400" fill="#A3A0A3" text-anchor="start">render.rs</text>
+<circle cx="44" cy="150" r="8" fill="#14161D" stroke="#EDE8DF" stroke-width="3"/>
+<text x="68" y="157" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="21" font-weight="600" fill="#EDE8DF" text-anchor="start">Fields</text>
+<text x="68" y="179" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#A3A0A3" text-anchor="start">water, wind, particles, cloth</text>
+<text x="68" y="198" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" font-weight="400" fill="#A3A0A3" text-anchor="start">field.rs, cloth.rs</text>
+<circle cx="44" cy="260" r="8" fill="#14161D" stroke="#EDE8DF" stroke-width="3"/>
+<text x="68" y="267" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="21" font-weight="600" fill="#EDE8DF" text-anchor="start">One hit</text>
+<text x="68" y="289" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#A3A0A3" text-anchor="start">position, normal, depth</text>
+<text x="68" y="308" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" font-weight="400" fill="#A3A0A3" text-anchor="start">sdf.rs</text>
+<circle cx="44" cy="566" r="8" fill="#14161D" stroke="#EDE8DF" stroke-width="3"/>
+<text x="68" y="573" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="21" font-weight="600" fill="#EDE8DF" text-anchor="start">QA</text>
+<text x="68" y="595" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#A3A0A3" text-anchor="start">same hits? Clay gray?</text>
+<text x="68" y="614" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" font-weight="400" fill="#A3A0A3" text-anchor="start">qa.rs</text>
+<circle cx="44" cy="676" r="8" fill="#14161D" stroke="#EDE8DF" stroke-width="3"/>
+<text x="68" y="683" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="21" font-weight="600" fill="#EDE8DF" text-anchor="start">Film</text>
+<text x="68" y="705" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#A3A0A3" text-anchor="start">PNG, WAV, then ffmpeg</text>
+<text x="68" y="724" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" font-weight="400" fill="#A3A0A3" text-anchor="start">output.rs</text></g></svg>
