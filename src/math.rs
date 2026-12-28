@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::ops::{Add, AddAssign, Div, Mul, Sub};
 
-use glam::{BVec4A, UVec4, Vec2, Vec3, Vec4, Vec4Swizzles};
+use glam::{UVec4, Vec2, Vec3, Vec4, Vec4Swizzles};
 
 pub mod portable;
 
@@ -564,9 +564,10 @@ impl<const OCTAVES: usize, const CELLS: usize> Fbm2Table<OCTAVES, CELLS> {
         let index = (cy * octave.width + cx + octave.origin).to_array();
         let [p, q, r, s] = index.map(|i| self.cells[i.to_bits() as usize % CELLS]);
         // The near and the far edge of two cells at a time.
-        const FIRST: BVec4A = BVec4A::new(true, true, false, false);
+        const HALVES: Vec4 = Vec4::new(-1.0, -1.0, 1.0, 1.0);
+        let first = HALVES.cmplt(Vec4::ZERO);
         let edges = |p: Vec4, q: Vec4, u: Vec4| {
-            Vec4::new(p.x, p.y, q.x, q.y) + Vec4::select(FIRST, p.zwzw(), q) * u
+            Vec4::new(p.x, p.y, q.x, q.y) + Vec4::select(first, p.zwzw(), q) * u
         };
         let (low, high) = (edges(p, q, ux.xxyy()), edges(r, s, ux.zzww()));
         let near = Vec4::new(low.x, low.z, high.x, high.z);
@@ -576,17 +577,23 @@ impl<const OCTAVES: usize, const CELLS: usize> Fbm2Table<OCTAVES, CELLS> {
 }
 
 /// Whether a [Vec4] comparison holds in any lane.
-#[inline]
-pub(crate) fn any(mask: BVec4A) -> bool {
-    if cfg!(target_arch = "aarch64") {
-        // Without a bitmask instruction, `mask.any()` narrows the lanes in several steps.
-        const SET: Vec4 = Vec4::from_array([f32::from_bits(u32::MAX); 4]);
-        let lanes = Vec4::select(mask, SET, Vec4::ZERO).to_array();
-        lanes.map(f32::to_bits) != [0; 4]
-    } else {
-        mask.any()
-    }
+// A function would have to name the type of the mask. That is BVec4A, or BVec4 if some crate in
+// the build turns on the feature scalar-math of glam.
+macro_rules! any {
+    ($mask:expr) => {{
+        use glam::Vec4;
+        let mask = $mask;
+        if cfg!(target_arch = "aarch64") {
+            // Without a bitmask instruction, `mask.any()` narrows the lanes in several steps.
+            const SET: Vec4 = Vec4::from_array([f32::from_bits(u32::MAX); 4]);
+            let lanes = Vec4::select(mask, SET, Vec4::ZERO).to_array();
+            lanes.map(f32::to_bits) != [0; 4]
+        } else {
+            mask.any()
+        }
+    }};
 }
+pub(crate) use any;
 
 /// The lattice cell last visited in each of four octaves and the values at its
 /// corners, in x-first order. Every vector holds one component of all octaves.

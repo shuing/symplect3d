@@ -6,7 +6,7 @@
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{LazyLock, OnceLock};
 
-use glam::{BVec4A, Vec2, Vec3, Vec4};
+use glam::{Vec2, Vec3, Vec4};
 
 use crate::camera::Camera;
 use crate::field::{WaveField, WaveFrame};
@@ -22,6 +22,10 @@ const SURF_WATER: u16 = 13;
 
 /// Width of the smooth transition between the boulders and the ground.
 const BLEND: f32 = 0.18;
+/// Boulders that are farther away than the ground by at least this do not change it. The smooth
+/// union is exactly ground, and the rock ID cannot win either. Subtract the distances before
+/// the comparison, as op_smooth_union does.
+const APART: Vec4 = Vec4::splat(BLEND);
 /// Boulder centers, with Y relative to the ground.
 const ROCK_1: Vec3 = Vec3::new(-1.8, 0.12, 5.2);
 const ROCK_2: Vec3 = Vec3::new(-0.7, 0.05, 7.6);
@@ -110,7 +114,7 @@ fn ground_profile(
     let slope = -0.11 * x;
     let undul = (undulation([x * UNDULATION, z * UNDULATION]) - 0.5) * 0.38;
     const PEAKS: Vec4 = Vec4::splat(16.0);
-    let distant_peaks = if any(z.cmpgt(PEAKS)) {
+    let distant_peaks = if any!(z.cmpgt(PEAKS)) {
         let ridge = ridge([x * RIDGE + RIDGE_OFFSET.x, z * RIDGE + RIDGE_OFFSET.y]);
         // smoothstep(16.0, 48.0, z) in lanes, exactly zero in front of the peaks
         let t = ((z - 16.0) / (48.0 - 16.0)).clamp(Vec4::ZERO, Vec4::ONE);
@@ -157,7 +161,7 @@ impl RippleTable {
             Vec4::splat(RippleTable::MAX.y),
         ];
         let inside = x.cmpge(MIN[0]) & x.cmple(MAX[0]) & z.cmpge(MIN[1]) & z.cmple(MAX[1]);
-        if any(!inside) {
+        if any!(!inside) {
             return Self::sample_outside([x, z], memo);
         }
         self.0.sample([x, z])
@@ -349,16 +353,16 @@ impl ShoreFrame<'_> {
 
         // Most steps are so far away from the boulders in Z that they need no square root.
         let rock_row = (z - ROCK_1.z).abs().min((z - ROCK_2.z).abs()) - ROCK_REACH;
-        if any(reaches(rock_row, dist)) {
+        if any!(!(rock_row - dist).cmpge(APART)) {
             (dist, surface_id) = self.add_rocks([x, y, z], gh, dist, surface_id);
         }
 
         // Add the swell and then the ripples only where the water can be nearer than the land.
         let water_distance = |height: Vec4| (y - height) * 0.75;
         let near_water = !dist.cmple((y - self.waves.max_height()) * 0.75);
-        if any(near_water) {
+        if any!(near_water) {
             let swell = self.swell.height([x, z]);
-            if any(!dist.cmple(water_distance(swell + self.waves.max_ripple()))) {
+            if any!(!dist.cmple(water_distance(swell + self.waves.max_ripple()))) {
                 let coord = self.waves.ripple_coord([x, z]);
                 let ripple = self.ripples.sample(coord, ripple);
                 let water = water_distance(swell + self.waves.ripple(ripple));
@@ -389,8 +393,9 @@ impl ShoreFrame<'_> {
         };
         let r1 = sphere(ROCK_1, ROCK_1_RADIUS);
         let r2 = sphere(ROCK_2, ROCK_2_RADIUS);
-        let near = reaches((r1 - ROCK_1_NOISE).min(r2 - ROCK_2_NOISE), d_ground);
-        if !any(near) {
+        let bound = (r1 - ROCK_1_NOISE).min(r2 - ROCK_2_NOISE);
+        let near = !(bound - d_ground).cmpge(APART);
+        if !any!(near) {
             return (d_ground, surface_id);
         }
         let grain = |table: &Fbm2Table<2, 2048>, scale: f32| table.sample([x * scale, z * scale]);
@@ -404,15 +409,6 @@ impl ShoreFrame<'_> {
             Vec4::select(is_rock, ROCK, surface_id),
         )
     }
-}
-
-/// Where boulders can change the ground if they are at least `bound` away. Farther away the
-/// smooth union is exactly ground, and the rock ID cannot win either.
-#[inline(always)]
-fn reaches(bound: Vec4, d_ground: Vec4) -> BVec4A {
-    // Test the gap exactly as op_smooth_union does.
-    const GAP: Vec4 = Vec4::splat(BLEND);
-    !(bound - d_ground).cmpge(GAP)
 }
 
 impl Scene for SnowShoreMacroScene {

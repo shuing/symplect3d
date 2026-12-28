@@ -1,6 +1,6 @@
 //! Composable Signed Distance Field (SDF) primitives, boolean operations, and sphere tracing.
 
-use glam::{BVec4A, Vec3, Vec4};
+use glam::{Vec3, Vec4};
 
 use crate::math::{any, max, min, Ray};
 
@@ -451,12 +451,12 @@ const GROUPS: usize = 2;
 
 /// Four rays on their way through [sphere_trace_batch].
 #[derive(Clone, Copy)]
-struct RayGroup {
+struct RayGroup<Mask> {
     origin: [Vec4; 3],
     dir: [Vec4; 3],
     /// The distance of the next step, or of the last one if the ray has ended.
     t: Vec4,
-    marching: BVec4A,
+    marching: Mask,
     /// The samples of the last step.
     sample: SdfBatch,
 }
@@ -483,7 +483,7 @@ pub(crate) fn sphere_trace_batch<S: SdfLanes>(
     let end = Vec4::splat(t_max);
     let mut caches: [S::Cache; GROUPS] = std::array::from_fn(|_| S::Cache::default());
     for (rays, hits) in rays.chunks(4 * GROUPS).zip(hits.chunks_mut(4 * GROUPS)) {
-        let mut groups: [RayGroup; GROUPS] = std::array::from_fn(|g| {
+        let mut groups: [RayGroup<_>; GROUPS] = std::array::from_fn(|g| {
             // Unused lanes repeat the last ray.
             let rays = [0, 1, 2, 3].map(|lane| rays[(4 * g + lane).min(rays.len() - 1)]);
             let t = Vec4::splat(t_min);
@@ -516,7 +516,7 @@ pub(crate) fn sphere_trace_batch<S: SdfLanes>(
                 // never matters, since rays go on only from distances above it.
                 let next = t + sample.dist;
                 let marching = sample.dist.cmpge(tol) & next.cmple(end);
-                active[g] = any(marching);
+                active[g] = any!(marching);
                 // A ray that has ended stays in its place and repeats its last sample.
                 groups[g].t = Vec4::select(marching, next, t);
                 groups[g].marching = marching;
