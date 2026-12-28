@@ -52,8 +52,8 @@
 | CPU / GPU / RAM | Apple M3 Pro · 高性能 5 コア + 高効率 6 コア · 14 コア GPU · 18 GB RAM |
 | Rust / Cargo | `1.99.1` |
 | Python / OpenCV / NumPy | `Python 3.10.11` / `OpenCV 5.1.0` / `NumPy 2.2.6` |
-| `cargo test --locked` | **352 passed, 0 failed**、2 ignored · ライブラリ 178 + コマンドライン 2 + 統合 144 + サンプル 1 + ドキュメント 27 · コンパイラ警告 0 |
-| `SYMPLECT3D_REQUIRE_GPU=1 cargo test --locked --features wgpu` | **368 passed, 0 failed** · Apple M3 Pro の GPU テスト 11 件（Metal）を含む |
+| `cargo test --locked` | **355 passed, 0 failed**、2 ignored · ライブラリ 178 + コマンドライン 2 + 統合 144 + サンプル 1 + ドキュメント 30 · コンパイラ警告 0 |
+| `SYMPLECT3D_REQUIRE_GPU=1 cargo test --locked --features wgpu` | **371 passed, 0 failed** · Apple M3 Pro の GPU テスト 11 件（Metal）を含む |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` （Clippy、rustdoc）、`--features wgpu` でも同じ |
 | `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_release_check.py` | **30 passed, 0 failed** |
 | 風の音 · `sunset_pole_clouds` · 3.00 秒 | `12.4 ms` · 48 kHz / 24-bit / stereo PCM WAV · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
@@ -419,12 +419,21 @@ fn main() -> std::io::Result<()> {
 
 `try_render_with` は、`RenderOptions` で領域やシャッターを指定できます。`try_render_layers` は、透明な面の奥の Clay 画像も返します。
 
-```rust,ignore
-let options = RenderOptions::default().clay_behind(true);
-let layers = try_render_layers(&scene, &CpuRayonBackend::new(), cfg, options)?;
-layers.pair.beauty.save_png("beauty.png")?;
-if let Some(behind) = layers.clay_behind {
-    behind.save_png("clay_behind.png")?;
+```rust,no_run
+use symplect3d::backend::CpuRayonBackend;
+use symplect3d::render::{try_render_layers, RenderConfig, RenderOptions};
+use symplect3d::scenes::SunsetPoleCloudsScene;
+
+fn main() -> std::io::Result<()> {
+    let scene = SunsetPoleCloudsScene::new();
+    let cfg = RenderConfig { width: 640, height: 360, frame: 0, fps: 30, samples: 1 };
+    let options = RenderOptions::default().clay_behind();
+    let layers = try_render_layers(&scene, &CpuRayonBackend::new(), cfg, options)?;
+    layers.pair.beauty.save_png("beauty.png")?;
+    if let Some(behind) = layers.clay_behind {
+        behind.save_png("clay_behind.png")?;
+    }
+    Ok(())
 }
 ```
 

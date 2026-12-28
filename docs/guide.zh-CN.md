@@ -52,8 +52,8 @@
 | CPU / GPU / RAM | Apple M3 Pro · 5 个性能核心 + 6 个能效核心 · 14 核 GPU · 18 GB RAM |
 | Rust / Cargo | `1.99.1` |
 | Python / OpenCV / NumPy | `Python 3.10.11` / `OpenCV 5.1.0` / `NumPy 2.2.6` |
-| `cargo test --locked` | **352 passed, 0 failed**，2 ignored · 库 178 + 命令行 2 + 集成 144 + 示例 1 + 文档 27 · 编译器警告 0 |
-| `SYMPLECT3D_REQUIRE_GPU=1 cargo test --locked --features wgpu` | **368 passed, 0 failed** · 包含在 Apple M3 Pro 上通过 Metal 运行的 11 项 GPU 测试 |
+| `cargo test --locked` | **355 passed, 0 failed**，2 ignored · 库 178 + 命令行 2 + 集成 144 + 示例 1 + 文档 30 · 编译器警告 0 |
+| `SYMPLECT3D_REQUIRE_GPU=1 cargo test --locked --features wgpu` | **371 passed, 0 failed** · 包含在 Apple M3 Pro 上通过 Metal 运行的 11 项 GPU 测试 |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` （Clippy、rustdoc），`--features wgpu` 下同样通过 |
 | `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_release_check.py` | **30 passed, 0 failed** |
 | 风声 · `sunset_pole_clouds` · 3.00 秒 | `12.4 ms` · 48 kHz / 24-bit / stereo PCM WAV · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
@@ -419,12 +419,21 @@ fn main() -> std::io::Result<()> {
 
 `try_render_with` 通过 `RenderOptions` 指定区域或快门。`try_render_layers` 还会返回透明表面之后的 Clay 图像：
 
-```rust,ignore
-let options = RenderOptions::default().clay_behind(true);
-let layers = try_render_layers(&scene, &CpuRayonBackend::new(), cfg, options)?;
-layers.pair.beauty.save_png("beauty.png")?;
-if let Some(behind) = layers.clay_behind {
-    behind.save_png("clay_behind.png")?;
+```rust,no_run
+use symplect3d::backend::CpuRayonBackend;
+use symplect3d::render::{try_render_layers, RenderConfig, RenderOptions};
+use symplect3d::scenes::SunsetPoleCloudsScene;
+
+fn main() -> std::io::Result<()> {
+    let scene = SunsetPoleCloudsScene::new();
+    let cfg = RenderConfig { width: 640, height: 360, frame: 0, fps: 30, samples: 1 };
+    let options = RenderOptions::default().clay_behind();
+    let layers = try_render_layers(&scene, &CpuRayonBackend::new(), cfg, options)?;
+    layers.pair.beauty.save_png("beauty.png")?;
+    if let Some(behind) = layers.clay_behind {
+        behind.save_png("clay_behind.png")?;
+    }
+    Ok(())
 }
 ```
 

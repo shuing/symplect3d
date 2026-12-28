@@ -52,8 +52,8 @@ All numbers in this chapter come from the code of v0.2.0 on one Mac. Other jobs 
 | CPU / GPU / RAM | Apple M3 Pro · 5 performance + 6 efficiency cores · 14-core GPU · 18 GB RAM |
 | Rust / Cargo | `1.99.1` |
 | Python / OpenCV / NumPy | `Python 3.10.11` / `OpenCV 5.1.0` / `NumPy 2.2.6` |
-| `cargo test --locked` | **352 passed, 0 failed**, 2 ignored · 178 library + 2 command line + 144 integration + 1 example + 27 documentation · 0 compiler warnings |
-| `SYMPLECT3D_REQUIRE_GPU=1 cargo test --locked --features wgpu` | **368 passed, 0 failed** · includes 11 GPU tests on the Apple M3 Pro through Metal |
+| `cargo test --locked` | **355 passed, 0 failed**, 2 ignored · 178 library + 2 command line + 144 integration + 1 example + 30 documentation · 0 compiler warnings |
+| `SYMPLECT3D_REQUIRE_GPU=1 cargo test --locked --features wgpu` | **371 passed, 0 failed** · includes 11 GPU tests on the Apple M3 Pro through Metal |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` (Clippy, rustdoc), also with `--features wgpu` |
 | `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_release_check.py` | **30 passed, 0 failed** |
 | Wind audio · `sunset_pole_clouds` · 3.00 s | `12.4 ms` · 48 kHz / 24-bit / stereo PCM WAV · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
@@ -419,12 +419,21 @@ Implement `render::Scene` to draw your own geometry, or pass a closure to `Parti
 
 `try_render_with` takes `RenderOptions` for a region or a shutter. `try_render_layers` also returns the Clay view behind clear surfaces:
 
-```rust,ignore
-let options = RenderOptions::default().clay_behind(true);
-let layers = try_render_layers(&scene, &CpuRayonBackend::new(), cfg, options)?;
-layers.pair.beauty.save_png("beauty.png")?;
-if let Some(behind) = layers.clay_behind {
-    behind.save_png("clay_behind.png")?;
+```rust,no_run
+use symplect3d::backend::CpuRayonBackend;
+use symplect3d::render::{try_render_layers, RenderConfig, RenderOptions};
+use symplect3d::scenes::SunsetPoleCloudsScene;
+
+fn main() -> std::io::Result<()> {
+    let scene = SunsetPoleCloudsScene::new();
+    let cfg = RenderConfig { width: 640, height: 360, frame: 0, fps: 30, samples: 1 };
+    let options = RenderOptions::default().clay_behind();
+    let layers = try_render_layers(&scene, &CpuRayonBackend::new(), cfg, options)?;
+    layers.pair.beauty.save_png("beauty.png")?;
+    if let Some(behind) = layers.clay_behind {
+        behind.save_png("clay_behind.png")?;
+    }
+    Ok(())
 }
 ```
 
