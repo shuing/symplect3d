@@ -747,11 +747,11 @@ def pipeline(data, theme, narrow):
 
 GROUPS = [
     ("Base", ["math", "color", "camera", "output", "backend"]),
-    ("Shape", ["sdf", "heightmap", "material", "subsurface", "refraction", "caustics", "medium",
+    ("Shape", ["sdf", "bvh", "heightmap", "material", "subsurface", "refraction", "caustics", "medium",
                "yarn"]),
-    ("Motion", ["field", "sea", "fluid", "rigid", "cloth", "strand", "leaf", "film", "gpu"]),
+    ("Motion", ["field", "sea", "fluid", "rigid", "cloth", "strand", "leaf", "film", "foam", "gpu"]),
     ("Sound", ["audio", "shishi_odoshi"]),
-    ("Picture", ["render", "qa", "scenes"]),
+    ("Picture", ["render", "motion", "qa", "scenes"]),
 ]
 
 
@@ -776,8 +776,8 @@ def dependencies(src):
 def modules(data, theme, narrow):
     uses = data["uses"]
     names = [m for _, group in GROUPS for m in group]
-    cell, row = (9.8, 22) if narrow else (26, 28)
-    left, top = (112, 118) if narrow else (230, 142)
+    cell, row = (9.1, 22) if narrow else (24.5, 28)
+    left, top = (104, 118) if narrow else (220, 142)
     gap = 5 if narrow else 9
     place, at = {}, 0.0
     for _, group in GROUPS:
@@ -791,7 +791,7 @@ def modules(data, theme, narrow):
     height = tall[names[-1]] + row
     p = Plate(400 if narrow else 1000, top + height + 28, theme,
               "Which module uses which: a dot marks a use")
-    font = 13 if narrow else 15
+    font = 12 if narrow else 15
     for title, group in GROUPS:
         y0, y1 = tall[group[0]], tall[group[-1]] + row
         x0 = place[group[0]]
@@ -805,13 +805,13 @@ def modules(data, theme, narrow):
         p.line([(x, top), (x, top + height)], "hair", 0.8)
         p.text(left - 10, y + 5, name, font, "ink", "end", "mono")
         p.body.append(f'<g transform="translate({num(x + 4.5)} {num(top - 9)}) rotate(-90)">')
-        p.text(0, 0, name, 11.5 if narrow else 14, "muted", font="mono")
+        p.text(0, 0, name, 10 if narrow else 14, "muted", font="mono")
         p.body.append("</g>")
         p.circle(x, y, 1.8 if narrow else 2.6, "muted")
     for name in names:
         for other in uses[name]:
             p.circle(left + place[other] + cell / 2, top + tall[name] + row / 2,
-                     4.4 if narrow else 7.5, "ember")
+                     4.1 if narrow else 7.5, "ember")
     return p
 
 
