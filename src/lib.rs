@@ -52,6 +52,7 @@ pub mod scenes;
 pub mod sdf;
 pub mod sea;
 pub mod shishi_odoshi;
+pub mod slug;
 pub mod strand;
 pub mod subsurface;
 mod yarn;
