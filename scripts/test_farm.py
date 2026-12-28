@@ -754,6 +754,38 @@ class FarmTest(unittest.TestCase):
         self.assertEqual(self.files("marks/*"), ["f0000y0000.1.claim", "f0000y0000.1.done"])
         self.assert_joined([0])
 
+    def test_the_attempts_of_a_job_come_to_an_end(self):
+        # A mark with more digits would not be recognized, and its worker would wait for ever.
+        self.plan("--frames", 2)
+        last = farm.MAX_ATTEMPT
+        for attempt, kind in [(last, "failed"), (last, "released"), (last, "returned"),
+                              (last - 1, "failed")]:
+            with self.subTest(attempt=attempt, kind=kind):
+                self.share = self.dir / f"{attempt}-{kind}"
+                self.share.mkdir()
+                folder = self.folder()
+                job = folder.manifest.jobs[0]
+                folder.create()
+                folder.write_mark(job, attempt, kind, {})
+                with mock.patch.object(time, "sleep", side_effect=AssertionError("it waits")):
+                    code, printed = self.work()
+                if attempt < last:
+                    # The last one is as good as any other until its result is damaged.
+                    self.assertEqual(code, 0, printed)
+                    self.assertEqual(self.queue("check")[0], 0)
+                    Path(folder.result(job, last, "clay.png")).write_bytes(b"")
+                else:
+                    self.assertEqual(self.files("marks/f0000*"), [f"f0000y0000.{last}.{kind}"])
+                    self.assertEqual(code, 1)
+                    self.assertIn(f"1 jobs failed 3 times or reached attempt {last}, the last "
+                                  "one, and were skipped: f0000y0000\n", printed)
+                code, printed = self.queue("check", "--retry")
+                self.assertEqual(code, int(attempt < last))
+                self.assertRegex(printed, rf"\Af0000y0000: .*\. Attempt {last} was the last one\n")
+                self.assertEqual((self.status()["done"], self.status()["failed"]), (1, 1))
+        # For Python the digits of other scripts are numbers, too, but no mark contains them.
+        self.assertIsNone(farm.MARK.fullmatch("f0000y0000.1\u0663.claim"))
+
     def test_a_failing_job_is_tried_again_and_then_skipped(self):
         self.plan("--scene", "flaky", "--frames", 3)
         code, printed = self.work()

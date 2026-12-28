@@ -57,7 +57,9 @@ RETRIES = (1, 5, 15)  # seconds to wait for a shared folder that does not answer
 BAD_JOBS = 5  # different jobs that may fail in a row before the machine is suspected
 SUPERSEDED = "another worker has it"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
-MARK = re.compile(r"(f\d{4,10}y\d{4,5})\.([1-9]\d{0,5})\.(claim|done|failed|released|returned)")
+MAX_ATTEMPT = 999_999  # of a job. The names of the marks have room for six digits
+MARK = re.compile(r"(f\d{4,10}y\d{4,5})\.([1-9]\d{0,5})\.(claim|done|failed|released|returned)",
+                  re.ASCII)
 
 Job = collections.namedtuple("Job", "frame first_row rows")
 Status = collections.namedtuple("Status", "state attempt failures")
@@ -568,7 +570,8 @@ class Folder:
             # The folder is enough. A listing may miss the mark that tells why it is there.
             if not marks[last] & {"failed", "released", "closed"}:
                 return Status("working", last, failures - 1)
-        return Status("failed" if failures >= self.manifest.attempts else "free", last, failures)
+        spent = failures >= self.manifest.attempts or last >= MAX_ATTEMPT
+        return Status("failed" if spent else "free", last, failures)
 
     def record(self, job, attempt):
         """What the worker wrote about a finished job."""
@@ -964,7 +967,10 @@ def work(args):
     failed = [job_name(job) for job, status in zip(manifest.jobs, board)
               if status.state == "failed"]
     if failed:
-        raise Failed(f"{len(failed)} jobs failed {manifest.attempts} times and were skipped: "
+        times = f"{manifest.attempts} times"
+        if any(status.attempt >= MAX_ATTEMPT for status in board):
+            times += f" or reached attempt {MAX_ATTEMPT}, the last one,"
+        raise Failed(f"{len(failed)} jobs failed {times} and were skipped: "
                      f"{', '.join(failed[:10])}")
     return 0
 
@@ -1019,7 +1025,8 @@ def check(args):
 
     def give_back(job, attempt, reason):
         patiently(folder.write_mark, job, attempt, "returned", {"reason": reason})
-        print(f"{job_name(job)}: {reason}. Returned to the queue")
+        print(f"{job_name(job)}: {reason}. " + ("Returned to the queue" if attempt < MAX_ATTEMPT
+                                                else f"Attempt {attempt} was the last one"))
 
     for job, entry in zip(manifest.jobs, patiently(folder.board)):
         if entry.state == "done":
