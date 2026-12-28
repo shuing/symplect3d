@@ -3,10 +3,10 @@
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use glam::{Vec3, Vec4, Vec4Swizzles};
+use glam::{Mat4, Vec3, Vec4, Vec4Swizzles};
 
 use super::{Points, SunsetPoleCloudsScene, CLOUD_SHADOW, CLOUD_STEPS};
-use crate::math::portable::exp;
+use crate::math::portable::{exp, powf};
 use crate::math::{hash3, smoothstep4, Ray};
 use crate::render::{RenderConfig, SampleId};
 use crate::sdf::{lanes_of, Hit};
@@ -26,24 +26,28 @@ const NO_RAY: Ray = Ray {
 struct Ahead {
     frame: usize,
     ray: Ray,
-    sky: (Vec3, f32),
+    /// Beauty and Clay.
+    sky: Vec4,
 }
 
 thread_local! {
     static AHEAD: RefCell<[Ahead; BATCH]> = const {
-        RefCell::new([Ahead { frame: 0, ray: NO_RAY, sky: (Vec3::ZERO, 0.0) }; BATCH])
+        RefCell::new([Ahead { frame: 0, ray: NO_RAY, sky: Vec4::ZERO }; BATCH])
     };
 }
 
-/// Four rays through the cloud layer.
+/// Four rays to the sky.
 #[derive(Clone, Copy, Default)]
 struct March {
     origin: Points,
     dir: Points,
-    /// Where the rays enter the layer, and the length of their steps.
+    /// The cosine of the angle to the sun.
+    sun_dot: Vec4,
+    /// Where the rays enter the clouds, and the length of their steps. Both are zero for a ray
+    /// that does not cross them.
     start: Vec4,
     step: Vec4,
-    phase: Vec4,
+    /// What the clouds send, and the part of the light behind them that they let through.
     light: Points,
     trans: Vec4,
 }
@@ -194,54 +198,87 @@ impl<'a> Skies<'a> {
         let bits = |ray: &Ray| [ray.origin, ray.dir].map(|v| v.to_array().map(f32::to_bits));
         let ahead = AHEAD.with_borrow(|ahead| ahead[self.place(id)]);
         if ahead.frame == self.frame && bits(&ahead.ray) == bits(ray) {
-            return ahead.sky;
+            return (ahead.sky.truncate(), ahead.sky.w);
         }
         self.scene.shade_sky(ray, self.time_sec)
     }
 
-    /// Computes the skies of the rays that hit nothing and cross the clouds.
+    /// Computes the skies of the rays that hit nothing.
     pub(super) fn prepare(&self, rays: &[Ray], ids: &[SampleId], hits: &[Option<Hit>]) {
-        // The place, the ray, and where its steps start with their length.
-        let mut hazy = [(0, NO_RAY, 0.0, 0.0); BATCH];
+        let mut open = [(0, NO_RAY); BATCH];
         let mut count = 0;
         for ((ray, id), _) in (rays.iter().zip(ids).zip(hits))
             .filter(|((ray, _), hit)| hit.is_none() && near(ray.origin) && near(ray.dir))
             .take(BATCH)
         {
-            if let Some((start, step)) = self.scene.cloud_steps(ray) {
-                hazy[count] = (self.place(*id), *ray, start, step);
-                count += 1;
-            }
+            open[count] = (self.place(*id), *ray);
+            count += 1;
         }
-        let hazy = &hazy[..count];
+        let open = &open[..count];
         let mut marches = [March::default(); GROUPS];
         let marches = &mut marches[..count.div_ceil(4)];
-        for (march, hazy) in marches.iter_mut().zip(hazy.chunks(4)) {
+        for (march, open) in marches.iter_mut().zip(open.chunks(4)) {
             // The lanes that are left repeat the last ray.
-            let lanes: [_; 4] = std::array::from_fn(|i| hazy[i.min(hazy.len() - 1)]);
-            *march = March {
-                origin: lanes_of(lanes.map(|(_, ray, ..)| ray.origin)),
-                dir: lanes_of(lanes.map(|(_, ray, ..)| ray.dir)),
-                start: Vec4::from_array(lanes.map(|(.., start, _)| start)),
-                step: Vec4::from_array(lanes.map(|(.., step)| step)),
-                phase: Vec4::from_array(lanes.map(|(_, ray, ..)| self.scene.cloud_phase(&ray))),
-                light: [Vec4::ZERO; 3],
-                trans: Vec4::ONE,
-            };
+            let rays = std::array::from_fn(|i| open[i.min(open.len() - 1)].1);
+            *march = self.start(rays);
         }
         self.march(marches);
         AHEAD.with_borrow_mut(|ahead| {
-            for (march, hazy) in marches.iter().zip(hazy.chunks(4)) {
-                for (lane, (place, ray, ..)) in hazy.iter().enumerate() {
-                    let light = Vec3::from_array(march.light.map(|v| v[lane]));
-                    ahead[*place] = Ahead {
-                        frame: self.frame,
-                        ray: *ray,
-                        sky: self.scene.behind_clouds(ray, light, march.trans[lane]),
-                    };
+            for (march, open) in marches.iter().zip(open.chunks(4)) {
+                for (&(place, ray), sky) in open.iter().zip(self.behind(march)) {
+                    let frame = self.frame;
+                    ahead[place] = Ahead { frame, ray, sky };
                 }
             }
         });
+    }
+
+    /// Four rays before their first step.
+    fn start(&self, rays: [Ray; 4]) -> March {
+        let dir = lanes_of(rays.map(|ray| ray.dir));
+        let sun_dir = self.scene.lighting.sun_dir;
+        let steps = rays.map(|ray| self.scene.cloud_steps(&ray).unwrap_or((0.0, 0.0)));
+        March {
+            origin: lanes_of(rays.map(|ray| ray.origin)),
+            dir,
+            sun_dot: dir[0] * sun_dir.x + dir[1] * sun_dir.y + dir[2] * sun_dir.z,
+            start: Vec4::from_array(steps.map(|(start, _)| start)),
+            step: Vec4::from_array(steps.map(|(_, step)| step)),
+            light: [Vec4::ZERO; 3],
+            trans: Vec4::ONE,
+        }
+    }
+
+    /// The operations of [SunsetPoleCloudsScene::behind_clouds]. Returns Beauty and Clay of
+    /// each ray. Far from the sun, its halo is too weak to change the color of the sky.
+    fn behind(&self, march: &March) -> [Vec4; 4] {
+        let lighting = &self.scene.lighting;
+        let height = march.dir[1];
+        let t = smoothstep4(-0.05, 0.55, height);
+        let mut sky = [0, 1, 2]
+            .map(|axis| lighting.sky_horizon[axis] * (1.0 - t) + lighting.sky_zenith[axis] * t);
+        let sun_dot = march.sun_dot.clamp(Vec4::ZERO, Vec4::ONE);
+        // The halo is less than 2.3 times this power. Light below 2^-25 of a color rounds away.
+        let glow = sun_dot * sun_dot * sun_dot;
+        let glow = (glow * glow) * (glow * glow);
+        const FAINT: f32 = 1.0 / (1 << 27) as f32;
+        let faint = |axis: usize| (lighting.sun_color[axis].abs() * glow).cmplt(sky[axis] * FAINT);
+        if !(faint(0) & faint(1) & faint(2)).all() {
+            let power = |y| Vec4::from_array(sun_dot.to_array().map(|x| powf(x, y)));
+            let mut halo = power(12.0) * 0.45;
+            // Below, the second power is less than 2^-26 of the first.
+            if sun_dot.max_element() >= 0.79 {
+                halo += power(96.0) * 1.8;
+            }
+            for (axis, sky) in sky.iter_mut().enumerate() {
+                *sky += lighting.sun_color[axis] * halo;
+            }
+        }
+        let ground = 0.16 + (0.34 - 0.16) * smoothstep4(-0.1, 0.65, height);
+        let clay = 0.62 + (ground - 0.62) * march.trans;
+        let [r, g, b] = [0, 1, 2].map(|axis| sky[axis] * march.trans + march.light[axis]);
+        let rays = Mat4::from_cols(r, g, b, clay).transpose();
+        [rays.x_axis, rays.y_axis, rays.z_axis, rays.w_axis]
     }
 
     /// The operations of [SunsetPoleCloudsScene::march_clouds], one step of all rays after the
@@ -252,10 +289,15 @@ impl<'a> Skies<'a> {
                 RefCell::new([const { [Cells::NOWHERE; 2] }; CLOUD_STEPS])
             };
         }
-        if marches.is_empty() {
+        if marches.iter().all(|march| march.step == Vec4::ZERO) {
             return;
         }
         let exp = |v: Vec4| Vec4::from_array(v.to_array().map(exp));
+        let phase = |march: &March| 0.55 + (1.75 - 0.55) * smoothstep4(-0.3, 0.95, march.sun_dot);
+        let mut phases = [Vec4::ZERO; GROUPS];
+        for (slot, march) in phases.iter_mut().zip(&*marches) {
+            *slot = phase(march);
+        }
         let mut points = [[Vec4::ZERO; 3]; GROUPS];
         let mut densities = [Vec4::ZERO; GROUPS];
         let mut dense = [(0, Vec4::ZERO); GROUPS];
@@ -282,7 +324,7 @@ impl<'a> Skies<'a> {
                 for (&(group, d), &d_sun) in dense[..count].iter().zip(&densities) {
                     let march = &mut marches[group];
                     let beer = exp(-d_sun * 2.4);
-                    let warm = 0.55 * beer * march.phase;
+                    let warm = 0.55 * beer * phases[group];
                     let cool = 1.0 - beer * 0.6;
                     let attenuation = exp(-d * march.step * 0.18);
                     for (axis, light) in march.light.iter_mut().enumerate() {
@@ -340,6 +382,8 @@ impl<'a> Skies<'a> {
 
 #[cfg(test)]
 mod tests {
+    use glam::Quat;
+
     use super::*;
     use crate::math::{hash2, value_noise3};
 
@@ -533,11 +577,13 @@ mod tests {
             let cfg = frame(number, 3);
             for (seed, count) in (0..).zip([1, 2, 3, 4, 5, 31, 63, 64, 65, 200, 0].repeat(4)) {
                 let skies = Skies::new(&scene, &cfg).unwrap();
-                let (rays, ids) = (rays(seed, count), ids(seed as u32 * 50, count));
+                let (mut rays, ids) = (rays(seed, count), ids(seed as u32 * 50, count));
+                if seed % 4 == 3 {
+                    // None of them crosses the clouds, although some start there.
+                    rays.iter_mut().for_each(|ray| ray.dir.y = -ray.dir.y.abs());
+                }
                 skies.prepare(&rays, &ids, &vec![None; count]);
-                let cloudy = |ray: &&Ray| scene.cloud_steps(ray).is_some();
-                let expected = rays.iter().take(BATCH).filter(cloudy).count();
-                assert_eq!(kept(&skies), expected, "{count} rays");
+                assert_eq!(kept(&skies), count.min(BATCH));
                 for (ray, id) in rays.iter().zip(ids) {
                     let sky = scene.shade_sky(ray, cfg.time_sec());
                     assert_eq!(bits(skies.shade(ray, id)), bits(sky), "{ray:?}");
@@ -547,7 +593,78 @@ mod tests {
                 }
             }
         }
-        assert!(hazy > 1000 && opaque > 100, "{hazy} hazy, {opaque} opaque");
+        assert!(hazy > 1000 && opaque > 50, "{hazy} hazy, {opaque} opaque");
+    }
+
+    #[test]
+    fn colors_behind_clouds_match_single_rays() {
+        fn check(scene: &SunsetPoleCloudsScene, seed: i32, dir: impl Fn(i32) -> Vec3) {
+            let skies = Skies::new(scene, &frame(0, 1)).unwrap();
+            let rays = [0, 1, 2, 3].map(|lane| Ray {
+                origin: Vec3::ZERO,
+                dir: dir(lane),
+            });
+            // A third of the rays pass between the clouds.
+            let clouds = [0, 1, 2, 3].map(|lane| match seed % 3 {
+                0 => (Vec3::ZERO, 1.0),
+                _ => {
+                    let random = |k| hash2(seed, 100 + 10 * lane + k);
+                    (Vec3::from([0, 1, 2].map(random)), random(3))
+                }
+            });
+            let march = March {
+                light: lanes_of(clouds.map(|(light, _)| light)),
+                trans: Vec4::from(clouds.map(|(_, trans)| trans)),
+                ..skies.start(rays)
+            };
+            let skies = skies.behind(&march);
+            for ((sky, ray), (light, trans)) in skies.iter().zip(&rays).zip(clouds) {
+                let expected = scene.behind_clouds(ray, light, trans);
+                assert_eq!(bits((sky.truncate(), sky.w)), bits(expected), "{ray:?}");
+            }
+        }
+        let mut scene = SunsetPoleCloudsScene::new();
+        let sun = scene.lighting.sun_dir;
+        let across = sun.any_orthonormal_vector();
+        // Around both limits and the sun, and everywhere else. The lanes of every fifth group
+        // differ.
+        for i in 0..10_000 {
+            check(&scene, i, |lane| {
+                let random = |k| 2.0 * hash2(i, 10 * lane + k) - 1.0;
+                let cos = match if i % 5 == 4 { lane } else { i % 5 } {
+                    0 => 0.79 + 1e-3 * random(0),
+                    1 => 0.17 + 0.03 * random(0),
+                    2 => 1.0 - 1e-3 * random(0).abs(),
+                    _ => random(0),
+                };
+                let turn = Quat::from_axis_angle(sun, std::f32::consts::PI * random(1));
+                sun * cos + turn * across * (1.0 - cos * cos).sqrt()
+            });
+        }
+        // Closely around the limit of the second power.
+        for i in -2500..2500 {
+            check(&scene, i, |lane| {
+                let cos = 0.79f32.to_bits().wrapping_add_signed(4 * i + lane);
+                Vec3::X * (f32::from_bits(cos) / sun.x)
+            });
+        }
+        let special = [Vec3::ZERO, -sun, sun, 2.0 * sun];
+        check(&scene, 1, |lane| special[lane as usize]);
+        // Colors that a caller may choose.
+        let finite = [0.0, -0.0, 1e-30, 1e-9, -4.2, 9e5];
+        for sun_color in finite {
+            for sky in finite.into_iter().chain([1e30, f32::INFINITY, f32::NAN]) {
+                scene.lighting.sun_color = Vec3::splat(sun_color);
+                scene.lighting.sky_horizon = Vec3::splat(sky);
+                scene.lighting.sky_zenith = Vec3::splat(0.5 * sky);
+                for i in 0..100 {
+                    check(&scene, i, |lane| {
+                        let random = |k| 2.0 * hash2(i, 10 * lane + k) - 1.0;
+                        Vec3::from([0, 1, 2].map(random)).normalize()
+                    });
+                }
+            }
+        }
     }
 
     #[test]

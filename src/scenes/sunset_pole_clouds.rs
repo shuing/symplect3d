@@ -666,6 +666,7 @@ impl PoleGeometry {
     }
 }
 
+// [clouds::Skies] repeats the operations of these functions for many rays. Change both.
 impl SunsetPoleCloudsScene {
     fn shade_sky(&self, ray: &Ray, time_sec: f32) -> (Vec3, f32) {
         let (cloud_col, trans) = self.march_clouds(ray, time_sec);
@@ -696,7 +697,6 @@ impl SunsetPoleCloudsScene {
     }
 
     /// Lightweight volumetric cumulus ray-march for sunset sky backdrop.
-    // clouds::Skies::march repeats these operations for many rays. Change both.
     fn march_clouds(&self, ray: &Ray, time_sec: f32) -> (Vec3, f32) {
         let Some((t_base, dt)) = self.cloud_steps(ray) else {
             return (Vec3::ZERO, 1.0);
