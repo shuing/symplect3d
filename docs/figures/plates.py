@@ -576,6 +576,125 @@ STATIONS = [
 ]
 
 
+def refraction(data, theme, narrow):
+    d = data["refraction"]
+    width, depth = d["size"]
+    w, left = (360, 20) if narrow else (720, 140)
+    scale = w / width
+    air, top = 0.11, 22
+    bed = top + (air + depth) * scale
+    low = bed + (112 if narrow else 160)
+    p = Plate(400 if narrow else 1000, low + 34, theme,
+              "Sunlight bends at a wavy water surface and gathers into bright lines on the floor")
+
+    def to(a, b):
+        return left + a * scale, top + (air - b) * scale
+
+    surface = np.array(d["surface"])
+    x = np.linspace(0, width, len(surface))
+    water = curve(to, x, surface)
+    p.path(polyline(water + [to(width, -depth), to(0, -depth)], closed=True), fill="band", opacity=0.35)
+    # The plate shows the water between the ends of the map only.
+    p.body.append(f'<clipPath id="w"><rect x="{num(left)}" y="0" width="{num(w)}" height="{num(bed)}"/></clipPath>'
+                  '<g clip-path="url(#w)">')
+    for x0, y0, x1, y1, x2, y2 in pairs(d["rays"], 6):
+        p.line([to(x0, y0), to(x1, y1), to(x2, y2)], "ember", 1 if narrow else 1.3)
+    p.body.append("</g>")
+    p.line(water, "slate", 2.8)
+    p.line([to(0, -depth), to(width, -depth)], "solid", 3)
+    light = np.array(d["light"])
+    centres = (np.arange(len(light)) + 0.5) / len(light)
+    strip = 14 if narrow else 22
+    for i, v in enumerate(light):
+        shade = mix("#23253A", "#FFF1DA", min(v / 3.0, 1.0))
+        p.rect(left + i * w / len(light), bed + 4, w / len(light) + 0.6, strip, shade)
+    ceiling = 5.0
+    plot = frame((0, 1), (0, ceiling), (left, bed + strip + 18, w, low - bed - strip - 18))
+    p.line([plot(0, 0), plot(1, 0)], "hair", 1)
+    p.line([plot(0, 1), plot(1, 1)], "clay", 1.8, dash="6 5")
+    p.line(curve(plot, centres, light), "ember", 2.4)
+    p.text(left + w, plot(0, 1)[1] - 6, "1 = flat water", 14, "muted", "end", halo=True)
+    p.text(left, low + 22, "light on the floor", 15, "muted")
+    p.text(left + w, low + 22, f"{width:g} m wide, {depth:g} m deep", 15, "muted", "end")
+    p.text(*np.add(to(0.01, 0.052), (0, 0)), "sun", 15, "ink", halo=True)
+    p.text(*np.add(to(width, 0.0), (-6, 22)), "water", 15, "ink", "end", halo=True)
+    return p
+
+
+def sea(data, theme, narrow):
+    d = data["sea"]
+    length = np.array(d["length"])
+    deep, shallow = np.array(d["deep"]), np.array(d["shallow"])
+    w, h = (400, 388) if narrow else (1000, 430)
+    box = (48, 40, 332, 290) if narrow else (78, 44, 890, 318)
+    p = Plate(w, h, theme, "Speed of a water wave against its length, in deep water and 1 m deep")
+    xs = (np.log10(length[0]), np.log10(length[-1]))
+    plot = frame(xs, (np.log10(0.15), np.log10(30)), box)
+
+    def to(a, b):
+        return plot(np.log10(a), np.log10(b))
+
+    for v, label in ((0.01, "1 cm"), (0.1, "10 cm"), (1, "1 m"), (10, "10 m"), (100, "100 m")):
+        p.line([to(v, 0.15), to(v, 30)], "hair", 1)
+        p.text(*np.add(to(v, 0.15), (0, 22)), label, 14, "muted", "middle")
+    for v in (0.3, 1, 3, 10):
+        p.line([to(length[0], v), to(length[-1], v)], "hair", 1)
+        p.text(*np.add(to(length[0], v), (-8, 5)), f"{v:g}", 14, "muted", "end")
+    p.text(box[0] - (30 if narrow else 50), box[1] - 16, "speed in m/s", 15, "muted")
+    p.text(box[0] + box[2], box[1] + box[3] + 44, "wavelength", 15, "muted", "end")
+    p.line(curve(to, length, deep), "ember", 2.8)
+    p.line(curve(to, length, shallow), "slate", 2.8)
+    p.text(*np.add(to(30, np.interp(30, length, deep)), (-8, -8)), "deep water", 16, "ink", "end", halo=True)
+    p.text(*np.add(to(200, shallow[-1]), (0, 24)), "1 m deep", 16, "ink", "end", halo=True)
+    i = int(deep.argmin())
+    at = to(length[i], deep[i])
+    p.circle(*at, 4.5, "ink")
+    p.text(at[0], at[1] + 22, f"slowest: {deep[i]:.2f} m/s at {length[i] * 100:.1f} cm", 14, "ink",
+           "middle" if not narrow else "start", halo=True)
+    return p
+
+
+def smoke(data, theme, narrow):
+    d = data["smoke"]
+    density = np.reshape(d["density"], (129, 129))
+    lit = np.reshape(d["lit"], (129, 129))
+    side = 360 if narrow else 392
+    box = (20 if narrow else 28, 20 if narrow else 28, side, side)
+    p = Plate(400 if narrow else 1000, side * 2 + 92 if narrow else side + 56, theme,
+              "A cloud of smoke lit from the upper left, and what one ray gathers on its way through")
+    to = cells(density.shape, box)
+    p.rect(*box, "#2F3A4E")
+    for level, color in ((0.0, "#545B70"), (0.08, "#6F7284"), (0.18, "#90899A"),
+                         (0.32, "#B4A7A6"), (0.5, "#D8C6B6"), (0.72, "#F7E8D2")):
+        # Cells that hold smoke and get at least this share of the sun.
+        p.path(region(np.minimum(density - 0.15, lit - level), 0, to), fill=color)
+    sun = np.array(d["sun"])
+    sun = sun / np.hypot(*sun)
+    start = np.array([box[0] + side * 0.04, box[1] + side * 0.04])
+    step = np.array([sun[0], -sun[1]]) * side * 0.13
+    arrow(p, start, start - step, "#FFF1DA", 2.4, 11)
+    p.text(start[0] + 14, start[1] + 8, "sun", 16, "#FFF1DA")
+    y = box[1] + side * (1 - d["ray"][0]) / 2
+    arrow(p, (box[0], y), (box[0] + side, y), "#FF9A52", 2.6, 11)
+    p.text(box[0] + 8, y - 8, "ray", 16, "#FFF1DA")
+    if narrow:
+        graph = (48, side + 70, 332, side - 40)
+    else:
+        graph = (506, 50, 446, side - 62)
+    plot = frame((0, 2), (0, 1), graph)
+    for v in (0, 0.5, 1):
+        p.line([plot(0, v), plot(2, v)], "hair", 1)
+        p.text(*np.add(plot(0, v), (-8, 5)), f"{v:g}", 14, "muted", "end")
+    for v in (0, 1, 2):
+        p.text(*np.add(plot(v, 0), (0, 22)), f"{v} m", 14, "muted", "middle")
+    t = np.linspace(0, 2, len(d["light"]))
+    p.line(curve(plot, t, d["light"]), "ember", 2.8)
+    p.line(curve(plot, t, d["through"]), "slate", 2.8)
+    p.text(*np.add(plot(2, 1), (-4, 22)), "light gathered (share of all)", 15, "ink", "end", halo=True)
+    p.text(*np.add(plot(2, 0), (-4, -34)), "light from behind that gets through", 15, "ink", "end", halo=True)
+    return p
+
+
 def pipeline(data, theme, narrow):
     title = "From a scene to a film: one intersection, two pictures, one check"
     if narrow:
@@ -628,8 +747,9 @@ def pipeline(data, theme, narrow):
 
 GROUPS = [
     ("Base", ["math", "color", "camera", "output", "backend"]),
-    ("Shape", ["sdf", "material", "subsurface", "yarn"]),
-    ("Motion", ["field", "cloth", "strand", "leaf", "film", "gpu"]),
+    ("Shape", ["sdf", "heightmap", "material", "subsurface", "refraction", "caustics", "medium",
+               "yarn"]),
+    ("Motion", ["field", "sea", "fluid", "rigid", "cloth", "strand", "leaf", "film", "gpu"]),
     ("Sound", ["audio", "shishi_odoshi"]),
     ("Picture", ["render", "qa", "scenes"]),
 ]
@@ -656,8 +776,8 @@ def dependencies(src):
 def modules(data, theme, narrow):
     uses = data["uses"]
     names = [m for _, group in GROUPS for m in group]
-    cell, row = (11.6, 22) if narrow else (34, 28)
-    left, top = (130, 118) if narrow else (250, 142)
+    cell, row = (9.8, 22) if narrow else (26, 28)
+    left, top = (112, 118) if narrow else (230, 142)
     gap = 5 if narrow else 9
     place, at = {}, 0.0
     for _, group in GROUPS:
@@ -698,5 +818,6 @@ def modules(data, theme, narrow):
 PLATES = {
     "march": march, "union": union, "shadow": shadow, "clouds": clouds, "waves": waves,
     "phase": phase, "tone": tone, "dither": dither, "skin": skin_plate, "shishi": shishi,
-    "cloth": cloth, "pipeline": pipeline, "modules": modules,
+    "cloth": cloth, "pipeline": pipeline, "modules": modules, "refraction": refraction,
+    "sea": sea, "smoke": smoke,
 }
