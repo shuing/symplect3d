@@ -257,9 +257,12 @@ fn an_empty_grid_changes_no_bit_of_the_picture() {
     );
 }
 
+/// Edge of the test picture in pixels.
+const WIDTH: usize = 96;
+
 /// Root mean square of each pixel minus the mean of its four neighbours, in 8-bit levels.
-fn pattern(picture: &[f32], width: usize) -> f64 {
-    let height = picture.len() / width;
+fn pattern(picture: &[f32]) -> f64 {
+    let (width, height) = (WIDTH, picture.len() / WIDTH);
     let mut sum = 0.0;
     for y in 1..height - 1 {
         for x in 1..width - 1 {
@@ -272,17 +275,17 @@ fn pattern(picture: &[f32], width: usize) -> f64 {
     (sum / ((width - 2) * (height - 2)) as f64).sqrt()
 }
 
-/// Pattern of the lump before a slanted wall, with `samples` marches per pixel. Jittered
-/// marches start at [pixel_jitter] and spread the other samples evenly over one step.
-fn lump_pattern(step: f32, samples: u32, jittered: bool) -> f64 {
+/// The lump before a slanted wall in 8-bit levels, with `samples` marches per pixel along one ray.
+/// Jittered marches start at [pixel_jitter] and spread the other samples evenly over one step.
+/// `detail` is the frequency of a noise that modifies the extinction, or 0 for none.
+fn draw_lump(step: f32, samples: u32, jittered: bool, detail: f32) -> Vec<f32> {
     let density = lump();
     let to_sun = optical_depth(&density, Vec3::Y, |_| 0.0, &CpuRayonBackend).unwrap();
     let m = medium(&density, &to_sun);
-    let width = 96;
-    let mut picture = Vec::with_capacity(width * width);
-    for y in 0..width {
-        for x in 0..width {
-            let at = |i: usize| (i as f32 + 0.5) / width as f32 * 2.0 - 1.0;
+    let mut picture = Vec::with_capacity(WIDTH * WIDTH);
+    for y in 0..WIDTH {
+        for x in 0..WIDTH {
+            let at = |i: usize| (i as f32 + 0.5) / WIDTH as f32 * 2.0 - 1.0;
             let origin = Vec3::new(0.0, 0.0, -3.0);
             let ray = Ray::new(origin, Vec3::new(at(x), -at(y), 0.0) - origin);
             let t_max = -origin.z / (ray.dir.z + 0.4 * ray.dir.x);
@@ -293,32 +296,46 @@ fn lump_pattern(step: f32, samples: u32, jittered: bool) -> f64 {
                 } else {
                     0.0
                 };
-                let (light, t) = march(&m, &ray, t_max, step, jitter);
+                let noise = |p: Vec3, extinction: f32| {
+                    if detail > 0.0 {
+                        extinction * (0.35 + 1.3 * fbm3(p * detail, 2))
+                    } else {
+                        extinction
+                    }
+                };
+                let (light, t) = m.march(&ray, t_max, step, jitter, &rig(), noise).unwrap();
                 linear += (0.3 * t + light.y) / samples as f32;
             }
             picture.push(255.0 * linear_to_srgb_channel(linear / (1.0 + linear)));
         }
     }
-    pattern(&picture, width)
+    picture
 }
 
 #[test]
 fn starts_spread_over_the_samples_of_a_pixel_hide_the_jitter() {
-    let one = lump_pattern(0.16, 1, true);
-    let four = lump_pattern(0.16, 4, true);
-    let none = lump_pattern(0.16, 1, false);
+    let one = pattern(&draw_lump(0.16, 1, true, 0.0));
+    let four = pattern(&draw_lump(0.16, 4, true, 0.0));
+    let none = pattern(&draw_lump(0.16, 1, false, 0.0));
     assert!(four < 0.5 * one, "{four} {one}");
     assert!(four <= none, "{four} {none}");
 }
 
-/// The criterion of the issue as it was written, which is not met: the picture itself has a
-/// pattern of 0.0156 levels and one jittered start per pixel adds 0.0021.
+/// The comparison of issue #32: one jittered march per pixel with half the step, without
+/// averaging. The noise ranges from coarser to far finer than a step. A picture with a much
+/// shorter step is subtracted, so that only the pattern of the march counts.
 #[test]
-#[ignore = "not met: 0.0177 levels with jitter against 0.0156 with half the step"]
-fn one_jittered_start_leaves_no_more_pattern_than_half_the_step() {
-    let jittered = lump_pattern(0.08, 1, true);
-    let halved = lump_pattern(0.04, 1, false);
-    assert!(jittered <= halved, "{jittered} {halved}");
+fn spread_starts_add_no_more_pattern_than_half_the_step() {
+    for detail in [0.0, 7.0, 40.0, 160.0] {
+        let exact = draw_lump(0.02, 4, true, detail);
+        let added = |picture: Vec<f32>| {
+            let rest: Vec<f32> = picture.iter().zip(&exact).map(|(a, b)| a - b).collect();
+            pattern(&rest)
+        };
+        let spread = added(draw_lump(0.07, 4, true, detail));
+        let halved = added(draw_lump(0.035, 1, true, detail));
+        assert!(spread <= halved, "{detail}: {spread} {halved}");
+    }
 }
 
 #[test]

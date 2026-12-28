@@ -3,10 +3,12 @@
 //! and of the render.
 //!
 //! ```bash
-//! cargo run --release --example ground_cloud -- [WIDTH] [HEIGHT] [SAMPLES] [PNG_DIR] [STEP] [plain]
+//! cargo run --release --example ground_cloud -- [WIDTH] [HEIGHT] [SAMPLES] [PNG_DIR] [STEP] [START]
 //! ```
 //!
-//! STEP is the step of the march in m. `plain` starts every march without jitter.
+//! STEP is the step of the march in m. START is where the first step of a march ends: `spread`
+//! (the default) gives every pixel its own jitter and spreads its samples over one step, `same`
+//! gives all samples of a pixel the same jitter, and `plain` uses none.
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -18,7 +20,7 @@ use symplect3d::math::portable::exp;
 use symplect3d::math::{fbm2, fbm3, smoothstep, Aabb, Ray};
 use symplect3d::medium::{optical_depth, pixel_jitter, DensityGrid, Medium};
 use symplect3d::qa::QaReport;
-use symplect3d::render::{try_render_dual, RenderConfig, Scene};
+use symplect3d::render::{try_render_dual, RenderConfig, SampleId, Scene, SceneFrame};
 use symplect3d::sdf::{
     estimate_normal, sd_box, sd_sphere, sd_torus_y, soft_shadow, sphere_trace, Hit, SdfSample,
 };
@@ -118,31 +120,31 @@ struct GroundCloud {
     lighting: LightingRig,
     bounds: Aabb,
     camera: Camera,
-    size: (u32, u32),
     step: f32,
-    jittered: bool,
+    start: Start,
+}
+
+/// Where the first step of a march ends.
+#[derive(Clone, Copy)]
+enum Start {
+    Spread,
+    Same,
+    Plain,
 }
 
 impl GroundCloud {
-    /// The renderer hands the shader a ray, not a pixel, so project it back. Every sample of a
-    /// pixel starts at its own quarter of a step.
-    fn jitter(&self, ray: &Ray) -> f32 {
-        if !self.jittered {
-            return 0.0;
+    /// End of the first step of a sample, as a share of the step.
+    fn jitter(&self, id: SampleId, samples: u32) -> f32 {
+        let pixel = pixel_jitter(id.x, id.y);
+        match self.start {
+            Start::Spread => (pixel + id.sample as f32 / samples as f32).fract(),
+            Start::Same => pixel,
+            Start::Plain => 0.0,
         }
-        let cam = &self.camera;
-        let (w, h) = (self.size.0 as f32, self.size.1 as f32);
-        let z = ray.dir.dot(cam.forward);
-        let x = ray.dir.dot(cam.right) / z / (w / h * cam.tan_half_fov);
-        let y = ray.dir.dot(cam.up) / z / cam.tan_half_fov;
-        // In half pixels, where the four samples of the renderer fall in separate squares.
-        let (x, y) = (((x + 1.0) * w) as u32, ((1.0 - y) * h) as u32);
-        let quarter = [0.0, 0.5, 0.75, 0.25][(x % 2 + 2 * (y % 2)) as usize];
-        (pixel_jitter(x / 2, y / 2) + quarter).fract()
     }
 
     /// Light and transmittance of the cloud in front of the hit.
-    fn cloud(&self, ray: &Ray, hit: Option<&Hit>) -> (Vec3, f32) {
+    fn cloud(&self, ray: &Ray, hit: Option<&Hit>, jitter: f32) -> (Vec3, f32) {
         let medium = Medium {
             density: &self.grids.density,
             to_sun: &self.grids.to_sun,
@@ -157,7 +159,7 @@ impl GroundCloud {
                 ray,
                 hit.map_or(f32::INFINITY, |h| h.t),
                 self.step,
-                self.jitter(ray),
+                jitter,
                 &self.lighting,
                 detail,
             )
@@ -198,6 +200,27 @@ impl GroundCloud {
             metallic: 0.0,
             specular: 0.04,
         }
+    }
+
+    /// Beauty and Clay of a sample whose march starts at `jitter`.
+    fn shade(&self, ray: &Ray, hit: Option<&Hit>, jitter: f32) -> (Vec3, f32) {
+        let light = &self.lighting;
+        let (surface, clay) = match hit {
+            None => (light.sample_sky(ray.dir), 0.32),
+            Some(hit) => {
+                let (sun, open) = self.reach(hit);
+                let material = Self::material(hit);
+                let color = light.shade_beauty(&material, hit.normal, -ray.dir, sun, open);
+                (
+                    light.apply_aerial_perspective(color, ray.dir, hit.t),
+                    light.shade_clay(hit.normal, -ray.dir, sun, open),
+                )
+            }
+        };
+        // Both passes see the same march, the Clay pass as a grey of the same brightness.
+        let (scattered, through) = self.cloud(ray, hit, jitter);
+        let grey = scattered.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+        (surface * through + scattered, clay * through + grey)
     }
 }
 
@@ -243,23 +266,32 @@ impl Scene for GroundCloud {
     }
 
     fn shade_pair(&self, ray: &Ray, hit: Option<&Hit>, _: f32) -> (Vec3, f32) {
-        let light = &self.lighting;
-        let (surface, clay) = match hit {
-            None => (light.sample_sky(ray.dir), 0.32),
-            Some(hit) => {
-                let (sun, open) = self.reach(hit);
-                let material = Self::material(hit);
-                let color = light.shade_beauty(&material, hit.normal, -ray.dir, sun, open);
-                (
-                    light.apply_aerial_perspective(color, ray.dir, hit.t),
-                    light.shade_clay(hit.normal, -ray.dir, sun, open),
-                )
-            }
-        };
-        // Both passes see the same march, the Clay pass as a grey of the same brightness.
-        let (scattered, through) = self.cloud(ray, hit);
-        let grey = scattered.dot(Vec3::new(0.2126, 0.7152, 0.0722));
-        (surface * through + scattered, clay * through + grey)
+        self.shade(ray, hit, 0.0)
+    }
+
+    fn prepare_frame(&self, cfg: RenderConfig) -> std::io::Result<Box<dyn SceneFrame + '_>> {
+        Ok(Box::new(Frame { scene: self, cfg }))
+    }
+}
+
+/// Hands the number of a sample to the march.
+struct Frame<'a> {
+    scene: &'a GroundCloud,
+    cfg: RenderConfig,
+}
+
+impl SceneFrame for Frame<'_> {
+    fn trace_primary(&self, ray: &Ray) -> Option<Hit> {
+        self.scene.trace_primary(ray, self.cfg.time_sec())
+    }
+
+    fn shade_pair(&self, ray: &Ray, hit: Option<&Hit>) -> (Vec3, f32) {
+        self.scene.shade(ray, hit, 0.0)
+    }
+
+    fn shade_sample(&self, ray: &Ray, hit: Option<&Hit>, id: SampleId) -> (Vec3, f32) {
+        let jitter = self.scene.jitter(id, self.cfg.samples);
+        self.scene.shade(ray, hit, jitter)
     }
 }
 
@@ -269,14 +301,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (width, height, samples) = (number(640)?, number(360)?, number(4)?);
     let out = args.next().map(PathBuf::from);
     let step = args.next().map_or(Ok(0.07), |v| v.parse::<f32>())?;
-    let jittered = match args.next().as_deref() {
-        None => true,
-        Some("plain") => false,
-        Some(_) => return Err("the sixth argument can only be `plain`".into()),
+    let start = match args.next().as_deref() {
+        None | Some("spread") => Start::Spread,
+        Some("same") => Start::Same,
+        Some("plain") => Start::Plain,
+        Some(_) => return Err("START can only be `spread`, `same` or `plain`".into()),
     };
     if args.next().is_some() || !(step.is_finite() && step > 0.0) {
         return Err(
-            "usage: ground_cloud [WIDTH] [HEIGHT] [SAMPLES] [PNG_DIR] [STEP] [plain]".into(),
+            "usage: ground_cloud [WIDTH] [HEIGHT] [SAMPLES] [PNG_DIR] [STEP] [START]".into(),
         );
     }
 
@@ -289,9 +322,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         fog_density: 0.006,
     };
     let backend = CpuRayonBackend::new();
-    let start = Instant::now();
+    let clock = Instant::now();
     let grids = Grids::new(lighting.sun_dir, &backend)?;
-    let build = start.elapsed().as_secs_f64() * 1e3;
+    let build = clock.elapsed().as_secs_f64() * 1e3;
     let scene = GroundCloud {
         grids,
         lighting,
@@ -302,9 +335,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Vec3::Y,
             34.0,
         ),
-        size: (width, height),
         step,
-        jittered,
+        start,
     };
     let cfg = RenderConfig {
         width,
@@ -313,9 +345,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         fps: 30,
         samples,
     };
-    let start = Instant::now();
+    let clock = Instant::now();
     let pair = try_render_dual(&scene, &backend, cfg)?;
-    let render = start.elapsed().as_secs_f64() * 1e3;
+    let render = clock.elapsed().as_secs_f64() * 1e3;
     let qa = QaReport::evaluate(scene.name(), cfg.frame, &pair);
     println!("grids {build:.0} ms  render {width}x{height} at {samples} spp {render:.0} ms");
     println!("{}", qa.to_json());
