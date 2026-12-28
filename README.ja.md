@@ -1,6 +1,6 @@
 [English](README.md) | [日本語](README.ja.md) | [简体中文](README.zh-CN.md)
 
-# symplect3d (v0.1.1)
+# symplect3d (v0.1.2)
 
 > **Mathematics as Truth. Motion as Art.**
 > **symplect3d** は、プロシージャル 3D シーンの構築、Beauty と Clay の同時レンダリング、自然環境音の合成を行う CUDA 非依存の Rust ライブラリと CLI です。
@@ -24,10 +24,10 @@
 | Rust / Cargo | `rustc 1.85.1` / `cargo 1.85.1` |
 | FFmpeg / FFprobe | `ffmpeg 7.1.6` / `ffprobe 7.1.6` |
 | Python / OpenCV / NumPy | `Python 3.13.5` / `OpenCV 5.1.0` (`opencv-python-headless 5.1.0.95`) / `NumPy 2.5.5` |
-| `CARGO_BUILD_JOBS=2 cargo test` | **173 passed, 0 failed** · ライブラリテスト 125 件 + 統合テスト 29 件 + ドキュメントテスト 19 件 · コンパイル警告 0 件 |
+| `CARGO_BUILD_JOBS=2 cargo test` | **186 passed, 0 failed** · ライブラリテスト 136 件 + 統合テスト 29 件 + サンプルのテスト 1 件 + ドキュメントテスト 20 件 · コンパイル警告 0 件 |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` (Clippy, rustdoc) |
 | `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py` | **11 passed, 0 failed** |
-| `cargo test --features wgpu --test gpu` | **8 passed, 0 failed** · lavapipe と llvmpipe で実行、実機の GPU は未検証 |
+| `cargo test --features wgpu --test gpu` | **11 passed, 0 failed** · lavapipe と llvmpipe で実行、実機の GPU は未検証 |
 | 風の環境音 · `sunset_pole_clouds` · 3.00 s | `16.0 ms` · 48 kHz / 24-bit / stereo PCM WAV · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
 
 ### macOS · Apple Silicon での検証 · 2026-12-28 JST
@@ -52,6 +52,8 @@
 
 Linux ARM64、Intel Mac、Windows は未検証です。
 
+どの環境でも `cargo test --lib portable` を実行すると、正弦、指数関数、べき乗がこのホストと同じビットを返すか確認できます。
+
 ### スモークレンダリング · 640×360 · Rayon 2 スレッド
 
 リリースビルドで `--pass both --frame 0 --frames 1 --fps 30 --samples 1`、`RAYON_NUM_THREADS=2` を指定し、各シーンを 10 回描画した中央値を示します。`scripts/bench.py` で v0.1.0 と交互に計測しました。レンダリング時間はレイの追跡、シェーディング、形状ハッシュの算出を含みます。CPU 時間は QA と PNG 出力を含むプロセス全体で全スレッドが使った時間の合計です。所要時間は共有環境の負荷で変動します。
@@ -60,10 +62,10 @@ Linux ARM64、Intel Mac、Windows は未検証です。
 
 | 指標 | `sunset_pole_clouds` | `snow_shore_macro` |
 | --- | --- | --- |
-| レンダリング時間 | `431.4 ms` | `644.6 ms` |
-| 同時に計測した v0.1.0 のレンダリング時間 | `675.4 ms` | `1527.8 ms` |
-| CPU 時間 | `750.0 ms` | `1190.0 ms` |
-| 同時に計測した v0.1.0 の CPU 時間 | `1225.0 ms` | `2920.0 ms` |
+| レンダリング時間 | `288.4 ms` | `550.1 ms` |
+| 同時に計測した v0.1.0 のレンダリング時間 | `614.9 ms` | `1469.7 ms` |
+| CPU 時間 | `580.0 ms` | `1100.0 ms` |
+| 同時に計測した v0.1.0 の CPU 時間 | `1230.0 ms` | `2940.0 ms` |
 | `total_pixels` | `230,400` | `230,400` |
 | `geometry_parity_mismatch_px` | `0 px` | `0 px` |
 | `clay_max_chroma_diff` | `0` | `0` |
@@ -147,7 +149,7 @@ python3 scripts/bench.py --baseline ../older/target/release/symplect3d --json ./
 
 両シーンを描画し、2 枚の PNG と QA JSON の SHA-256 をすべての実行とスレッド数で比較します。`--baseline` を指定すると 2 つのビルドを交互に実行し、ビルド間の一致も確認します。レンダリング時間の中央値と最小値に加え、共有環境でも変動が小さい CPU 時間を表示します。`--json` にはファイル名を指定します。終了コードは出力がすべて一致すれば `0`、不一致や描画・レポート保存の失敗が `1`、引数の誤りが `2` です。
 
-この環境では `RUSTFLAGS="-C target-cpu=native"` を付けても標準ビルドと同じファイルが得られました。640×360、2 スレッドで各ビルドを交互に 5 回ずつ実行したところ、CPU 時間の中央値は海岸で 11.8% 短縮し、電柱では変わりませんでした。バイナリの配布には移植性のある標準ビルドを使ってください。
+この環境では `RUSTFLAGS="-C target-cpu=native"` を付けても標準ビルドと同じファイルが得られました。640×360、2 スレッドで各ビルドを交互に 5 回ずつ実行したところ、CPU 時間の中央値は海岸で 10.5%、電柱で 8.2% 短縮しました。バイナリの配布には移植性のある標準ビルドを使ってください。
 
 ### 1 フレームのハードカットを確認
 
@@ -212,6 +214,16 @@ RAYON_NUM_THREADS=2 cargo run --release --example typhoon_leaves -- 600 30 ./out
 
 この共有環境では、1 万枚の葉を 1 フレーム進めるのに、スレッド数によらず CPU 時間で約 27 ms かかりました（64 サブステップ、風のノイズ計算を含む）。既定の 16 サブステップでは約 9 ms でした。最短のフレームは 1 スレッドで 12.7 ms、2 スレッドで 12.3 ms、4 スレッドで 3.5 ms です。8 vCPU に対してロードアベレージが 11 前後と混雑していたため、スレッド数ごとに 9 回測った中央値は 1 スレッドで 21～35 ms、2 スレッドで 24～36 ms、4 スレッドで 7～25 ms と大きくばらつきました。状態のハッシュ、PNG、QA JSON はどのスレッド数でも一致しました。
 
+### ししおどしの動きと打音
+
+```bash
+RAYON_NUM_THREADS=2 cargo run --release --example shishi_odoshi -- 20 640 360 1 ./out/garden
+```
+
+毎秒 0.1 L の水を受けた竹筒が傾き、水鉢に水をこぼしてから、戻る勢いで石を打ちます。引数は順に秒数（整数）、幅、高さ、ピクセルあたりのサンプル数、省略可能な出力先です。最初の衝突まで見るには 7 秒以上、戻って石を打つ音を聞くには 8 秒以上を指定してください。流出量が最大の瞬間を描画し、`beauty.png`、`clay.png`、`qa.json`、`knock.wav` を保存します。衝突が一度もない場合、画面に映らない材質がある場合、または QA に不合格の場合はエラーになります。
+
+このコマンドでの状態のハッシュは `e96d8358d1f493f5`、モノラル音声のハッシュは `b30837ca51bfc773` でした。1、2、4 スレッドで 4 ファイルすべてがバイト単位で一致しました。この環境で各 3 回実行した中央値は、20 秒分の運動の計算に 22.4～22.5 ms、ハッシュ計算を含む音声合成に 14.2～14.6 ms、描画にスレッド数順で 1544.3、791.9、392.1 ms でした。
+
 ### GPU でのカーネル実行
 
 ```bash
@@ -219,7 +231,7 @@ cargo run --release --features wgpu -- info
 RAYON_NUM_THREADS=2 cargo run --release --features wgpu --example gpu_particles -- 100000 30
 ```
 
-cargo の feature `wgpu` を有効にすると、Vulkan、Metal、DirectX 12、OpenGL ES を通じて GPU で計算できます。既定では無効なので、通常のビルドは小さいままで、グラフィックスドライバも不要です。この例は、突風の中の雪を CPU で進めた後、同じ計算を GPU で行います。それぞれの 1 ステップあたりの所要時間と状態のハッシュを表示し、1 ビットでも違えば失敗します。引数は粒子数とステップ数です。画像の描画は引き続き CPU で行います。
+cargo の feature `wgpu` を有効にすると、Vulkan、Metal、DirectX 12、OpenGL ES を通じて GPU で計算できます。既定では無効なので、通常のビルドは小さいままで、グラフィックスドライバも不要です。この例は、突風の中の雪を CPU で進めた後、同じ計算を GPU で 2 回行います。1 回目はネイティブの `f32` 演算、2 回目は整数演算だけを使います。それぞれの 1 ステップあたりの所要時間と状態のハッシュを表示し、1 ビットでも違えば失敗します。引数は粒子数とステップ数です。画像の描画は引き続き CPU で行います。
 
 GPU がない環境では、ソフトウェアドライバ（Debian や Ubuntu では `mesa-vulkan-drivers`）を導入し、3 番目の引数に `any` を指定します。Vulkan での 1 スレッドの検証は次のコマンドで再現できます。
 
@@ -228,7 +240,14 @@ WGPU_BACKEND=vulkan LP_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
   cargo run --release --features wgpu --example gpu_particles -- 20000 20 any
 ```
 
-20,000 粒子を 20 ステップ進めた結果、CPU と Mesa 25.0.7 のソフトウェアドライバ 2 種で、1、2、4 スレッドのいずれも状態のハッシュは `bc81b0a03c94d436` でした。この例では、位置と速度の各ビットを 0 の符号まで比較します。1 スレッドでの 1 ステップあたりの経過時間の中央値は、Rust が 3.48 ms（10 回）、lavapipe（Vulkan）が 14.01 ms、llvmpipe（OpenGL）が 13.65 ms でした（各 5 回、転送を含む）。両ドライバとも CPU 上で動作します。Apple M3 Pro の Metal でも同じハッシュになりました。1 ステップあたりの中央値は、GPU が転送を含めて 0.49 ms、CPU の 1 スレッドが 3.35 ms でした（各 10 回、他の処理も動作中）。
+20,000 粒子を 20 ステップ進めた結果、CPU と Mesa 25.0.7 のソフトウェアドライバ 2 種で、1、2、4 スレッドのいずれも、またどちらの演算方式でも、状態のハッシュは `bc81b0a03c94d436` でした。この例では、位置と速度の各ビットを 0 の符号まで比較します。1 スレッドでの 1 ステップあたりの経過時間の中央値は、Rust が 3.43 ms（10 回）でした。両ドライバの値は次のとおりです（各 5 回、転送を含む）。
+
+| ドライバ | ネイティブの `f32` | 整数演算のみ |
+| --- | --- | --- |
+| lavapipe (Vulkan) | 3.79 ms | 13.43 ms |
+| llvmpipe (OpenGL) | 3.51 ms | 13.53 ms |
+
+両ドライバとも CPU 上で動作します。どちらのドライバも自ら演算を融合したり並べ替えたりはしないため、それを防ぐ仕組みの効果は未検証です。実機の GPU での性能も未検証です。 以前の整数演算のみのカーネルでは、Apple M3 Pro の Metal でも同じハッシュになりました。1 ステップあたりの中央値は、GPU が転送を含めて 0.49 ms、CPU の 1 スレッドが 3.35 ms でした（各 10 回、他の処理も動作中）。
 
 `ParticleField::step` は時刻で決まる突風の成分を 1 ステップに 1 回だけ計算し、全粒子で共有します。20,000 粒子を 40 ステップ進めたとき、粒子ごとに計算する場合と比べて、1、2、4 スレッドで CPU 時間の中央値が 7.5～8.9% 減りました（各スレッド数で両ビルドを交互に 7 回ずつ実行）。経過時間はホストの負荷によってばらつきます。
 
@@ -274,6 +293,8 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 ```bash
 cargo add --git https://github.com/tuzuminami/symplect3d
 ```
+
+Cargo は依存クレートの release プロファイルを無視します。上記の速度を得るには、利用する側のワークスペースの `[profile.release]` に `codegen-units = 1` と `lto = "fat"` を設定してください。出力はこの設定に左右されません。
 
 ```rust,no_run
 use symplect3d::backend::CpuRayonBackend;
@@ -327,7 +348,20 @@ fn main() -> std::io::Result<()> {
 
 独自の WGSL モジュールは `Gpu::kernel` でコンパイルし、**同じ `Gpu` インスタンス**の `Gpu::launch` で実行します。要素数とパス数がともに正ならデータを 1 ワード以上渡し、配列の範囲内で読み書きします。各要素が書き込めるのは、ほかの要素が読み書きしないワードだけです。カーネルが要素を拒否すると、エラーは最初に失敗したパスの最小の要素番号を示し、入力は変更されません。
 
-ビットの一致が必要なカーネルでは、WGSL 本来の `f32` 演算を使わないでください。WGSL では、非正規化数を 0 にするか、積と和を融合するか、どちらの方向に丸めるかがドライバに任されています。`gpu::EXACT` モジュールは IEEE 754 の加減乗除と平方根を `u32` 演算だけで計算します。`u32` 演算の結果はどの GPU でも一つに決まります。その代わり、`f32` 演算 1 回につき数十回の整数演算が必要です。`gpu::NOISE` もこの上に作られています。WGSL ファイルは `math::fbm3`、`WindField`、`ParticleField::step` と同じ演算を同じ順序で行うため、変更するときは必ず両方をそろえてください。
+ビットの一致が必要なカーネルでは、`f32` の演算を直接書かないでください。WGSL では、非正規化数を 0 にするか、積と和を融合するか、どちらの方向に丸めるかがドライバに任されています。代わりに、次のどちらかのモジュールをカーネルに組み込みます。使える関数は同じで、どちらも CPU と同じビットを返します。
+
+- `gpu::EXACT` は IEEE 754 の加減乗除と平方根を `u32` 演算だけで計算します。`u32` 演算の結果はどの GPU でも一つに決まります。その代わり、`f32` 演算 1 回につき数十回の整数演算が必要です。
+- `gpu::NATIVE` は加算、減算、乗算にネイティブの `f32` を使うため、より高速です。演算結果をコンパイラから隠し、ドライバによる融合や並べ替えを防ぎます。非正規化数を 0 にする処理やオーバーフローで結果が変わりうる要素には印を付け、同じパスの中で `gpu::EXACT` を使って計算し直します。
+
+`gpu::NATIVE` を使うカーネルでは、最後の演算より後、最初の書き込みや `fail` の呼び出しより前に `if retry(item) { return; }` を置いてください。この行がないカーネルは、疑わしい結果が出た時点で拒否されます。`Gpu::open` は 12,688 組の値でデバイスの丸めを CPU と照合します。1 組でも違えば `Gpu::native` は false を返し、このモジュールは `gpu::EXACT` に置き換わります。速度を比較するときは、`Gpu::set_native(false)` で同じ状態にできます。
+
+`gpu::NOISE` はどちらのモジュールとも組み合わせられます。`Gpu::fbm3` と `Gpu::step_particles` は `gpu::NATIVE` を使います。WGSL ファイルは `math::fbm3`、`WindField`、`ParticleField::step` と同じ演算を同じ順序で行うため、変更するときは必ず両方をそろえてください。
+
+### 水・運動・音の連動
+
+`shishi_odoshi::ShishiOdoshi::new(Tube::BAMBOO)` で開始します。`step_with` に渡すクロージャはサブステップごとに時刻（秒）と傾き（ラジアン）を受け取ります。筒に入る流量を m³/s で返し、水が口を外れたら 0 を返してください。`TubeStep::default()` は 1/30 秒を 32 サブステップで進めます。水面は水平と仮定し、流入する水の勢いが筒に与える力は無視します。`Tube::tipping_volume` は支点の摩擦がない場合の値です。摩擦があると傾き始めるのが遅くなります。計算に失敗した場合は元の状態を保持します。
+
+描画には `angle()`、`water_level()`、`outflow()` を使います。`poured()` は流出した水の累積体積です。`strikes()` の各衝突を `Strike::blow` で変換し、`Tube::modes()` とともに `audio::ring` に渡します。得られた 48 kHz のモノラル音声を左右に振り分け、`audio::save_wav` で保存します。共鳴は竹筒の壁と空の筒内の空気をモデル化し、減衰には推定値を使います。運動と音声の計算にはそれぞれ CPU の 1 スレッドを使います。
 
 ### モジュール構成
 
@@ -336,6 +370,7 @@ fn main() -> std::io::Result<()> {
 | `src/main.rs` | CLI コマンド、入力検証、出力ファイル名の決定 |
 | `src/backend.rs` | `ComputeBackend` トレイト＆`CpuRayonBackend`（CPU） |
 | `src/math.rs` | `Ray`、`Aabb`、決定論的 PCG ハッシュ、2D/3D ノイズ＆fBM、`Vec3SoA` |
+| `src/math/portable.rs` | どのプラットフォームでも同じビットを返す `sin`、`cos`、`tan`、`exp`、`powf` |
 | `src/camera.rs` | 物理ベース `Camera` と滑らかな `OrbitTrajectory` |
 | `src/sdf.rs` | 構成可能な SDF プリミティブ、カプセルの木構造、スムーズブーリアン、スフィアトレーシング、四面体法線、曲率、厚さ、ソフトシャドウ |
 | `src/field.rs` | Warp に着想を得た物理フィールド `WindField`、`WaveField`、`CloudField`、SoA `ParticleField` |
@@ -343,21 +378,23 @@ fn main() -> std::io::Result<()> {
 | `src/strand.rs` | 繊維のプリセット `Fiber` と、糸や髪の毛のソルバー `Strands`（固定点、風の抗力、SDF との接触と摩擦） |
 | `src/yarn.rs` | 糸 8 本ずつの伸びと曲げを解く非公開のソルバー。布と糸で共用 |
 | `src/leaf.rs` | 葉のプリセット `Leaf` と、風の中の薄い板を扱う剛体ソルバー `Leaves`（SDF との接触と摩擦） |
+| `src/shishi_odoshi.rs` | 竹筒 `Tube` の形状、水の収支、支点まわりの運動、衝突と共鳴 |
 | `src/film.rs` | 液体のプリセット `Liquid` と、壁、床、天井を流れて平らになる薄い層のソルバー `Film` |
 | `src/shishi_odoshi.rs` | 形状のプリセット `Tube` と、水がたまって傾き、空になって石を打つ竹筒のソルバー `ShishiOdoshi` |
 | `src/subsurface.rs` | 皮膚の色素 `Skin`、多層の拡散ソルバー `Subsurface`、半透明の物体のシェーディング |
 | `src/gpu.rs` | feature `wgpu`：ビット照合つきの GPU 選択 `Gpu`、カーネル `Kernel` の実行、ノイズの一括計算、粒子の更新 |
-| `src/gpu/*.wgsl` | `u32` による正確な `f32` 演算、ノイズ、粒子の更新、各カーネルの共通の枠組み |
+| `src/gpu/*.wgsl` | `u32` またはネイティブの `f32` による正確な演算、ノイズ、粒子の更新、各カーネルの共通の枠組み |
 | `src/material.rs` | PBR シェーディング、プロシージャル経年劣化（コンクリート・錆・雪・濡れ砂）、`LightingRig`、空気遠近法 |
 | `src/color.rs` | リニア Rec.709 → sRGB パイプライン、AgX 着想フィルムトーンマップ、無彩色 Clay 量子化、三角ディザ |
 | `src/render.rs` | ロックステップ `try_render_dual` / `render_dual`、`TimelineSchedule`（1 フレーム Beauty⇔Clay ハードカット）、PNG＆分割出力 |
-| `src/audio.rs` | 48 kHz 24-bit ステレオ自然環境音（ASMR）シンセサイザー＆WAV ライター |
+| `src/audio.rs` | 自然環境音と共鳴モードによる打音の合成、48 kHz 24-bit ステレオ WAV 出力 |
 | `src/qa.rs` | Rust ネイティブの整合性／色ズレ／輝度検証と JSON レポート出力 |
 | `src/output.rs` | PNG、レポート、WAV を、書き込み完了後に指定の名前へ変更する非公開モジュール |
 | `src/scenes/` | すぐ動かせる組み込みシーン（`sunset_pole_clouds`、`snow_shore_macro`） |
 | `examples/cloth_drape.rs` | 4 種類の布を球に落とし、所要時間と状態のハッシュを表示して OBJ メッシュを書き出す例 |
 | `examples/thread_curtain.rs` | 5 種類の繊維を球に吹きつけ、所要時間と状態のハッシュを表示して Beauty と Clay に描画する例 |
 | `examples/typhoon_leaves.rs` | 3 種類の葉を柱のわきへ吹き飛ばし、所要時間と状態のハッシュを表示して Beauty と Clay に描画する例 |
+| `examples/shishi_odoshi.rs` | 同じシミュレーションから竹筒が水をこぼす様子を描画し、打音を合成する例 |
 | `examples/skin_fingers.rs` | 肌の異なる 4 本の指を横からの光で Beauty と Clay に描画する例 |
 | `examples/shishi_odoshi.rs` | 竹筒に水をためて傾かせて石を打たせ、打撃、所要時間、ハッシュを表示し、打撃音を WAV に書き出して Beauty と Clay に描画する例 |
 | `examples/shower_film.rs` | 水、粘液、シャンプーを肌に流し、所要時間と状態のハッシュを表示して Beauty と Clay に描画する例 |
@@ -372,7 +409,8 @@ fn main() -> std::io::Result<()> {
 2. **C2 · Clay**　`clay_to_u8` はディザと量子化の後で `[v, v, v]` を書き込み、全画素で `R == G == B` を保証します。
 3. **C3 · タイムライン**　`TimelineSchedule::is_clay_frame` はフレームごとに片方のパスだけを選び、混ぜずに切り替えます。
 4. **C4 · ハイライト**　`tonemap_agx` は sRGB 変換前に高輝度域を滑らかに圧縮し、`triangular_dither` はグラデーションの縞を抑えます。
-5. **C5 · 音声**　決定論的な 2 回の処理により、一定のメモリ量で 48 kHz 24-bit ステレオ PCM を正規化します。RMS 目標は `-17.0 dBFS`、ピーク上限は `-3.0 dBFS` です。上限を優先するため、組み込みの 30 秒音声の RMS は約 `-20 dBFS` になります。
+5. **C5 · 音声**　決定論的な 2 回の処理で 48 kHz 24-bit ステレオ PCM を正規化します。CLI は一定のメモリ量で環境音を順次生成します。`audio::ring` はモノラル音声全体のバッファを返します。RMS 目標は `-17.0 dBFS`、ピーク上限は `-3.0 dBFS` です。上限を優先するため、組み込みの 30 秒音声の RMS は約 `-20 dBFS` になります。
+6. **C6 · 移植可能なビット。** 正弦、指数関数、べき乗には `f32` と `f64` のメソッドではなく `math::portable` を使います。標準のメソッドは C の数学ライブラリを呼び、その丸めは OS やプロセッサで異なります。glibc 2.41 だけを見ても、FMA を備えたプロセッサでは `sinf`、`cosf`、`expf` の計 36 個の入力で結果のビットが変わります。`cargo clippy` はテスト以外での使用をエラーにします。同じライブラリを呼ぶ、または ARM64 で丸めが変わる glam のメソッド（`Quat::from_rotation_z`、`Quat::normalize` など）も対象です。`f32::min` と `f32::max` は、`0.0` と `-0.0` のどちらを返すかが決まっていません。どちらか一方に固定した 2 種類の検証用ビルドは、すべてのテストに合格し、画像と音声も一致しました。
 
 ## 5. AI ワークフロー＆オーケストレーションのコツ
 

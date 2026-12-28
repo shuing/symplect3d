@@ -11,8 +11,13 @@
 //! - **0 px Beauty/Clay Geometry Parity**: [render::render_dual] evaluates one primary ray
 //!   and at most one [sdf::Hit] per sample, passing the exact same geometry to both Beauty and Clay.
 //! - **0 Chroma Offset on Clay**: [color::clay_to_u8] guarantees `R == G == B` for every pixel.
+//! - **Same Bits Everywhere**: kernels take sines, exponentials and powers from
+//!   [math::portable] and never from the C math library of the platform.
 //! - **1-Frame Hard-Cut Timeline**: [render::TimelineSchedule] switches Beauty <=> Clay
 //!   with zero cross-fade.
+
+// Tests may compare with the C math library. Kernels must not depend on it.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 
 /// Vector types used by the public API, re-exported so custom scenes match versions.
 pub use glam;

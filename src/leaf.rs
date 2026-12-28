@@ -174,8 +174,9 @@ impl Default for LeafStep {
 /// use symplect3d::sdf::SdfSample;
 ///
 /// // Drop a maple leaf, tilted by a tenth of a radian, onto the ground in a light breeze.
+/// // Quat::from_rotation_z would round differently on other platforms. push normalizes.
 /// let mut leaves = Leaves::new(Leaf::MAPLE)?;
-/// leaves.push(Vec3::Y, Vec3::ZERO, Quat::from_rotation_z(0.1), 1.0)?;
+/// leaves.push(Vec3::Y, Vec3::ZERO, Quat::from_xyzw(0.0, 0.0, 0.05, 1.0), 1.0)?;
 /// let ground = |p: Vec3| SdfSample::new(p.y, 0);
 /// for _ in 0..180 {
 ///     leaves.step_with(&CpuRayonBackend::new(), LeafStep::default(), |_| Vec3::X, ground)?;

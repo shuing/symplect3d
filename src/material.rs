@@ -2,7 +2,8 @@
 
 use glam::Vec3;
 
-use crate::math::{fbm3, lerp, smoothstep};
+use crate::math::portable::{exp, powf};
+use crate::math::{fbm3, lerp, pow5, smoothstep};
 
 /// Physically-based surface material parameters evaluated at a hit point.
 #[derive(Debug, Clone, Copy)]
@@ -44,7 +45,7 @@ impl LightingRig {
         let t = smoothstep(-0.05, 0.55, elev);
         let mut col = self.sky_horizon.lerp(self.sky_zenith, t);
         let sun_dot = dir.dot(self.sun_dir).clamp(0.0, 1.0);
-        let halo = sun_dot.powf(12.0) * 0.45 + sun_dot.powf(96.0) * 1.8;
+        let halo = powf(sun_dot, 12.0) * 0.45 + powf(sun_dot, 96.0) * 1.8;
         col += self.sun_color * halo;
         col
     }
@@ -71,7 +72,7 @@ impl LightingRig {
 
         // Schlick Fresnel
         let f0 = Vec3::splat(mat.specular).lerp(mat.albedo, mat.metallic);
-        let fresnel = f0 + (Vec3::ONE - f0) * (1.0 - vdh).powi(5);
+        let fresnel = f0 + (Vec3::ONE - f0) * pow5(1.0 - vdh);
 
         // GGX microfacet specular
         let a = (mat.roughness * mat.roughness).max(0.002);
@@ -89,7 +90,8 @@ impl LightingRig {
 
         // Subtle grazing specular sky reflection (crucial for wet sand & porcelain insulators)
         let r_dir = (-v).reflect(n);
-        let sky_refl = self.sample_sky(r_dir) * fresnel * (1.0 - mat.roughness).powi(2) * 0.55;
+        let gloss = 1.0 - mat.roughness;
+        let sky_refl = self.sample_sky(r_dir) * fresnel * (gloss * gloss) * 0.55;
 
         direct + ambient + sky_refl
     }
@@ -112,7 +114,7 @@ impl LightingRig {
         let v = view_dir.normalize_or_zero();
         let ndl = n.dot(l).max(0.0);
         let sky_w = (n.y * 0.5 + 0.5).clamp(0.0, 1.0);
-        let rim = (1.0 - n.dot(v).abs()).powf(3.0) * 0.14;
+        let rim = powf(1.0 - n.dot(v).abs(), 3.0) * 0.14;
         // Neutral 0.46 matte clay albedo with clear key/fill separation
         let direct = 0.78 * ndl * (0.28 + 0.72 * shadow);
         let fill = lerp(0.14, 0.34, sky_w) * ao;
@@ -122,7 +124,7 @@ impl LightingRig {
     /// Applies exponential atmospheric aerial perspective to Beauty radiance.
     #[inline]
     pub fn apply_aerial_perspective(&self, color: Vec3, ray_dir: Vec3, distance: f32) -> Vec3 {
-        let t = 1.0 - (-distance * self.fog_density).exp();
+        let t = 1.0 - exp(-distance * self.fog_density);
         let fog_col = self.sample_sky(ray_dir) * 0.85;
         color.lerp(fog_col, t.clamp(0.0, 0.92))
     }

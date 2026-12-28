@@ -14,6 +14,7 @@ use symplect3d::field::WindField;
 use symplect3d::glam::{Quat, Vec3};
 use symplect3d::leaf::{Leaf, LeafStep, Leaves};
 use symplect3d::material::{weathered_concrete, wet_sand_material, LightingRig, Material};
+use symplect3d::math::portable::{cos, sin};
 use symplect3d::math::{fbm3, hash3, smoothstep, Ray};
 use symplect3d::qa::QaReport;
 use symplect3d::render::{try_render_dual, RenderConfig, Scene};
@@ -109,7 +110,7 @@ impl Storm {
             [(0.0, 0.86), (0.72, 0.76), (1.42, 0.50)]
                 .into_iter()
                 .map(|(angle, reach): (f32, f32)| {
-                    let (sin, cos) = angle.sin_cos();
+                    let (sin, cos) = (sin(angle), cos(angle));
                     let along = stem.x * cos + stem.z * sin - reach * half;
                     let across = stem.z * cos - stem.x * sin;
                     let lobe = Vec3::new(along, stem.y, across);

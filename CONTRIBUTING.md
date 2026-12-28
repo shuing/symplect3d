@@ -78,8 +78,9 @@ Keep an optimization only if it lowers the CPU time. If a change alters the outp
 - **Clay is neutral.** Every Clay pixel satisfies `R == G == B`.
 - **Cuts take one frame.** The timeline never blends the two passes.
 - **Output is deterministic.** The same settings produce the same image at any thread count.
+- **Bits do not depend on the platform.** Take sines, exponentials and powers from `math::portable`. Clippy rejects the methods of `f32` and `f64` outside tests, because they call the C math library. It also rejects methods of glam that do so or that round differently on ARM64.
 - **The engine is portable.** Do not add CUDA or other vendor-specific dependencies.
-- **GPU kernels match the CPU.** The files in `src/gpu/` repeat CPU code operation by operation. Change both sides together and use `gpu::EXACT` instead of native `f32`.
+- **GPU kernels match the CPU.** The files in `src/gpu/` repeat CPU code operation by operation. Change both sides together and use the functions of `gpu::NATIVE` or `gpu::EXACT` instead of bare `f32` operators.
 
 Add a regression test with each bug fix. If a change affects a measured value or a test count, update all three READMEs.
 
