@@ -30,9 +30,9 @@
 //!
 //! - Two bubbles rest at the distance `L = r_i + r_j - squeeze * s`, with `s` the smaller
 //!   radius. A spring `F = k (d - L)` pushes closer ones apart and pulls slightly further ones
-//!   back half as hard, like two bubbles that share liquid. The pull is largest at `L + 0.15 s` and ends at
-//!   `L + 0.3 s`. Without it a lather on a wall would come apart under its weight.
-//!   Overlaps deeper than `0.4 s` meet a spring eight times as stiff.
+//!   back half as hard, like two bubbles that share liquid. The pull is largest at
+//!   `L + 0.15 s` and ends at `L + 0.3 s`. Without it a lather on a wall would come apart
+//!   under its weight. Overlaps deeper than `0.4 s` meet a spring eight times as stiff.
 //! - `b = viscosity * s` is the drag between two bubbles.
 //! - The wall pushes and pulls like a bubble, `W`, and holds a bubble that touches it back
 //!   with `z = wall_friction * π r²`. A tenth of that acts on every bubble, for the liquid and
