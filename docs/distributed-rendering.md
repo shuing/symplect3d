@@ -130,13 +130,15 @@ So choose jobs of a minute or more, and a beat that is at least twice the delay 
 
 ## Manifests and folders from other people
 
-A manifest cannot run a command. It holds numbers and three checked words, and the script turns them into one fixed form of `symplect3d render`. It refuses unknown and repeated fields, values beyond the limits of the renderer, gaps or overlaps between bands, more than 100,000 jobs and files larger than 32 MiB. The path of the renderer and that of the folder come from your own command line. Below the shared folder the script writes nothing through a symbolic link, a hard link or a Windows junction. It reads results in pieces of 1 MiB and refuses one that is larger than an image of its size can be, so a wrong file cannot fill the memory.
+A manifest cannot run a command. It holds numbers and three checked words, and the script turns them into one fixed form of `symplect3d render`. It refuses unknown and repeated fields, values beyond the limits of the renderer, gaps or overlaps between bands, more than 100,000 jobs and files larger than 32 MiB. The path of the renderer and that of the folder come from your own command line.
+
+Before each write below the shared folder, the script looks for symbolic links, hard links and Windows junctions in its way and does not write through those that it finds. It reads results in pieces of 1 MiB and refuses one that is larger than an image of its size can be, so a wrong file cannot fill the memory.
 
 This does not make the other people trustworthy:
 
 - A manifest within the limits can still ask for years of work. Look at the size, the samples and the number of jobs before you start, and use `--timeout`.
 - Whoever can write to the folder can replace a result together with its hash. Only `check --again` finds that, and only in the jobs it renders again.
-- The script checks for links right before it writes. Someone who can change the folder at that very moment could still redirect a write.
+- Looking for a link and writing are two steps. Whoever can write to the folder can replace `marks` or `results` by a link between them. The worker then creates files and folders in another place, or replaces files there, with the names of marks and results and with the rights of your user. The script does not prevent this, so share the folder only with people whom you trust that far.
 - The marks contain the operating system, the processor and a random number for each worker, but no user or host name. The mark of a failed job contains the last lines that the renderer wrote, which can include a path. Look at them before you pass a folder on.
 
 ## Scenes with a simulation
