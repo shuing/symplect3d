@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="408" viewBox="0 0 1000 408" role="img" stroke-linecap="round" stroke-linejoin="round"><title>Tone curve and a brightening orange light</title><clipPath id="s"><rect width="1000" height="408"/></clipPath><rect width="1000" height="408" fill="#14161D"/><g clip-path="url(#s)"><path d="M62 344L482 344" fill="none" stroke="#393C49" stroke-width="1"/>
+<text x="54" y="349" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#A3A0A3" text-anchor="end">0</text>
+<path d="M62 194L482 194" fill="none" stroke="#393C49" stroke-width="1"/>
+<text x="54" y="199" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#A3A0A3" text-anchor="end">0.5</text>
+<path d="M62 44L482 44" fill="none" stroke="#393C49" stroke-width="1"/>
+<text x="54" y="49" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#A3A0A3" text-anchor="end">1</text>
+<text x="62" y="366" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#A3A0A3" text-anchor="middle">−8</text>
+<text x="191.2" y="366" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#A3A0A3" text-anchor="middle">−4</text>
+<text x="320.5" y="366" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#A3A0A3" text-anchor="middle">0</text>
+<text x="449.7" y="366" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#A3A0A3" text-anchor="middle">+4</text>
+<text x="482" y="386" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#A3A0A3" text-anchor="end">stops from middle gray</text>
+<text x="28" y="28" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#A3A0A3" text-anchor="start">pixel value</text>
+<path d="M62 341.3L78.2 340.1L91.1 338.9L104 337.3L113.7 335.7L123.4 333.8L133.1 331.5L146 327.9L158.9 323.9L168.6 320.6L181.5 315.8L194.5 310.3L204.2 305.7L217.1 299L226.8 293.5L236.5 287.4L246.2 280.8L259.1 271L268.8 262.9L275.2 257.1L281.7 251L291.4 241L301.1 230.2L310.8 218.4L320.5 205.6L330.2 191.6L339.8 176.3L349.5 159.6L359.2 141.4L365.7 128.4L375.4 107.4L381.8 92.3L391.5 68.1L398 50.7L401.2 44L482 44" fill="none" stroke="#77747A" stroke-width="2.2" stroke-dasharray="6 5"/>
+<path d="M62 343.4L97.5 342.6L123.4 341.4L136.3 340.3L146 339.3L155.7 337.9L162.2 336.7L171.8 334.3L178.3 332.3L188 328.7L194.5 325.9L204.2 321.2L210.6 317.7L217.1 313.7L223.5 309.4L230 304.5L236.5 299.2L242.9 293.4L249.4 286.9L255.8 279.9L262.3 272.2L268.8 263.9L275.2 255L284.9 240.3L291.4 229.9L297.8 218.9L307.5 201.6L333.4 154.6L339.8 143.4L346.3 132.7L356 117.9L362.5 109L368.9 100.8L372.2 97L378.6 90L381.8 86.7L388.3 80.8L394.8 75.6L401.2 71L410.9 65.1L417.4 61.8L423.8 58.9L430.3 56.4L436.8 54.2L443.2 52.3L449.7 50.9L456.2 49.9L462.6 49.3L482 48.3" fill="none" stroke="#DB7A35" stroke-width="2.8"/>
+<text x="300" y="152" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="15" font-weight="400" fill="#EDE8DF" text-anchor="end" stroke="#14161D" stroke-width="4" stroke-linejoin="round" paint-order="stroke">tonemap_agx</text>
+<text x="379.7" y="164" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#EDE8DF" text-anchor="start" stroke="#14161D" stroke-width="4" stroke-linejoin="round" paint-order="stroke">clipped</text>
+<rect x="548" y="44" width="9.7" height="118" fill="#090301"/>
+<rect x="556.7" y="44" width="9.7" height="118" fill="#0b0401"/>
+<rect x="565.3" y="44" width="9.7" height="118" fill="#0d0401"/>
+<rect x="574" y="44" width="9.7" height="118" fill="#0f0501"/>
+<rect x="582.6" y="44" width="9.7" height="118" fill="#110601"/>
+<rect x="591.3" y="44" width="9.7" height="118" fill="#130701"/>
+<rect x="599.9" y="44" width="9.7" height="118" fill="#160802"/>
+<rect x="608.6" y="44" width="9.7" height="118" fill="#190a02"/>
+<rect x="617.2" y="44" width="9.7" height="118" fill="#1b0c02"/>
+<rect x="625.9" y="44" width="9.7" height="118" fill="#1f0e03"/>
+<rect x="634.5" y="44" width="9.7" height="118" fill="#221003"/>
+<rect x="643.2" y="44" width="9.7" height="118" fill="#251204"/>
+<rect x="651.8" y="44" width="9.7" height="118" fill="#291404"/>
+<rect x="660.5" y="44" width="9.7" height="118" fill="#2d1705"/>
+<rect x="669.1" y="44" width="9.7" height="118" fill="#321a06"/>
+<rect x="677.8" y="44" width="9.7" height="118" fill="#371d07"/>
+<rect x="686.4" y="44" width="9.7" height="118" fill="#3c2009"/>
+<rect x="695.1" y="44" width="9.7" height="118" fill="#41230b"/>
+<rect x="703.8" y="44" width="9.7" height="118" fill="#47270c"/>
+<rect x="712.4" y="44" width="9.7" height="118" fill="#4e2b0e"/>
+<rect x="721.1" y="44" width="9.7" height="118" fill="#552f11"/>
+<rect x="729.7" y="44" width="9.7" height="118" fill="#5c3413"/>
+<rect x="738.4" y="44" width="9.7" height="118" fill="#643915"/>
+<rect x="747" y="44" width="9.7" height="118" fill="#6c3e18"/>
+<rect x="755.7" y="44" width="9.7" height="118" fill="#76441b"/>
+<rect x="764.3" y="44" width="9.7" height="118" fill="#804a1e"/>
+<rect x="773" y="44" width="9.7" height="118" fill="#8a5121"/>
+<rect x="781.6" y="44" width="9.7" height="118" fill="#955825"/>
+<rect x="790.3" y="44" width="9.7" height="118" fill="#a25f28"/>
+<rect x="798.9" y="44" width="9.7" height="118" fill="#af672c"/>
+<rect x="807.6" y="44" width="9.7" height="118" fill="#bd7031"/>
+<rect x="816.2" y="44" width="9.7" height="118" fill="#cc7a36"/>
+<rect x="824.9" y="44" width="9.7" height="118" fill="#dd843b"/>
+<rect x="833.6" y="44" width="9.7" height="118" fill="#ee8f40"/>
+<rect x="842.2" y="44" width="9.7" height="118" fill="#ff9b46"/>
+<rect x="850.9" y="44" width="9.7" height="118" fill="#ffa74c"/>
+<rect x="859.5" y="44" width="9.7" height="118" fill="#ffb553"/>
+<rect x="868.2" y="44" width="9.7" height="118" fill="#ffc35a"/>
+<rect x="876.8" y="44" width="9.7" height="118" fill="#ffd362"/>
+<rect x="885.5" y="44" width="9.7" height="118" fill="#ffe46a"/>
+<rect x="894.1" y="44" width="9.7" height="118" fill="#fff673"/>
+<rect x="902.8" y="44" width="9.7" height="118" fill="#ffff7d"/>
+<rect x="911.4" y="44" width="9.7" height="118" fill="#ffff88"/>
+<rect x="920.1" y="44" width="9.7" height="118" fill="#ffff93"/>
+<rect x="928.7" y="44" width="9.7" height="118" fill="#ffff9f"/>
+<rect x="937.4" y="44" width="9.7" height="118" fill="#ffffac"/>
+<rect x="946" y="44" width="9.7" height="118" fill="#ffffba"/>
+<rect x="954.7" y="44" width="9.7" height="118" fill="#ffffc9"/>
+<rect x="963.3" y="44" width="9.7" height="118" fill="#ffffd9"/>
+<text x="548" y="184" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#EDE8DF" text-anchor="start">clipped</text>
+<rect x="548" y="202" width="9.7" height="118" fill="#020100"/>
+<rect x="556.7" y="202" width="9.7" height="118" fill="#030100"/>
+<rect x="565.3" y="202" width="9.7" height="118" fill="#040100"/>
+<rect x="574" y="202" width="9.7" height="118" fill="#040100"/>
+<rect x="582.6" y="202" width="9.7" height="118" fill="#060100"/>
+<rect x="591.3" y="202" width="9.7" height="118" fill="#070200"/>
+<rect x="599.9" y="202" width="9.7" height="118" fill="#090200"/>
+<rect x="608.6" y="202" width="9.7" height="118" fill="#0b0300"/>
+<rect x="617.2" y="202" width="9.7" height="118" fill="#0e0300"/>
+<rect x="625.9" y="202" width="9.7" height="118" fill="#110400"/>
+<rect x="634.5" y="202" width="9.7" height="118" fill="#140500"/>
+<rect x="643.2" y="202" width="9.7" height="118" fill="#180600"/>
+<rect x="651.8" y="202" width="9.7" height="118" fill="#1c0700"/>
+<rect x="660.5" y="202" width="9.7" height="118" fill="#210900"/>
+<rect x="669.1" y="202" width="9.7" height="118" fill="#270c00"/>
+<rect x="677.8" y="202" width="9.7" height="118" fill="#2e0e00"/>
+<rect x="686.4" y="202" width="9.7" height="118" fill="#351200"/>
+<rect x="695.1" y="202" width="9.7" height="118" fill="#3d1500"/>
+<rect x="703.8" y="202" width="9.7" height="118" fill="#461900"/>
+<rect x="712.4" y="202" width="9.7" height="118" fill="#501e00"/>
+<rect x="721.1" y="202" width="9.7" height="118" fill="#5b2300"/>
+<rect x="729.7" y="202" width="9.7" height="118" fill="#662900"/>
+<rect x="738.4" y="202" width="9.7" height="118" fill="#733000"/>
+<rect x="747" y="202" width="9.7" height="118" fill="#803800"/>
+<rect x="755.7" y="202" width="9.7" height="118" fill="#8d4100"/>
+<rect x="764.3" y="202" width="9.7" height="118" fill="#9a4b00"/>
+<rect x="773" y="202" width="9.7" height="118" fill="#a75600"/>
+<rect x="781.6" y="202" width="9.7" height="118" fill="#b46100"/>
+<rect x="790.3" y="202" width="9.7" height="118" fill="#c06e03"/>
+<rect x="798.9" y="202" width="9.7" height="118" fill="#cb7b13"/>
+<rect x="807.6" y="202" width="9.7" height="118" fill="#d48821"/>
+<rect x="816.2" y="202" width="9.7" height="118" fill="#dd952f"/>
+<rect x="824.9" y="202" width="9.7" height="118" fill="#e4a23d"/>
+<rect x="833.6" y="202" width="9.7" height="118" fill="#eaaf4b"/>
+<rect x="842.2" y="202" width="9.7" height="118" fill="#f0ba5a"/>
+<rect x="850.9" y="202" width="9.7" height="118" fill="#f4c56a"/>
+<rect x="859.5" y="202" width="9.7" height="118" fill="#f7ce79"/>
+<rect x="868.2" y="202" width="9.7" height="118" fill="#f9d688"/>
+<rect x="876.8" y="202" width="9.7" height="118" fill="#fbde96"/>
+<rect x="885.5" y="202" width="9.7" height="118" fill="#fbe4a4"/>
+<rect x="894.1" y="202" width="9.7" height="118" fill="#fce9b0"/>
+<rect x="902.8" y="202" width="9.7" height="118" fill="#fcedbc"/>
+<rect x="911.4" y="202" width="9.7" height="118" fill="#fcf1c6"/>
+<rect x="920.1" y="202" width="9.7" height="118" fill="#fcf4cf"/>
+<rect x="928.7" y="202" width="9.7" height="118" fill="#fcf6d7"/>
+<rect x="937.4" y="202" width="9.7" height="118" fill="#fcf8de"/>
+<rect x="946" y="202" width="9.7" height="118" fill="#fcfae4"/>
+<rect x="954.7" y="202" width="9.7" height="118" fill="#fcfae9"/>
+<rect x="963.3" y="202" width="9.7" height="118" fill="#fcfbed"/>
+<text x="548" y="342" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="15" font-weight="400" fill="#EDE8DF" text-anchor="start">tonemap_agx</text>
+<text x="972" y="342" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#A3A0A3" text-anchor="end">brighter →</text></g></svg>

@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="488" viewBox="0 0 1000 488" role="img" stroke-linecap="round" stroke-linejoin="round"><title>Phase space and energy of two Euler methods</title><clipPath id="s"><rect width="1000" height="488"/></clipPath><rect width="1000" height="488" fill="#14161D"/><g clip-path="url(#s)"><path d="M31.5 244L464.5 244" fill="none" stroke="#393C49" stroke-width="1"/>
+<path d="M248 460.5L248 27.5" fill="none" stroke="#393C49" stroke-width="1"/>
+<text x="464.5" y="266" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#A3A0A3" text-anchor="end">position</text>
+<text x="258" y="460.5" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#A3A0A3" text-anchor="start">velocity</text>
+<path d="M317.8 244L317.8 258L315 271.9L309.5 285.3L301.2 297.6L290.5 308.3L277.6 316.8L263.1 322.7L247.3 325.7L231 325.6L214.7 322.2L199 315.5L184.7 305.7L172.4 293L162.6 277.9L155.8 260.8L152.4 242.4L152.8 223.3L156.9 204.2L164.8 186L176.4 169.4L191.4 155.1L209.2 143.7L229.2 136L250.8 132.2L273.2 132.8L295.4 137.8L316.6 147.3L336 161L352.6 178.6L365.7 199.5L374.6 223.1L378.7 248.4L377.9 274.5L371.8 300.5L360.5 325.2L344.2 347.7L323.5 367L298.9 382.1L271.2 392.2L241.6 396.9L211 395.6L180.7 388.2L151.9 374.8L125.7 355.5L103.4 331.1L86 302.1L74.4 269.7L69.2 235L71 199.3L79.9 163.9L96 130.2L118.7 99.8L147.6 74L181.6 53.9L219.6 40.6L260.3 34.9L302.1 37.4L343.4 48.2L382.6 67.3L417.9 94.2" fill="none" stroke="#DB7A35" stroke-width="1.6"/>
+<circle cx="317.8" cy="244" r="3" fill="#DB7A35"/>
+<circle cx="317.8" cy="258" r="3" fill="#DB7A35"/>
+<circle cx="315" cy="271.9" r="3" fill="#DB7A35"/>
+<circle cx="309.5" cy="285.3" r="3" fill="#DB7A35"/>
+<circle cx="301.2" cy="297.6" r="3" fill="#DB7A35"/>
+<circle cx="290.5" cy="308.3" r="3" fill="#DB7A35"/>
+<circle cx="277.6" cy="316.8" r="3" fill="#DB7A35"/>
+<circle cx="263.1" cy="322.7" r="3" fill="#DB7A35"/>
+<circle cx="247.3" cy="325.7" r="3" fill="#DB7A35"/>
+<circle cx="231" cy="325.6" r="3" fill="#DB7A35"/>
+<circle cx="214.7" cy="322.2" r="3" fill="#DB7A35"/>
+<circle cx="199" cy="315.5" r="3" fill="#DB7A35"/>
+<circle cx="184.7" cy="305.7" r="3" fill="#DB7A35"/>
+<circle cx="172.4" cy="293" r="3" fill="#DB7A35"/>
+<circle cx="162.6" cy="277.9" r="3" fill="#DB7A35"/>
+<circle cx="155.8" cy="260.8" r="3" fill="#DB7A35"/>
+<circle cx="152.4" cy="242.4" r="3" fill="#DB7A35"/>
+<circle cx="152.8" cy="223.3" r="3" fill="#DB7A35"/>
+<circle cx="156.9" cy="204.2" r="3" fill="#DB7A35"/>
+<circle cx="164.8" cy="186" r="3" fill="#DB7A35"/>
+<circle cx="176.4" cy="169.4" r="3" fill="#DB7A35"/>
+<circle cx="191.4" cy="155.1" r="3" fill="#DB7A35"/>
+<circle cx="209.2" cy="143.7" r="3" fill="#DB7A35"/>
+<circle cx="229.2" cy="136" r="3" fill="#DB7A35"/>
+<circle cx="250.8" cy="132.2" r="3" fill="#DB7A35"/>
+<circle cx="273.2" cy="132.8" r="3" fill="#DB7A35"/>
+<circle cx="295.4" cy="137.8" r="3" fill="#DB7A35"/>
+<circle cx="316.6" cy="147.3" r="3" fill="#DB7A35"/>
+<circle cx="336" cy="161" r="3" fill="#DB7A35"/>
+<circle cx="352.6" cy="178.6" r="3" fill="#DB7A35"/>
+<circle cx="365.7" cy="199.5" r="3" fill="#DB7A35"/>
+<circle cx="374.6" cy="223.1" r="3" fill="#DB7A35"/>
+<circle cx="378.7" cy="248.4" r="3" fill="#DB7A35"/>
+<circle cx="377.9" cy="274.5" r="3" fill="#DB7A35"/>
+<circle cx="371.8" cy="300.5" r="3" fill="#DB7A35"/>
+<circle cx="360.5" cy="325.2" r="3" fill="#DB7A35"/>
+<circle cx="344.2" cy="347.7" r="3" fill="#DB7A35"/>
+<circle cx="323.5" cy="367" r="3" fill="#DB7A35"/>
+<circle cx="298.9" cy="382.1" r="3" fill="#DB7A35"/>
+<circle cx="271.2" cy="392.2" r="3" fill="#DB7A35"/>
+<circle cx="241.6" cy="396.9" r="3" fill="#DB7A35"/>
+<circle cx="211" cy="395.6" r="3" fill="#DB7A35"/>
+<circle cx="180.7" cy="388.2" r="3" fill="#DB7A35"/>
+<circle cx="151.9" cy="374.8" r="3" fill="#DB7A35"/>
+<circle cx="125.7" cy="355.5" r="3" fill="#DB7A35"/>
+<circle cx="103.4" cy="331.1" r="3" fill="#DB7A35"/>
+<circle cx="86" cy="302.1" r="3" fill="#DB7A35"/>
+<circle cx="74.4" cy="269.7" r="3" fill="#DB7A35"/>
+<circle cx="69.2" cy="235" r="3" fill="#DB7A35"/>
+<circle cx="71" cy="199.3" r="3" fill="#DB7A35"/>
+<circle cx="79.9" cy="163.9" r="3" fill="#DB7A35"/>
+<circle cx="96" cy="130.2" r="3" fill="#DB7A35"/>
+<circle cx="118.7" cy="99.8" r="3" fill="#DB7A35"/>
+<circle cx="147.6" cy="74" r="3" fill="#DB7A35"/>
+<circle cx="181.6" cy="53.9" r="3" fill="#DB7A35"/>
+<circle cx="219.6" cy="40.6" r="3" fill="#DB7A35"/>
+<circle cx="260.3" cy="34.9" r="3" fill="#DB7A35"/>
+<circle cx="302.1" cy="37.4" r="3" fill="#DB7A35"/>
+<circle cx="343.4" cy="48.2" r="3" fill="#DB7A35"/>
+<circle cx="382.6" cy="67.3" r="3" fill="#DB7A35"/>
+<circle cx="417.9" cy="94.2" r="3" fill="#DB7A35"/>
+<circle cx="317.8" cy="244" r="3.4" fill="#4A8CC9"/>
+<circle cx="315" cy="258" r="3.4" fill="#4A8CC9"/>
+<circle cx="309.6" cy="271.4" r="3.4" fill="#4A8CC9"/>
+<circle cx="301.6" cy="283.7" r="3.4" fill="#4A8CC9"/>
+<circle cx="291.5" cy="294.4" r="3.4" fill="#4A8CC9"/>
+<circle cx="279.7" cy="303.1" r="3.4" fill="#4A8CC9"/>
+<circle cx="266.6" cy="309.5" r="3.4" fill="#4A8CC9"/>
+<circle cx="252.8" cy="313.2" r="3.4" fill="#4A8CC9"/>
+<circle cx="238.8" cy="314.2" r="3.4" fill="#4A8CC9"/>
+<circle cx="225.1" cy="312.3" r="3.4" fill="#4A8CC9"/>
+<circle cx="212.4" cy="307.7" r="3.4" fill="#4A8CC9"/>
+<circle cx="201" cy="300.6" r="3.4" fill="#4A8CC9"/>
+<circle cx="191.6" cy="291.2" r="3.4" fill="#4A8CC9"/>
+<circle cx="184.4" cy="279.9" r="3.4" fill="#4A8CC9"/>
+<circle cx="179.8" cy="267.2" r="3.4" fill="#4A8CC9"/>
+<circle cx="177.9" cy="253.6" r="3.4" fill="#4A8CC9"/>
+<circle cx="178.7" cy="239.5" r="3.4" fill="#4A8CC9"/>
+<circle cx="182.4" cy="225.7" r="3.4" fill="#4A8CC9"/>
+<circle cx="188.7" cy="212.6" r="3.4" fill="#4A8CC9"/>
+<circle cx="197.4" cy="200.7" r="3.4" fill="#4A8CC9"/>
+<circle cx="208" cy="190.6" r="3.4" fill="#4A8CC9"/>
+<circle cx="220.3" cy="182.6" r="3.4" fill="#4A8CC9"/>
+<circle cx="233.7" cy="177" r="3.4" fill="#4A8CC9"/>
+<circle cx="247.7" cy="174.2" r="3.4" fill="#4A8CC9"/>
+<circle cx="261.7" cy="174.1" r="3.4" fill="#4A8CC9"/>
+<circle cx="275.1" cy="176.9" r="3.4" fill="#4A8CC9"/>
+<circle cx="287.4" cy="182.3" r="3.4" fill="#4A8CC9"/>
+<circle cx="298.2" cy="190.2" r="3.4" fill="#4A8CC9"/>
+<circle cx="307" cy="200.2" r="3.4" fill="#4A8CC9"/>
+<circle cx="313.4" cy="212" r="3.4" fill="#4A8CC9"/>
+<circle cx="317.1" cy="225.1" r="3.4" fill="#4A8CC9"/>
+<circle cx="318.2" cy="238.9" r="3.4" fill="#4A8CC9"/>
+<path d="M317.8 244L315 258L309.6 271.4L301.6 283.7L291.5 294.4L279.7 303.1L266.6 309.5L252.8 313.2L238.8 314.2L225.1 312.3L212.4 307.7L201 300.6L191.6 291.2L184.4 279.9L179.8 267.2L177.9 253.6L178.7 239.5L182.4 225.7L188.7 212.6L197.4 200.7L208 190.6L220.3 182.6L233.7 177L247.7 174.2L261.7 174.1L275.1 176.9L287.4 182.3L298.2 190.2L307 200.2L313.4 212L317.1 225.1L318.2 238.9L316.4 252.9" fill="none" stroke="#4A8CC9" stroke-width="1.6"/>
+<circle cx="317.8" cy="244" r="5.5" fill="#14161D" stroke="#EDE8DF" stroke-width="2"/>
+<text x="329.8" y="234" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#EDE8DF" text-anchor="start" stroke="#14161D" stroke-width="4" stroke-linejoin="round" paint-order="stroke">start</text>
+<path d="M556 418L972 418" fill="none" stroke="#393C49" stroke-width="1"/>
+<text x="548" y="423" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#A3A0A3" text-anchor="end">0</text>
+<path d="M556 251.6L972 251.6" fill="none" stroke="#393C49" stroke-width="1"/>
+<text x="548" y="256.6" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#A3A0A3" text-anchor="end">5</text>
+<path d="M556 85.3L972 85.3" fill="none" stroke="#393C49" stroke-width="1"/>
+<text x="548" y="90.3" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#A3A0A3" text-anchor="end">10</text>
+<text x="556" y="440" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#A3A0A3" text-anchor="middle">0</text>
+<text x="694.7" y="440" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#A3A0A3" text-anchor="middle">20</text>
+<text x="833.3" y="440" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#A3A0A3" text-anchor="middle">40</text>
+<text x="972" y="440" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#A3A0A3" text-anchor="middle">60</text>
+<text x="972" y="460" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#A3A0A3" text-anchor="end">steps</text>
+<text x="536" y="38" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#A3A0A3" text-anchor="start">energy</text>
+<path d="M556 384.7L576.8 380.6L597.6 375.9L618.4 370.6L632.3 366.8L653.1 360.4L666.9 355.7L680.8 350.6L694.7 345.1L708.5 339.1L722.4 332.7L736.3 325.8L750.1 318.2L764 310.1L777.9 301.3L791.7 291.8L805.6 281.5L819.5 270.3L833.3 258.3L847.2 245.2L854.1 238.3L868 223.6L874.9 215.9L888.8 199.4L895.7 190.6L909.6 172.1L916.5 162.2L930.4 141.4L937.3 130.3L951.2 106.8L958.1 94.4L965.1 81.4L972 68" fill="none" stroke="#DB7A35" stroke-width="2.4"/>
+<path d="M556 384.7L562.9 386L569.9 387L576.8 387.6L583.7 387.7L590.7 387.3L597.6 386.4L618.4 382.6L625.3 381.6L632.3 381.1L639.2 381.1L646.1 381.6L653.1 382.6L673.9 386.4L680.8 387.3L687.7 387.7L694.7 387.6L701.6 387L708.5 386L729.3 382.2L736.3 381.4L743.2 381L750.1 381.2L757.1 381.9L764 382.9L784.8 386.7L791.7 387.5L798.7 387.8L805.6 387.5L812.5 386.8L840.3 381.9L847.2 381.2L854.1 381L861.1 381.4L868 382.2L888.8 386L895.7 387L902.7 387.6L909.6 387.7L916.5 387.3L923.5 386.4L944.3 382.6L951.2 381.7L958.1 381.1L965.1 381.1L972 381.6" fill="none" stroke="#4A8CC9" stroke-width="2.4"/>
+<text x="842.1" y="230.3" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#EDE8DF" text-anchor="end">explicit Euler</text>
+<text x="972" y="372.7" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#EDE8DF" text-anchor="end" stroke="#14161D" stroke-width="4" stroke-linejoin="round" paint-order="stroke">semi-implicit Euler</text></g></svg>

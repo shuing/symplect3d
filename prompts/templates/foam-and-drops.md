@@ -25,7 +25,7 @@ cargo run --release --manifest-path ../foam-work/Cargo.toml
 
 Write your code in `../foam-work/`. Do not edit the engine's tracked files. In your crate's `Cargo.toml`, set `codegen-units = 1` and `lto = "fat"` under `[profile.release]`.
 
-Read `README.md` and the source of the modules below before you write code.
+Read `docs/guide.md` and the source of the modules below before you write code.
 
 ## What the engine gives you
 
