@@ -41,6 +41,9 @@ const LEGS: [f32; 2] = [0.088, 0.076];
 const UNLAID: [f32; 2] = [0.036, 0.028];
 /// Length of one whipping.
 const WHIPPING: f32 = 0.007;
+/// Fibers are held this far beyond both ends of a whipping, more than one node apart, so
+/// that they cannot bulge out of the sleeve.
+const HELD_BEYOND: f32 = 0.003;
 
 const WALL: u16 = 1;
 const ROD: u16 = 2;
@@ -54,8 +57,8 @@ const COLORS: [Vec3; 3] = [
 ];
 
 const EYE: Vec3 = Vec3::new(0.083, -0.012, 0.192);
-const TARGET: Vec3 = Vec3::new(0.0, -0.041, 0.0);
-const FIELD_OF_VIEW: f32 = 32.0;
+const TARGET: Vec3 = Vec3::new(0.0, -0.0387, 0.0);
+const FIELD_OF_VIEW: f32 = 34.0;
 
 /// The rod lies along the Z axis.
 fn rod(p: Vec3) -> SdfSample {
@@ -131,16 +134,22 @@ fn rope() -> Result<(Strands, Bands), &'static str> {
     })?;
     let total = LEGS[0] + LEGS[1] + std::f32::consts::PI * (ROD_RADIUS + radius);
     let whippings = [UNLAID[0], total - UNLAID[1] - WHIPPING];
+    let axes = whippings.map(|w| (path(w, radius).0, path(w + WHIPPING, radius).0));
     for strand in 0..FIBERS {
-        let along = lay.position(strand, 1.0).x;
         for node in 0..NODES {
-            let x = along * length(strand) * node as f32 / (NODES - 1) as f32;
-            if whippings.iter().any(|&w| x >= w && x <= w + WHIPPING) {
+            let p = strands.positions.get(strands.index(strand, node));
+            // By the position of the vertex, as fibers differ in length up to a whipping.
+            let held = axes.iter().any(|&(a, b)| {
+                let along = (b - a).normalize();
+                let h = (p - a).dot(along);
+                (-HELD_BEYOND..=WHIPPING + HELD_BEYOND).contains(&h)
+                    && (p - a - along * h).length() < 2.0 * radius
+            });
+            if held {
                 strands.pin(strand, node);
             }
         }
     }
-    let axes = whippings.map(|w| (path(w, radius).0, path(w + WHIPPING, radius).0));
     Ok((strands, Bands { radius, axes }))
 }
 
