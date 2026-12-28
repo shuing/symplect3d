@@ -1,6 +1,8 @@
 //! Renders a shallow pool as Beauty and Clay: rocks and two posts below wavy clear water
 //! that runs out on a sand bank, with the caustics on the floor. The water surface is the
-//! primary hit, and both passes follow the same refracted and mirrored rays beyond it.
+//! primary hit, and Beauty follows the refracted and mirrored rays beyond it. Clay shows the
+//! surface as opaque grey, so that the waves can be inspected. With `DIR`, a third image,
+//! `clay_behind.png`, shows in Clay what the refracted ray meets below the surface.
 //! Prints the timings and the QA report.
 //!
 //! ```bash
@@ -19,7 +21,9 @@ use symplect3d::math::portable::{cos, sin};
 use symplect3d::math::{fbm2, fbm3, smoothstep, Aabb, Ray};
 use symplect3d::qa::QaReport;
 use symplect3d::refraction::ClearMedium;
-use symplect3d::render::{try_render_dual, RenderConfig, Scene, SceneFrame};
+use symplect3d::render::{
+    try_render_layers, RenderConfig, RenderOptions, SampleId, Scene, SceneFrame,
+};
 use symplect3d::sdf::{
     op_smooth_union, sd_capsule, sd_sphere, soft_shadow, sphere_trace, Hit, SdfSample,
 };
@@ -245,22 +249,25 @@ impl PoolFrame<'_> {
         (beauty * WATER.transmittance(hit.t), clay)
     }
 
-    /// The water surface: the mirrored sky and solids, and what comes from below.
+    /// The water surface: the mirrored sky and solids and what comes from below in Beauty,
+    /// an opaque grey in Clay.
     fn surface(&self, ray: &Ray, hit: &Hit) -> (Vec3, f32) {
         let light = &self.pool.lighting;
         let split = WATER.split(ray.dir, hit.normal);
         let mirrored = Ray::new(hit.position + hit.normal * 1e-3, split.reflected);
-        let (mirror, mirror_clay) = match trace_solids(&mirrored) {
-            Some(seen) => self.in_air(&seen, -mirrored.dir),
-            None => (light.sample_sky(mirrored.dir), 0.55),
+        let mirror = match trace_solids(&mirrored) {
+            Some(seen) => self.in_air(&seen, -mirrored.dir).0,
+            None => light.sample_sky(mirrored.dir),
         };
-        let (below, below_clay) = split.refracted.map_or((Vec3::ZERO, 0.0), |dir| {
+        let below = split.refracted.map_or(Vec3::ZERO, |dir| {
             self.below_water(&Ray::new(hit.position + dir * 1e-3, dir))
+                .0
         });
         let r = split.reflectance;
         let beauty = mirror * r + below * (1.0 - r) / (WATER.ior * WATER.ior);
-        // Clay is a study of form, so it keeps the grey below as it is.
-        (beauty, mirror_clay * r + below_clay * (1.0 - r))
+        // The normal stands in for the view, so that the grey follows from the normal alone.
+        let clay = light.shade_clay(hit.normal, hit.normal, 1.0, 1.0);
+        (beauty, clay)
     }
 }
 
@@ -298,6 +305,18 @@ impl SceneFrame for PoolFrame<'_> {
             Some(hit) if hit.surface_id == SURFACE => self.surface(ray, hit),
             Some(hit) => self.in_air(hit, -ray.dir),
         }
+    }
+
+    fn shade_clay_behind(&self, ray: &Ray, hit: &Hit, _: SampleId) -> Option<f32> {
+        if hit.surface_id != SURFACE {
+            return None;
+        }
+        // The Clay below the water alone, without the surface.
+        let dir = WATER.split(ray.dir, hit.normal).refracted?;
+        Some(
+            self.below_water(&Ray::new(hit.position + dir * 1e-3, dir))
+                .1,
+        )
     }
 }
 
@@ -386,7 +405,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let scene = Pool::new();
     let start = Instant::now();
-    let pair = try_render_dual(&scene, &CpuRayonBackend::new(), cfg)?;
+    // The third image costs a second shading below the water, so only with files to write.
+    let mut options = RenderOptions::default();
+    options.clay_behind = out.is_some();
+    let layers = try_render_layers(&scene, &CpuRayonBackend::new(), cfg, options)?;
+    let pair = layers.pair;
     println!(
         "render at {width}x{height}, {samples} spp: {:.1} s",
         start.elapsed().as_secs_f64()
@@ -397,6 +420,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::fs::create_dir_all(&dir)?;
         pair.beauty.save_png(dir.join("beauty.png"))?;
         pair.clay.save_png(dir.join("clay.png"))?;
+        if let Some(behind) = &layers.clay_behind {
+            behind.save_png(dir.join("clay_behind.png"))?;
+        }
         qa.save_json(dir.join("qa.json"))?;
     }
     if qa.pass {
