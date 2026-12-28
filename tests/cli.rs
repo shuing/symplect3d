@@ -59,6 +59,8 @@ fn help_version_info_and_scene_list() {
         (vec!["render", "--help"], "timeline"),
         (vec!["audio", "-h"], "--duration"),
         (vec!["render", "--scene", "pole", "--help"], "EXIT CODES"),
+        (vec!["--help"], "--region <X,Y,W,H>"),
+        (vec!["--help"], "--shutter <degrees>"),
         (vec!["--version"], env!("CARGO_PKG_VERSION")),
         (vec!["info"], "CUDA required  : false"),
         (vec!["info"], "GPU adapters   : "),
@@ -283,4 +285,256 @@ fn stopped_writes_leave_no_partial_file() {
             .iter()
             .all(|name| !dir.0.join("new").join(name).exists()));
     }
+}
+
+/// Runs a small render whose report would end up in one of its images, and expects nothing
+/// to be written.
+#[cfg(unix)]
+fn assert_shared_outputs_are_rejected(dir: &Scratch, frames: &str) {
+    let snapshot = || {
+        let mut files: Vec<_> = fs::read_dir(&dir.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .map(|path| (path.clone(), fs::read(path).ok()))
+            .collect();
+        files.sort();
+        files
+    };
+    let before = snapshot();
+    let line = "render --pass beauty --width 8 --height 4 --out . --qa-json qa.json --frames";
+    let mut args: Vec<_> = line.split(' ').collect();
+    args.push(frames);
+    let output = dir.run(&args, 2);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("same file"), "{stderr}");
+    assert!(snapshot() == before);
+}
+
+#[cfg(unix)]
+#[test]
+fn outputs_that_share_a_file_are_rejected_before_rendering() {
+    use std::os::unix::fs::symlink;
+    // A symbolic link to an image, whether it exists yet or not.
+    for (link, target, existing) in [
+        ("qa.json", "beauty_0000.png", true),
+        ("qa.json", "beauty_0000.png", false),
+        ("beauty_0000.png", "qa.json", false),
+    ] {
+        let dir = Scratch::new();
+        if existing {
+            fs::write(dir.0.join(target), b"old").unwrap();
+        }
+        symlink(target, dir.0.join(link)).unwrap();
+        assert_shared_outputs_are_rejected(&dir, "1");
+    }
+    // Hard links, between an image and a report and between two images of a sequence.
+    for (first, second, frames) in [
+        ("beauty_0000.png", "qa.json", "1"),
+        ("beauty_0002.png", "qa_0001.json", "3"),
+        ("beauty_0000.png", "beauty_0002.png", "3"),
+    ] {
+        let dir = Scratch::new();
+        fs::write(dir.0.join(first), b"old").unwrap();
+        fs::hard_link(dir.0.join(first), dir.0.join(second)).unwrap();
+        assert_shared_outputs_are_rejected(&dir, frames);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn links_to_separate_files_and_devices_are_still_written() {
+    use std::os::unix::fs::symlink;
+    let dir = Scratch::new();
+    symlink("image.png", dir.0.join("beauty_0000.png")).unwrap();
+    for name in ["qa_0000.json", "qa_0001.json", "beauty_0001.png"] {
+        symlink("/dev/null", dir.0.join(name)).unwrap();
+    }
+    let line = "render --pass beauty --width 8 --height 4 --frames 2 --out . --qa-json qa.json";
+    dir.run(&line.split(' ').collect::<Vec<_>>(), 0);
+    assert_eq!(&dir.read("image.png")[..4], b"\x89PNG");
+}
+
+/// Two links to names that a file system may or may not treat as one, such as the composed
+/// and the decomposed form of a letter. Neither file exists yet.
+#[cfg(unix)]
+#[test]
+fn an_image_is_never_replaced_by_a_report_under_another_spelling() {
+    use std::os::unix::fs::symlink;
+    for (image, report, linked) in [
+        ("\u{30AC}", "\u{30AB}\u{3099}", true),
+        ("caf\u{e9}", "cafe\u{301}", true),
+        ("image", "IMAGE", true),
+        ("beauty_0000.png", "BEAUTY_0000.png", false),
+    ] {
+        let dir = Scratch::new();
+        fs::write(dir.0.join(image), b"probe").unwrap();
+        let one_file = dir.0.join(report).exists();
+        fs::remove_file(dir.0.join(image)).unwrap();
+        if linked {
+            symlink(image, dir.0.join("beauty_0000.png")).unwrap();
+        }
+        symlink(report, dir.0.join("qa.json")).unwrap();
+        let line = "render --pass beauty --width 8 --height 4 --out . --qa-json qa.json";
+        // The second run finds the files of the first one.
+        for _ in 0..2 {
+            let output = dir.run(
+                &line.split(' ').collect::<Vec<_>>(),
+                if one_file { 2 } else { 0 },
+            );
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(stderr.contains("same file"), one_file, "{image}: {stderr}");
+            assert_eq!(&dir.read("beauty_0000.png")[..4], b"\x89PNG", "{image}");
+        }
+    }
+}
+
+/// An access control list can hide which file a link leads to, but still allow writing it.
+#[cfg(target_os = "macos")]
+#[test]
+fn outputs_that_cannot_be_checked_are_not_written() {
+    use std::os::unix::fs::symlink;
+    // The attributes of an existing file, or of the directory that would hold a new one.
+    for (denied, existing) in [("dest/both", true), ("dest", false)] {
+        let dir = Scratch::new();
+        fs::create_dir(dir.0.join("dest")).unwrap();
+        if existing {
+            fs::write(dir.0.join("dest/both"), b"old").unwrap();
+        }
+        for name in ["beauty_0000.png", "qa.json"] {
+            symlink("dest/both", dir.0.join(name)).unwrap();
+        }
+        let chmod = |args: &[&str]| {
+            let mut command = Command::new("/bin/chmod");
+            command.current_dir(&dir.0).args(args).arg(denied);
+            assert!(command.status().unwrap().success());
+        };
+        chmod(&["+a", "everyone deny readattr"]);
+        let line = "render --pass beauty --width 8 --height 4 --out . --qa-json qa.json";
+        let output = dir.command(&line.split(' ').collect::<Vec<_>>()).output();
+        chmod(&["-N"]);
+        let output = output.unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{denied}: {stderr}");
+        assert!(stderr.contains("beauty_0000.png"), "{stderr}");
+        if existing {
+            assert_eq!(dir.read("dest/both"), b"old");
+        } else {
+            assert!(!dir.0.join("dest/both").exists());
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_report_can_go_to_standard_output() {
+    let dir = Scratch::new();
+    for path in ["/dev/stdout", "/dev/fd/1"] {
+        let line = "render --pass beauty --width 8 --height 4 --out . --qa-json";
+        let mut args: Vec<_> = line.split(' ').collect();
+        args.push(path);
+        let output = dir.run(&args, 0);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("\"pass\": true"), "{path}: {stdout}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_report_can_be_discarded() {
+    let dir = Scratch::new();
+    let line = "render --pass beauty --width 8 --height 4 --out . --qa-json NUL";
+    dir.run(&line.split(' ').collect::<Vec<_>>(), 0);
+}
+
+fn decode(bytes: &[u8]) -> (usize, usize, Vec<u8>) {
+    let mut reader = png::Decoder::new(bytes).read_info().unwrap();
+    let mut rgb = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut rgb).unwrap();
+    (info.width as usize, info.height as usize, rgb)
+}
+
+#[test]
+fn a_region_is_the_same_part_of_the_full_render() {
+    let dir = Scratch::new();
+    let line = "render --width 16 --height 9 --samples 4 --frame 7";
+    let full: Vec<_> = line.split(' ').chain(["--out", "full"]).collect();
+    dir.run(&full, 0);
+    let part = line
+        .split(' ')
+        .chain(["--out", "part", "--region", "5,2,11,7"]);
+    dir.run(&part.collect::<Vec<_>>(), 0);
+    for name in ["beauty_0007.png", "clay_0007.png"] {
+        let (width, _, full) = decode(&dir.read(&format!("full/{name}")));
+        let (w, h, part) = decode(&dir.read(&format!("part/{name}")));
+        assert_eq!((w, h), (11, 7));
+        for (y, row) in part.chunks_exact(11 * 3).enumerate() {
+            let start = ((y + 2) * width + 5) * 3;
+            assert_eq!(row, &full[start..start + 11 * 3], "{name}, row {y}");
+        }
+    }
+}
+
+#[test]
+fn invalid_regions_exit_with_2_and_write_nothing() {
+    let dir = Scratch::new();
+    for region in [
+        "0,0,0,1",
+        "0,0,1,0",
+        "640,0,1,1",
+        "0,360,1,1",
+        "1,0,640,1",
+        "4294967295,0,2,1",
+        "0,0,1",
+        "0,0,1,1,1",
+        "0,0,1,x",
+        "-1,0,1,1",
+        "0, 0,1,1",
+        "",
+    ] {
+        let args = ["render", "--region", region, "--qa-json", "r/qa.json"];
+        dir.run(&args, 2);
+    }
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+}
+
+#[test]
+fn shutter_renders_both_scenes_and_is_no_blur_at_one_sample() {
+    let dir = Scratch::new();
+    for scene in ["pole", "shore"] {
+        let line = "render --width 16 --height 9 --frame 100 --scene";
+        for (out, more) in [
+            ("sharp", &[][..]),
+            ("one", &["--shutter", "180"]),
+            ("four", &["--shutter", "360", "--samples", "4"]),
+        ] {
+            let out = format!("{scene}/{out}");
+            let args = line.split(' ').chain([scene, "--out", &out]);
+            dir.run(&args.chain(more.iter().copied()).collect::<Vec<_>>(), 0);
+        }
+        for name in ["beauty_0100.png", "clay_0100.png"] {
+            let sharp = dir.read(&format!("{scene}/sharp/{name}"));
+            assert_eq!(sharp, dir.read(&format!("{scene}/one/{name}")));
+            assert!(dir.0.join(format!("{scene}/four/{name}")).exists());
+        }
+    }
+}
+
+#[test]
+fn invalid_shutters_explain_themselves_and_write_nothing() {
+    let dir = Scratch::new();
+    for value in ["0", "7", "361", "720", "-180", "180.0", "oops"] {
+        let output = dir.run(&["render", "--shutter", value], 2);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("divide 360"), "{value}: {stderr}");
+    }
+    // Frame or rate times samples and part no longer fits u32.
+    for args in [
+        "render --shutter 180 --frame 4294967295",
+        "render --shutter 180 --frame 2147483647 --frames 2",
+        "render --shutter 1 --fps 4294967295",
+        "render --shutter 360 --samples 16 --frame 268435456 --qa-json r/qa.json",
+    ] {
+        dir.run(&args.split(' ').collect::<Vec<_>>(), 2);
+    }
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
 }

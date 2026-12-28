@@ -25,7 +25,7 @@ cargo run --release --manifest-path ../shoreline-work/Cargo.toml
 
 コードは `../shoreline-work/` に書きます。エンジンの追跡ファイルは変更しません。自分のクレートの `Cargo.toml` では、`[profile.release]` に `codegen-units = 1` と `lto = "fat"` を指定します。
 
-コードを書く前に、`README.ja.md` と、以下のモジュールのソースを読んでください。
+コードを書く前に、`docs/guide.ja.md` と、以下のモジュールのソースを読んでください。
 
 ## エンジンで使えるもの
 

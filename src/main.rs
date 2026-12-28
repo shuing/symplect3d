@@ -1,9 +1,12 @@
 //! CLI binary for symplect3d.
 
+use std::collections::HashMap;
 use std::env;
+use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io::{self, ErrorKind, Write};
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
@@ -12,9 +15,14 @@ use symplect3d::audio::{audio_frame_count, synthesize_wav};
 use symplect3d::backend::{ComputeBackend, CpuRayonBackend};
 use symplect3d::qa::QaReport;
 use symplect3d::render::{
-    try_compose_split, try_render_dual, RenderConfig, RenderPass, TimelineSchedule,
+    try_compose_split, try_render_with, ImageBuffer, Region, RenderConfig, RenderOptions,
+    RenderPass, TimelineSchedule,
 };
 use symplect3d::scenes::BuiltinScene;
+
+use crate::device::is_windows_device;
+
+mod device;
 
 /// Prints to stdout. A reader such as `head` may close the pipe early, which must
 /// not abort a render that still has frames to write.
@@ -42,10 +50,12 @@ RENDER OPTIONS:
                        with Clay at [8, 13) and [21, 25) seconds, otherwise Beauty
   --width <px>         Width (default 640, max 32768 per side and 67108864 pixels)
   --height <px>        Height (default 360)
+  --region <X,Y,W,H>   Render only W x H pixels from column X and row Y of the frame
   --frame <n>          Starting frame index (default 0)
   --frames <count>     Consecutive frames (default 1)
   --fps <n>            Frames per second (default 30)
   --samples <spp>      Samples per pixel (1..=16777216, default 1)
+  --shutter <degrees>  Motion blur, one moment per sample. A divisor of 360 (180 is half a frame)
   --out <dir>          Output directory (default ./out)
   --qa-json <path>     QA report (qa.json becomes qa_NNNN.json for multiple frames)
 
@@ -162,6 +172,32 @@ fn parse_uint(flag: &str, value: &str) -> io::Result<u32> {
         .map_err(|_| invalid(format!("{flag} expects an unsigned integer, got {value:?}")))
 }
 
+fn parse_region(value: &str) -> io::Result<Region> {
+    let numbers: Result<Vec<u32>, _> = value.split(',').map(str::parse).collect();
+    match numbers.as_deref() {
+        Ok(&[x, y, width, height]) => Ok(Region {
+            x,
+            y,
+            width,
+            height,
+        }),
+        _ => Err(invalid(format!("--region expects X,Y,W,H, got {value:?}"))),
+    }
+}
+
+/// The part of the frame interval that the shutter stays open, from its angle.
+fn parse_shutter(value: &str) -> io::Result<NonZeroU32> {
+    let degrees = value.parse::<u32>().ok();
+    degrees
+        .filter(|&d| d != 0 && 360 % d == 0)
+        .and_then(|d| NonZeroU32::new(360 / d))
+        .ok_or_else(|| {
+            invalid(format!(
+                "--shutter expects whole degrees that divide 360, such as 180 or 90, got {value:?}"
+            ))
+        })
+}
+
 fn create_parent(path: &Path) -> io::Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
@@ -178,6 +214,119 @@ fn report_path(path: &Path, frame: u32, frames: u32) -> PathBuf {
     path.with_file_name(format!("{stem}_{frame:04}.{ext}"))
 }
 
+/// Identifies an existing file or directory.
+#[cfg(unix)]
+type Identity = (u64, u64);
+
+#[cfg(unix)]
+fn identity(path: &Path) -> io::Result<Identity> {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(path).map(|found| (found.dev(), found.ino()))
+}
+
+/// The standard library cannot tell hard links apart on this platform.
+#[cfg(not(unix))]
+type Identity = PathBuf;
+
+#[cfg(not(unix))]
+fn identity(path: &Path) -> io::Result<Identity> {
+    fs::canonicalize(path).or_else(|e| match e.raw_os_error() {
+        // RAM disks and virtual drives without a system-managed letter fail with 1 or 1005.
+        Some(1 | 1005) => std::path::absolute(path),
+        // Others fail with 3, which also means that a directory is missing.
+        Some(3) if path.exists() => std::path::absolute(path),
+        _ => Err(e),
+    })
+}
+
+/// What a write to a path changes: a file, or a name in a directory if there is none yet.
+type Target = (Identity, Option<OsString>);
+
+/// `None` for devices, pipes and other paths that are not regular files, and if the directory
+/// is missing, so that the write fails.
+fn write_target(path: &Path) -> io::Result<Option<Target>> {
+    find_target(path).map_err(|e| {
+        let message = format!("cannot check the output {}: {e}", path.display());
+        io::Error::new(e.kind(), message)
+    })
+}
+
+fn find_target(path: &Path) -> io::Result<Option<Target>> {
+    // The system follows links such as /dev/stdout, which do not name their target.
+    match fs::metadata(path) {
+        Ok(found) if found.is_file() => return Ok(Some((identity(path)?, None))),
+        Ok(_) => return Ok(None),
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(_) if is_windows_device(path) => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    // Follow links by hand to the name that a write would create.
+    let mut path = path.to_owned();
+    for _ in 0..40 {
+        match fs::symlink_metadata(&path) {
+            Ok(found) if found.is_symlink() => {
+                let link = fs::read_link(&path)?;
+                path = path.parent().unwrap_or(Path::new("")).join(link);
+            }
+            Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+            _ => break,
+        }
+    }
+    let Some(name) = path.file_name() else {
+        return Ok(None);
+    };
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    match identity(parent.unwrap_or(Path::new("."))) {
+        Ok(parent) => Ok(Some((parent, Some(name.to_owned())))),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn same_file(first: &Path, second: &Path) -> io::Error {
+    invalid(format!(
+        "outputs {} and {} are the same file",
+        first.display(),
+        second.display()
+    ))
+}
+
+/// Links can make two outputs one file, so that a report would overwrite an image.
+fn require_separate_files(outputs: impl Iterator<Item = PathBuf>) -> io::Result<()> {
+    let mut targets = HashMap::new();
+    for output in outputs {
+        let Some(target) = write_target(&output)? else {
+            continue;
+        };
+        if let Some(other) = targets.insert(target, output.clone()) {
+            return Err(same_file(&other, &output));
+        }
+    }
+    Ok(())
+}
+
+/// Writes an output unless it is a file that this run has written. Only the file system knows
+/// which names of files that do not exist yet are one, such as two spellings of a letter.
+fn write_output(
+    written: &mut HashMap<Target, PathBuf>,
+    path: &Path,
+    write: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    if let Some(target) = write_target(path)? {
+        if let Some(other) = written.get(&target) {
+            // Whoever moved or removed that file may have freed its identity for another one.
+            if write_target(other)?.as_ref() == Some(&target) {
+                return Err(same_file(other, path));
+            }
+        }
+    }
+    write(path)?;
+    if let Some(target) = write_target(path)? {
+        written.insert(target, path.to_owned());
+    }
+    Ok(())
+}
+
 fn cmd_render(args: &[String]) -> io::Result<()> {
     let mut scene_id = BuiltinScene::SunsetPoleClouds;
     let mut pass = RenderPass::Both;
@@ -191,6 +340,7 @@ fn cmd_render(args: &[String]) -> io::Result<()> {
     let mut frames = 1;
     let mut out_dir = Path::new("out");
     let mut qa_json = None;
+    let mut options = RenderOptions::default();
 
     for pair in option_values(args) {
         let (flag, val) = pair?;
@@ -214,6 +364,8 @@ fn cmd_render(args: &[String]) -> io::Result<()> {
             "--samples" => cfg.samples = parse_uint(flag, val)?,
             "--out" => out_dir = Path::new(val),
             "--qa-json" => qa_json = Some(Path::new(val)),
+            "--region" => options = options.region(parse_region(val)?),
+            "--shutter" => options = options.shutter(parse_shutter(val)?),
             _ => return Err(invalid(format!("unknown render option {flag:?}"))),
         }
     }
@@ -225,6 +377,7 @@ fn cmd_render(args: &[String]) -> io::Result<()> {
         .frame
         .checked_add(frames - 1)
         .ok_or_else(|| invalid("--frame plus --frames exceeds the u32 frame range"))?;
+    options.validate(&RenderConfig { frame: last, ..cfg })?;
     let schedule = if pass == RenderPass::Timeline {
         let schedule = TimelineSchedule::for_fps(cfg.fps)
             .ok_or_else(|| invalid("--fps is too large for the 30-second timeline"))?;
@@ -252,19 +405,32 @@ fn cmd_render(args: &[String]) -> io::Result<()> {
         create_parent(path)?;
     }
     fs::create_dir_all(out_dir)?;
+    let image_path = |name: &str, frame: u32| out_dir.join(format!("{name}_{frame:04}.png"));
+    let image_names: &[&str] = match pass {
+        RenderPass::Beauty => &["beauty"],
+        RenderPass::Clay => &["clay"],
+        RenderPass::Both => &["beauty", "clay"],
+        RenderPass::Split => &["split"],
+        RenderPass::Timeline => &["timeline"],
+    };
+    require_separate_files((cfg.frame..=last).flat_map(|frame| {
+        let images = image_names.iter().map(move |name| image_path(name, frame));
+        images.chain(qa_json.map(|path| report_path(path, frame, frames)))
+    }))?;
     let scene = scene_id.build();
     let backend = CpuRayonBackend::new();
+    let mut written = HashMap::new();
 
     for frame in cfg.frame..=last {
         cfg.frame = frame;
         let t0 = Instant::now();
-        let out = try_render_dual(scene.as_ref(), &backend, cfg)?;
+        let out = try_render_with(scene.as_ref(), &backend, cfg, options)?;
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let qa = QaReport::evaluate(scene.name(), frame, &out);
         let report = qa_json.map(|path| report_path(path, frame, frames));
         if !qa.pass {
             if let Some(path) = report {
-                qa.save_json(path)?;
+                write_output(&mut written, &path, |path| qa.save_json(path))?;
             }
             return Err(io::Error::other(format!(
                 "QA failed for frame {frame}: {}",
@@ -272,26 +438,27 @@ fn cmd_render(args: &[String]) -> io::Result<()> {
             )));
         }
 
-        let path = |name: &str| out_dir.join(format!("{name}_{frame:04}.png"));
+        let mut save = |name: &str, image: &ImageBuffer| {
+            let path = image_path(name, frame);
+            write_output(&mut written, &path, |path| image.save_png(path))
+        };
         match pass {
-            RenderPass::Beauty => out.beauty.save_png(path("beauty"))?,
-            RenderPass::Clay => out.clay.save_png(path("clay"))?,
+            RenderPass::Beauty => save("beauty", &out.beauty)?,
+            RenderPass::Clay => save("clay", &out.clay)?,
             RenderPass::Both => {
-                out.beauty.save_png(path("beauty"))?;
-                out.clay.save_png(path("clay"))?;
+                save("beauty", &out.beauty)?;
+                save("clay", &out.clay)?;
             }
-            RenderPass::Split => {
-                try_compose_split(&out.beauty, &out.clay)?.save_png(path("split"))?
-            }
+            RenderPass::Split => save("split", &try_compose_split(&out.beauty, &out.clay)?)?,
             RenderPass::Timeline => {
                 let is_clay = schedule.as_ref().is_some_and(|s| s.is_clay_frame(frame));
                 let image = if is_clay { &out.clay } else { &out.beauty };
-                image.save_png(path("timeline"))?;
+                save("timeline", image)?;
             }
         }
         // A successful report must only be published after all requested PNGs flush.
         if let Some(path) = report {
-            qa.save_json(path)?;
+            write_output(&mut written, &path, |path| qa.save_json(path))?;
         }
         print_line(format_args!(
             "Rendered {} frame {frame:04} ({}x{}, {} spp) in {elapsed_ms:.1} ms | geo_hash={} | clay_max_chroma={} | pass={}",
