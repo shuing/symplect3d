@@ -17,7 +17,7 @@ use crate::math::portable::{exp, sin};
 use crate::math::{lerp, smoothstep, Aabb, Ray};
 use crate::render::{RenderConfig, SampleId, Scene, SceneFrame};
 use crate::sdf::{
-    lanes_of, soft_shadow, sphere_trace, sphere_trace_batch, Hit, SdfBatch, SdfSample,
+    lanes_of, soft_shadow, sphere_trace, sphere_trace_batch, Hit, SdfBatch, SdfLanes, SdfSample,
 };
 
 const SURF_POLE: u16 = 1;
@@ -413,10 +413,6 @@ impl WireCourse {
     }
 }
 
-const fn splat_id(surface_id: u16) -> Vec4 {
-    Vec4::splat(surface_id as f32)
-}
-
 /// The nearest shape so far at each of four points.
 struct Nearest {
     dist: Vec4,
@@ -431,7 +427,7 @@ impl Nearest {
     fn add<const SURFACE: u16>(&mut self, dist: Vec4) {
         let keep = self.dist.cmple(dist);
         self.dist = Vec4::select(keep, self.dist, dist);
-        self.surface_id = Vec4::select(keep, self.surface_id, const { splat_id(SURFACE) });
+        self.surface_id = Vec4::select(keep, self.surface_id, const { SdfBatch::id(SURFACE) });
         self.limit = self.limit.min(dist);
     }
 
@@ -599,7 +595,7 @@ impl PoleGeometry {
     /// [Self::eval_batch] at one point.
     fn eval_sdf(&self, p: Vec3) -> SdfSample {
         let sample = self.eval_batch(lanes_of([p; 4]));
-        SdfSample::new(sample.dist.x, sample.surface_id[0])
+        SdfSample::new(sample.dist.x, sample.surface_id.x as u16)
     }
 
     /// The nearest shape at each of four points. The skipped shapes are farther away than
@@ -623,7 +619,7 @@ impl PoleGeometry {
         let pole = tapered_pole(p, POLE);
         let mut res = Nearest {
             dist: pole,
-            surface_id: const { splat_id(SURF_POLE) },
+            surface_id: const { SdfBatch::id(SURF_POLE) },
             limit: limit.min(pole),
         };
 
@@ -694,8 +690,17 @@ impl PoleGeometry {
 
         SdfBatch {
             dist: res.dist,
-            surface_id: res.surface_id.to_array().map(|id| id as u16),
+            surface_id: res.surface_id,
         }
+    }
+}
+
+impl SdfLanes for PoleGeometry {
+    type Cache = ();
+
+    #[inline(always)]
+    fn sample(&self, p: Points, _: &mut ()) -> SdfBatch {
+        self.eval_batch(p)
     }
 }
 
@@ -948,7 +953,7 @@ impl SceneFrame for PoleFrame<'_> {
                 end,
                 TRACE_STEPS,
                 TRACE_EPSILON,
-                |p, _: &mut ()| self.geometry.eval_batch(p),
+                &self.geometry,
             );
             // Alone, each ray would stop at its own end.
             for (hit, (i, far)) in found.into_iter().zip(ends).take(count) {
@@ -1243,7 +1248,7 @@ mod tests {
             let pose = &poses[(i / 7) as usize % poses.len()];
             let batch = pose.eval_batch(lanes_of(points));
             for (lane, p) in points.into_iter().enumerate() {
-                let (dist, id) = (batch.dist[lane], batch.surface_id[lane]);
+                let (dist, id) = (batch.dist[lane], batch.surface_id[lane] as u16);
                 let expected = unculled(p, pose.sway);
                 assert_eq!(id, expected.surface_id, "{points:?} at {}", pose.sway);
                 assert!(
@@ -1538,7 +1543,7 @@ mod tests {
         // Not even past the bounds, where a ray would end.
         let misses = |frame: &PoleFrame, rays: &[Ray]| {
             let mut hits = vec![None; rays.len()];
-            let sdf = |p, _: &mut ()| frame.geometry.eval_batch(p);
+            let sdf = &frame.geometry;
             let (start, end, steps) = (TRACE_START, TRACE_END, TRACE_STEPS);
             sphere_trace_batch(rays, &mut hits, start, end, steps, TRACE_EPSILON, sdf);
             assert!(hits.iter().all(Option::is_none), "{hits:?} on {rays:?}");

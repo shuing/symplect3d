@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::env;
+use std::error::Error;
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
@@ -10,7 +11,7 @@ use std::io::{self, ErrorKind, Write};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use symplect3d::audio::{audio_frame_count, synthesize_wav};
 use symplect3d::backend::{ComputeBackend, CpuRayonBackend};
@@ -23,8 +24,11 @@ use symplect3d::render::{
 use symplect3d::scenes::BuiltinScene;
 
 use crate::device::is_windows_device;
+use crate::machine::Json;
 
 mod device;
+mod machine;
+mod output;
 
 /// Prints to stdout. A reader such as `head` may close the pipe early, which must
 /// not abort a render that still has frames to write.
@@ -40,10 +44,12 @@ fn print_usage() -> io::Result<()> {
         "symplect3d v{} — CUDA-independent procedural 3D physics & CGI renderer
 
 USAGE:
-  symplect3d info
+  symplect3d info [--json]
   symplect3d list-scenes
   symplect3d render [OPTIONS]
   symplect3d audio [OPTIONS]
+  symplect3d benchmark [OPTIONS]  Time small frames, and estimate the time of a planned one
+  symplect3d autotune [OPTIONS]   Find a good number of threads. This changes no setting
 
 RENDER OPTIONS:
   --scene <name>       sunset_pole_clouds (pole, default) | snow_shore_macro (shore)
@@ -63,11 +69,26 @@ RENDER OPTIONS:
   --motion <path.flo>  Exact motion of each pixel to the next frame (motion_NNNN.flo for
                        multiple frames), plus NAME_mask.png (255 visible, 128 hidden,
                        64 leaves the picture, 0 unknown) and NAME_ids.png (surface IDs)
+  --threads <n>        Worker threads (1..=4096, default RAYON_NUM_THREADS, or else one per CPU
+                       that the system or a container allows). The files do not depend on it
+  --progress           One line of JSON on stderr after each frame, with the time left
 
 AUDIO OPTIONS:
   --scene <name>       Same presets and default as render
   --duration <sec>     Positive finite duration in seconds (default 5.0)
   --out <path.wav>     48 kHz 24-bit stereo WAV (default ./out/ambience.wav)
+
+BENCHMARK AND AUTOTUNE OPTIONS:
+  --width <px>         Width of the small frames of both scenes (default 640)
+  --height <px>        Height of the small frames (default 360)
+  --runs <count>       Runs of each measurement (default 10). None starts after 30 s
+  --json <path>        Also write the results as JSON
+  --threads <n>        For benchmark only, as in render
+  --estimate <W,H,SPP> For benchmark only, size and samples of the planned frame
+                       (default 1920,1080,4)
+
+ALL COMMANDS:
+  --errors json        Print an error as one line of JSON on stderr, with a stable code
 
 EXIT CODES:
   0 success | 1 rendering, QA or I/O failure | 2 invalid arguments",
@@ -102,7 +123,8 @@ fn context(e: io::Error, what: impl fmt::Display) -> io::Error {
     io::Error::new(e.kind(), format!("{what}: {e}"))
 }
 
-/// Says which file an action failed on, unless the message already names the files.
+/// Says which file an action failed on, unless the message already names the files. Messages
+/// name files as the arguments do and never by a resolved path, because logs can be public.
 fn name_file(e: io::Error, action: &str, path: &Path) -> io::Error {
     // The messages of replace_file, write_target and same_file.
     let named = ["cannot replace ", "cannot check the output ", "outputs "];
@@ -114,40 +136,106 @@ fn name_file(e: io::Error, action: &str, path: &Path) -> io::Error {
     }
 }
 
-fn main() -> ExitCode {
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            let _ = writeln!(io::stderr(), "symplect3d: {e}");
-            if e.kind() == ErrorKind::InvalidInput {
-                ExitCode::from(2)
-            } else {
-                ExitCode::FAILURE
-            }
-        }
+/// Says that a picture is wrong, unlike other errors of the kind [ErrorKind::Other].
+#[derive(Debug)]
+struct QaFailure(String);
+
+impl fmt::Display for QaFailure {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(&self.0)
     }
 }
 
-fn run() -> io::Result<()> {
-    let args = env::args_os()
-        .skip(1)
+impl Error for QaFailure {}
+
+/// What programs can rely on, because messages may change.
+fn error_code(e: &io::Error) -> &'static str {
+    match e.kind() {
+        ErrorKind::InvalidInput => "invalid_arguments",
+        ErrorKind::InvalidData => "render_failed",
+        ErrorKind::OutOfMemory => "out_of_memory",
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded => "storage_full",
+        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => "permission_denied",
+        _ if e.get_ref().is_some_and(|inner| inner.is::<QaFailure>()) => "qa_failed",
+        _ => "io_error",
+    }
+}
+
+/// Prints one line of JSON to stderr, in one piece so that no other output splits it.
+fn print_event(kind: &str, fields: impl IntoIterator<Item = (&'static str, Json)>) {
+    let line = machine::report(kind, fields).line() + "\n";
+    let _ = io::stderr().write_all(line.as_bytes());
+}
+
+fn main() -> ExitCode {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    // Read before all else, so that it also applies to errors in the arguments.
+    let json = args.windows(2).any(|pair| pair == ["--errors", "json"]);
+    let Err(e) = run(args) else {
+        return ExitCode::SUCCESS;
+    };
+    let code = if e.kind() == ErrorKind::InvalidInput {
+        2
+    } else {
+        1
+    };
+    if json {
+        let fields = [
+            ("code", error_code(&e).into()),
+            ("message", e.to_string().as_str().into()),
+            ("exit_code", u32::from(code).into()),
+        ];
+        print_event("error", fields);
+    } else {
+        let _ = writeln!(io::stderr(), "symplect3d: {e}");
+    }
+    ExitCode::from(code)
+}
+
+fn run(args: Vec<OsString>) -> io::Result<()> {
+    let args = args
+        .into_iter()
         .map(|arg| {
             arg.into_string()
                 .map_err(|_| invalid("arguments must be valid UTF-8"))
         })
         .collect::<io::Result<Vec<_>>>()?;
-    let Some((command, options)) = args.split_first() else {
+    let mut args = args.iter().map(String::as_str);
+    let Some(command) = args.next() else {
         return print_usage();
     };
-    // Options come in pairs, so an even position always holds a flag.
-    let mut flags = options.iter().step_by(2);
-    if flags.any(|flag| flag == "--help" || flag == "-h") {
-        return print_usage();
+    // Whether the only option without a value is there. All others come in pairs.
+    let mut switch = false;
+    let mut options = Vec::new();
+    while let Some(flag) = args.next() {
+        match (command, flag) {
+            (_, "--help" | "-h") => return print_usage(),
+            ("info", "--json") | ("render", "--progress") => switch = true,
+            // Only `main` needs it.
+            (_, "--errors") => match args.next() {
+                Some("json") => {}
+                Some(other) => {
+                    return Err(invalid(format!("--errors expects json, got {other:?}")))
+                }
+                None => return Err(invalid("missing value for --errors")),
+            },
+            _ => options.extend([flag].into_iter().chain(args.next())),
+        }
     }
-    match command.as_str() {
+    let options = options.as_slice();
+    match command {
         "-h" | "--help" | "help" => print_usage()?,
         "-V" | "--version" => print_line(format_args!("symplect3d {}", env!("CARGO_PKG_VERSION")))?,
+        "info" if switch && options.is_empty() => {
+            start_threads(None)?;
+            print_line(format_args!("{}", machine::info()))?;
+        }
+        "info" if switch => {
+            let message = "info --json prints to standard output and takes no other options";
+            return Err(invalid(message));
+        }
         "info" if options.is_empty() => {
+            start_threads(None)?;
             let caps = CpuRayonBackend::new().capabilities();
             let names: Vec<_> = BuiltinScene::all().iter().map(BuiltinScene::name).collect();
             print_line(format_args!("symplect3d v{}", env!("CARGO_PKG_VERSION")))?;
@@ -165,22 +253,18 @@ fn run() -> io::Result<()> {
             }
         }
         "info" | "list-scenes" => return Err(invalid(format!("{command} takes no options"))),
-        "render" => cmd_render(options)?,
+        "render" => cmd_render(options, switch)?,
         "audio" => cmd_audio(options)?,
+        "benchmark" | "autotune" => cmd_measure(command, options)?,
         other => return Err(invalid(format!("unknown subcommand {other:?}, try --help"))),
     }
     Ok(())
 }
 
-fn option_values(args: &[String]) -> impl Iterator<Item = io::Result<(&str, &str)>> {
-    args.chunks(2).map(|pair| {
-        let flag = pair[0].as_str();
-        match pair.get(1) {
-            Some(value) if !value.is_empty() && !value.starts_with("--") => {
-                Ok((flag, value.as_str()))
-            }
-            _ => Err(invalid(format!("missing value for {flag}"))),
-        }
+fn option_values<'a>(args: &'a [&'a str]) -> impl Iterator<Item = io::Result<(&'a str, &'a str)>> {
+    args.chunks(2).map(|pair| match *pair {
+        [flag, value] if !value.is_empty() && !value.starts_with("--") => Ok((flag, value)),
+        _ => Err(invalid(format!("missing value for {}", pair[0]))),
     })
 }
 
@@ -194,17 +278,46 @@ fn parse_uint(flag: &str, value: &str) -> io::Result<u32> {
         .map_err(|_| invalid(format!("{flag} expects an unsigned integer, got {value:?}")))
 }
 
-fn parse_region(value: &str) -> io::Result<Region> {
-    let numbers: Result<Vec<u32>, _> = value.split(',').map(str::parse).collect();
-    match numbers.as_deref() {
-        Ok(&[x, y, width, height]) => Ok(Region {
-            x,
-            y,
-            width,
-            height,
-        }),
-        _ => Err(invalid(format!("--region expects X,Y,W,H, got {value:?}"))),
+fn parse_count(flag: &str, value: &str) -> io::Result<u32> {
+    match parse_uint(flag, value)? {
+        0 => Err(invalid(format!("{flag} must be positive"))),
+        count => Ok(count),
     }
+}
+
+/// A generous limit. Systems refuse too many threads only after they have started thousands of
+/// them, and Rayon quietly lowers a number above its own limit.
+fn max_threads() -> usize {
+    rayon::max_num_threads().min(4096)
+}
+
+fn parse_threads(flag: &str, value: &str) -> io::Result<usize> {
+    let most = max_threads();
+    let threads = value.parse::<usize>().ok();
+    threads.filter(|n| (1..=most).contains(n)).ok_or_else(|| {
+        invalid(format!(
+            "{flag} expects a number from 1 to {most}, got {value:?}"
+        ))
+    })
+}
+
+/// Parses as many numbers as `names` has, for example `X,Y`.
+fn parse_list<const N: usize>(flag: &str, names: &str, value: &str) -> io::Result<[u32; N]> {
+    let numbers: Result<Vec<u32>, _> = value.split(',').map(str::parse).collect();
+    numbers
+        .ok()
+        .and_then(|numbers| numbers.try_into().ok())
+        .ok_or_else(|| invalid(format!("{flag} expects {names}, got {value:?}")))
+}
+
+fn parse_region(value: &str) -> io::Result<Region> {
+    let [x, y, width, height] = parse_list("--region", "X,Y,W,H", value)?;
+    Ok(Region {
+        x,
+        y,
+        width,
+        height,
+    })
 }
 
 /// The part of the frame interval that the shutter stays open, from its angle.
@@ -373,7 +486,33 @@ fn write_output(
     Ok(())
 }
 
-fn cmd_render(args: &[String]) -> io::Result<()> {
+fn cannot_start(threads: impl fmt::Display, e: rayon::ThreadPoolBuildError) -> io::Error {
+    io::Error::other(format!("cannot start {threads} threads: {e}"))
+}
+
+/// Starts the worker threads, by default as many as Rayon chooses. This has to come before the
+/// first use of Rayon, which would start them as well, but panic if the system refuses.
+fn start_threads(threads: Option<usize>) -> io::Result<()> {
+    if threads.is_none() {
+        // Rayon reads the variable in the same way, and ignores what is not a number.
+        let wanted = env::var("RAYON_NUM_THREADS").ok();
+        let wanted = wanted.and_then(|n| n.parse::<usize>().ok()).unwrap_or(0);
+        let most = max_threads();
+        if wanted > most {
+            return Err(io::Error::other(format!(
+                "RAYON_NUM_THREADS must be at most {most}, got {wanted}"
+            )));
+        }
+    }
+    // Rayon takes 0 for its default.
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads.unwrap_or(0));
+    pool.build_global().map_err(|e| match threads {
+        Some(threads) => cannot_start(threads, e),
+        None => cannot_start("the worker", e),
+    })
+}
+
+fn cmd_render(args: &[&str], progress: bool) -> io::Result<()> {
     let mut scene_id = BuiltinScene::SunsetPoleClouds;
     let mut pass = RenderPass::Both;
     let mut cfg = RenderConfig {
@@ -387,6 +526,7 @@ fn cmd_render(args: &[String]) -> io::Result<()> {
     let mut out_dir = Path::new("out");
     let mut qa_json = None;
     let mut motion = None;
+    let mut threads = None;
     let mut options = RenderOptions::default();
 
     for pair in option_values(args) {
@@ -414,6 +554,7 @@ fn cmd_render(args: &[String]) -> io::Result<()> {
             "--motion" => motion = Some(Path::new(val)),
             "--region" => options = options.region(parse_region(val)?),
             "--shutter" => options = options.shutter(parse_shutter(val)?),
+            "--threads" => threads = Some(parse_threads(flag, val)?),
             _ => return Err(invalid(format!("unknown render option {flag:?}"))),
         }
     }
@@ -480,11 +621,14 @@ fn cmd_render(args: &[String]) -> io::Result<()> {
             .chain(motion.into_iter().flatten())
             .chain(qa_json.map(|path| report_path(path, frame, frames)))
     }))?;
+    start_threads(threads)?;
     let scene = scene_id.build();
     let backend = CpuRayonBackend::new();
     let mut written = HashMap::new();
+    let first = cfg.frame;
+    let start = Instant::now();
 
-    for frame in cfg.frame..=last {
+    for frame in first..=last {
         cfg.frame = frame;
         let t0 = Instant::now();
         let out = try_render_with(scene.as_ref(), &backend, cfg, options)
@@ -529,8 +673,30 @@ fn cmd_render(args: &[String]) -> io::Result<()> {
             "Rendered {} frame {frame:04} ({}x{}, {} spp) in {elapsed_ms:.1} ms | geo_hash={} | clay_max_chroma={} | pass={}",
             scene.name(), cfg.width, cfg.height, cfg.samples, qa.geometry_hash_hex, qa.clay_max_chroma_diff, qa.pass
         ))?;
+        if progress {
+            print_progress(frame, frame - first + 1, frames, start.elapsed());
+        }
     }
     Ok(())
+}
+
+/// Assumes that the other frames take as long as the finished ones on average.
+fn print_progress(frame: u32, done: u32, frames: u32, elapsed: Duration) {
+    let seconds = elapsed.as_secs_f64();
+    let left = seconds / f64::from(done) * f64::from(frames - done);
+    let fields = [
+        ("frame", frame.into()),
+        ("done", done.into()),
+        ("frames", frames.into()),
+        (
+            "share",
+            Json::number(f64::from(done) / f64::from(frames), 4),
+        ),
+        ("seconds", Json::number(seconds, 3)),
+        ("seconds_left", Json::number(left, 3)),
+        ("threads", rayon::current_num_threads().into()),
+    ];
+    print_event("progress", fields);
 }
 
 /// Which pixels of a frame go into an image.
@@ -623,14 +789,14 @@ fn qa_failure(qa: &QaReport, report: Option<&Path>) -> io::Error {
     let report = report.map_or_else(String::new, |path| {
         format!(", report in {}", path.display())
     });
-    io::Error::other(format!(
+    io::Error::other(QaFailure(format!(
         "frame {:04}: QA failed, no PNG was written{report}: {}",
         qa.frame,
         qa.to_json()
-    ))
+    )))
 }
 
-fn cmd_audio(args: &[String]) -> io::Result<()> {
+fn cmd_audio(args: &[&str]) -> io::Result<()> {
     let mut scene = BuiltinScene::SunsetPoleClouds;
     let mut duration = 5.0;
     let mut path = Path::new("out/ambience.wav");
@@ -653,6 +819,69 @@ fn cmd_audio(args: &[String]) -> io::Result<()> {
         scene.name(), metrics.sample_rate, metrics.bit_depth, metrics.channels,
         t0.elapsed().as_secs_f64() * 1000.0, metrics.rms_dbfs, metrics.peak_dbfs, path.display()
     ))
+}
+
+/// `benchmark` and `autotune`.
+fn cmd_measure(command: &str, args: &[&str]) -> io::Result<()> {
+    let is_benchmark = command == "benchmark";
+    let mut cfg = RenderConfig {
+        width: 640,
+        height: 360,
+        frame: 0,
+        fps: 30,
+        samples: 1,
+    };
+    let mut planned = [1920, 1080, 4];
+    let mut runs = 10;
+    let mut threads = None;
+    let mut json = None;
+    for pair in option_values(args) {
+        let (flag, val) = pair?;
+        match flag {
+            "--width" => cfg.width = parse_uint(flag, val)?,
+            "--height" => cfg.height = parse_uint(flag, val)?,
+            "--runs" => runs = parse_count(flag, val)?,
+            "--json" => json = Some(Path::new(val)),
+            "--threads" if is_benchmark => threads = Some(parse_threads(flag, val)?),
+            "--estimate" if is_benchmark => planned = parse_list(flag, "W,H,SPP", val)?,
+            _ => return Err(invalid(format!("unknown {command} option {flag:?}"))),
+        }
+    }
+    cfg.validate()?;
+    let [width, height, samples] = planned;
+    let planned = RenderConfig {
+        width,
+        height,
+        samples,
+        ..cfg
+    };
+    if is_benchmark {
+        planned.validate().map_err(|e| context(e, "--estimate"))?;
+        machine::twice(cfg)
+            .validate()
+            .map_err(|e| context(e, "twice the size of the small frame"))?;
+    }
+    if let Some(path) = json {
+        if path.file_name().is_none() || path.is_dir() {
+            return Err(invalid(format!(
+                "--json requires a filename, got directory {}",
+                path.display()
+            )));
+        }
+        create_parent(path)?;
+    }
+    let report = if is_benchmark {
+        start_threads(threads)?;
+        machine::benchmark(cfg, planned, runs)?
+    } else {
+        // It starts its own threads.
+        machine::autotune(cfg, runs)?
+    };
+    if let Some(path) = json {
+        output::replace_file(path, |file| writeln!(file, "{report}"))
+            .map_err(|e| name_file(e, "write", path))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -681,6 +910,56 @@ mod tests {
         let shared = name_file(same_file(path, path), "write", path);
         assert_eq!(shared.kind(), ErrorKind::InvalidInput);
         assert!(shared.to_string().starts_with("outputs "), "{shared}");
+    }
+
+    #[test]
+    fn a_number_of_threads_has_limits() {
+        for (value, threads) in [("1", 1), ("08", 8), ("4096", 4096)] {
+            assert_eq!(parse_threads("--threads", value).unwrap(), threads);
+        }
+        // The last two are 2 with 32 and with 64 bits.
+        for value in [
+            "0",
+            "-1",
+            "1.5",
+            "two",
+            "",
+            "4097",
+            "4294967298",
+            "18446744073709551618",
+        ] {
+            let e = parse_threads("--threads", value).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::InvalidInput);
+            let message = format!("--threads expects a number from 1 to 4096, got {value:?}");
+            assert_eq!(e.to_string(), message);
+        }
+    }
+
+    #[test]
+    fn errors_have_codes() {
+        let expected = [
+            (ErrorKind::InvalidInput, "invalid_arguments"),
+            (ErrorKind::InvalidData, "render_failed"),
+            (ErrorKind::OutOfMemory, "out_of_memory"),
+            (ErrorKind::StorageFull, "storage_full"),
+            (ErrorKind::QuotaExceeded, "storage_full"),
+            (ErrorKind::PermissionDenied, "permission_denied"),
+            (ErrorKind::ReadOnlyFilesystem, "permission_denied"),
+            (ErrorKind::NotFound, "io_error"),
+            (ErrorKind::Other, "io_error"),
+        ];
+        for (kind, code) in expected {
+            // The code outlives the notes about the frame and the file.
+            let e = context(
+                name_file(kind.into(), "write", Path::new("a")),
+                "frame 0000",
+            );
+            assert_eq!(error_code(&e), code);
+        }
+        assert_eq!(
+            error_code(&io::Error::other(QaFailure("a".into()))),
+            "qa_failed"
+        );
     }
 
     #[test]
@@ -715,6 +994,7 @@ mod tests {
         };
         let error = publish(Some(report.clone()));
         assert_eq!(error.kind(), ErrorKind::Other);
+        assert_eq!(error_code(&error), "qa_failed");
         let start = format!(
             "frame 0007: QA failed, no PNG was written, report in {}: {{",
             report.display()
