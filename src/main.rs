@@ -1,6 +1,7 @@
 //! CLI binary for symplect3d.
 
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::env;
 use std::ffi::OsString;
 use std::fmt;
@@ -14,7 +15,8 @@ use symplect3d::audio::{audio_frame_count, synthesize_wav};
 use symplect3d::backend::{ComputeBackend, CpuRayonBackend};
 use symplect3d::qa::QaReport;
 use symplect3d::render::{
-    try_compose_split, try_render_dual, ImageBuffer, RenderConfig, RenderPass, TimelineSchedule,
+    try_compose_split, try_render_dual, DualRenderOutput, EncodedPng, RenderConfig, RenderPass,
+    TimelineSchedule,
 };
 use symplect3d::scenes::BuiltinScene;
 
@@ -426,45 +428,117 @@ fn cmd_render(args: &[String]) -> io::Result<()> {
         let out = try_render_dual(scene.as_ref(), &backend, cfg)
             .map_err(|e| context(e, format_args!("frame {frame:04}: cannot render")))?;
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        let qa = QaReport::evaluate(scene.name(), frame, &out);
-        let report = qa_json.map(|path| report_path(path, frame, frames));
-        if !qa.pass {
-            if let Some(path) = &report {
-                write_frame_output(&mut written, frame, path, |path| qa.save_json(path)).map_err(
-                    |e| io::Error::new(e.kind(), format!("{e} (QA failed for this frame)")),
-                )?;
-            }
-            return Err(qa_failure(&qa, report.as_deref()));
-        }
-
-        let mut save = |name: &str, image: &ImageBuffer| {
-            let path = image_path(name, frame);
-            write_frame_output(&mut written, frame, &path, |path| image.save_png(path))
-        };
-        match pass {
-            RenderPass::Beauty => save("beauty", &out.beauty)?,
-            RenderPass::Clay => save("clay", &out.clay)?,
-            RenderPass::Both => {
-                save("beauty", &out.beauty)?;
-                save("clay", &out.clay)?;
-            }
-            RenderPass::Split => save("split", &try_compose_split(&out.beauty, &out.clay)?)?,
+        let sources = match pass {
+            RenderPass::Beauty => vec![Source::Beauty],
+            RenderPass::Clay => vec![Source::Clay],
+            RenderPass::Both => vec![Source::Beauty, Source::Clay],
+            RenderPass::Split => vec![Source::Split],
             RenderPass::Timeline => {
                 let is_clay = schedule.as_ref().is_some_and(|s| s.is_clay_frame(frame));
-                let image = if is_clay { &out.clay } else { &out.beauty };
-                save("timeline", image)?;
+                vec![if is_clay {
+                    Source::Clay
+                } else {
+                    Source::Beauty
+                }]
             }
-        }
-        // A successful report must only be published after all requested PNGs flush.
-        if let Some(path) = report {
-            write_frame_output(&mut written, frame, &path, |path| qa.save_json(path))?;
-        }
+        };
+        let images = sources
+            .into_iter()
+            .zip(image_names)
+            .map(|(source, name)| (source, image_path(name, frame)))
+            .collect();
+        let finished = Frame {
+            scene: scene.name(),
+            index: frame,
+            out: &out,
+            images,
+            report: qa_json.map(|path| report_path(path, frame, frames)),
+        };
+        let qa = publish_frame(&backend, &mut written, finished)?;
         print_line(format_args!(
             "Rendered {} frame {frame:04} ({}x{}, {} spp) in {elapsed_ms:.1} ms | geo_hash={} | clay_max_chroma={} | pass={}",
             scene.name(), cfg.width, cfg.height, cfg.samples, qa.geometry_hash_hex, qa.clay_max_chroma_diff, qa.pass
         ))?;
     }
     Ok(())
+}
+
+/// Which pixels of a frame go into an image.
+#[derive(Clone, Copy)]
+enum Source {
+    Beauty,
+    Clay,
+    Split,
+}
+
+impl Source {
+    fn encode(self, out: &DualRenderOutput) -> io::Result<EncodedPng> {
+        match self {
+            Self::Beauty => out.beauty.encode_png(),
+            Self::Clay => out.clay.encode_png(),
+            Self::Split => try_compose_split(&out.beauty, &out.clay)?.encode_png(),
+        }
+    }
+}
+
+/// A rendered frame and the files to make of it.
+struct Frame<'a> {
+    scene: &'a str,
+    index: u32,
+    out: &'a DualRenderOutput,
+    images: Vec<(Source, PathBuf)>,
+    report: Option<PathBuf>,
+}
+
+/// Work on a finished frame. No job needs the result of another one.
+enum Job<'a> {
+    Check(&'a mut Option<QaReport>),
+    Compress(Source, &'a mut Option<io::Result<EncodedPng>>),
+}
+
+/// Checks and compresses a frame at the same time, then writes its files one after the other:
+/// no image before the QA has passed, and the report of a passed frame after all images.
+fn publish_frame(
+    backend: &impl ComputeBackend,
+    written: &mut HashMap<Target, PathBuf>,
+    frame: Frame,
+) -> io::Result<QaReport> {
+    let index = frame.index;
+    let mut qa = None;
+    let mut pngs: Vec<_> = frame.images.iter().map(|_| None).collect();
+    let mut jobs = vec![Job::Check(&mut qa)];
+    let compress = frame.images.iter().zip(&mut pngs);
+    jobs.extend(compress.map(|((source, _), png)| Job::Compress(*source, png)));
+    // No job fails here. An encoding error waits until its file is due.
+    let done: Result<(), Infallible> = backend.try_for_each_mut(&mut jobs, |_, job| {
+        match job {
+            Job::Check(qa) => **qa = Some(QaReport::evaluate(frame.scene, index, frame.out)),
+            Job::Compress(source, png) => **png = Some(source.encode(frame.out)),
+        }
+        Ok(())
+    });
+    if let Err(never) = done {
+        match never {}
+    }
+    drop(jobs);
+    let qa = qa.expect("the backend runs every job");
+
+    if !qa.pass {
+        if let Some(path) = &frame.report {
+            write_frame_output(written, index, path, |path| qa.save_json(path))
+                .map_err(|e| io::Error::new(e.kind(), format!("{e} (QA failed for this frame)")))?;
+        }
+        return Err(qa_failure(&qa, frame.report.as_deref()));
+    }
+    for ((_, path), png) in frame.images.iter().zip(pngs) {
+        let png = png.expect("the backend runs every job");
+        write_frame_output(written, index, path, |path| png?.save(path))?;
+    }
+    // A successful report must only be published after all requested PNGs flush.
+    if let Some(path) = &frame.report {
+        write_frame_output(written, index, path, |path| qa.save_json(path))?;
+    }
+    Ok(qa)
 }
 
 fn qa_failure(qa: &QaReport, report: Option<&Path>) -> io::Error {
@@ -506,6 +580,7 @@ fn cmd_audio(args: &[String]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use symplect3d::render::{hash_geometry, ImageBuffer, PixelGeometry};
 
     #[test]
     fn a_message_names_each_file_once_and_keeps_its_kind() {
@@ -528,5 +603,60 @@ mod tests {
         let shared = name_file(same_file(path, path), "write", path);
         assert_eq!(shared.kind(), ErrorKind::InvalidInput);
         assert!(shared.to_string().starts_with("outputs "), "{shared}");
+    }
+
+    #[test]
+    fn a_frame_that_fails_qa_writes_its_report_and_no_image() {
+        let name = format!("symplect3d-qa-{}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        fs::create_dir(&dir).unwrap();
+        let geometry = vec![PixelGeometry::default(); 2];
+        let mut out = DualRenderOutput {
+            beauty: ImageBuffer::new(2, 1),
+            clay: ImageBuffer::new(2, 1),
+            geometry_hash: hash_geometry(&geometry),
+            geometry,
+        };
+        // One tinted Clay pixel.
+        out.clay.rgb[0] = 1;
+        let report = dir.join("qa.json");
+        let publish = |report: Option<PathBuf>| {
+            let frame = Frame {
+                scene: "test",
+                index: 7,
+                out: &out,
+                images: vec![
+                    (Source::Beauty, dir.join("beauty.png")),
+                    (Source::Clay, dir.join("clay.png")),
+                ],
+                report,
+            };
+            let backend = CpuRayonBackend::new();
+            publish_frame(&backend, &mut HashMap::new(), frame).unwrap_err()
+        };
+        let error = publish(Some(report.clone()));
+        assert_eq!(error.kind(), ErrorKind::Other);
+        let start = format!(
+            "frame 0007: QA failed, no PNG was written, report in {}: {{",
+            report.display()
+        );
+        assert!(error.to_string().starts_with(&start), "{error}");
+        let json = fs::read_to_string(&report).unwrap();
+        assert!(json.contains("\"pass\": false"), "{json}");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+
+        let error = publish(None).to_string();
+        let start = "frame 0007: QA failed, no PNG was written: {";
+        assert!(error.starts_with(start), "{error}");
+
+        // A report that cannot be written does not hide the failed QA.
+        fs::remove_file(&report).unwrap();
+        fs::create_dir(&report).unwrap();
+        let error = publish(Some(report.clone())).to_string();
+        let start = format!("frame 0007: cannot write {}: ", report.display());
+        assert!(error.starts_with(&start), "{error}");
+        assert!(error.ends_with(" (QA failed for this frame)"), "{error}");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

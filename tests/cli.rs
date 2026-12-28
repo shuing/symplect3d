@@ -4,6 +4,8 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use symplect3d::render::ImageBuffer;
+
 struct Scratch(PathBuf);
 
 impl Scratch {
@@ -248,6 +250,71 @@ fn failed_png_write_does_not_publish_a_success_report() {
         1,
     );
     assert!(!dir.0.join("report.json").exists());
+}
+
+#[test]
+fn an_encoded_png_holds_the_bytes_of_save_png() {
+    let dir = Scratch::new();
+    let mut image = ImageBuffer::new(31, 7);
+    for (i, value) in image.rgb.iter_mut().enumerate() {
+        *value = (i * 37 % 251) as u8;
+    }
+    let encoded = image.encode_png().unwrap();
+    fs::write(dir.0.join("saved"), b"old").unwrap();
+    encoded.save(dir.0.join("encoded")).unwrap();
+    image.save_png(dir.0.join("saved")).unwrap();
+    assert_eq!(dir.read("encoded"), dir.read("saved"));
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+
+    let bytes = dir.read("encoded");
+    let mut reader = png::Decoder::new(bytes.as_slice()).read_info().unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut pixels).unwrap();
+    assert_eq!((info.width, info.height), (31, 7));
+    assert_eq!(info.color_type, png::ColorType::Rgb);
+    assert_eq!(pixels, image.rgb);
+
+    image.rgb.pop();
+    let error = image.encode_png().unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(image.save_png(dir.0.join("saved")).is_err());
+    assert_eq!(dir.read("saved"), bytes);
+}
+
+#[test]
+fn every_pass_writes_the_same_files_and_lines_at_any_thread_count() {
+    let results = ["1", "4"].map(|threads| {
+        let dir = Scratch::new();
+        let mut lines = String::new();
+        for pass in ["beauty", "clay", "both", "split", "timeline"] {
+            let line = format!(
+                "render --pass {pass} --width 24 --height 16 --frame 239 --frames 2 \
+                 --out {pass} --qa-json {pass}/qa.json"
+            );
+            let mut command = dir.command(&line.split_whitespace().collect::<Vec<_>>());
+            let output = command.env("RAYON_NUM_THREADS", threads).output().unwrap();
+            assert!(output.status.success());
+            for line in String::from_utf8(output.stdout).unwrap().lines() {
+                // All but the time.
+                let (before, rest) = line.split_once(" in ").unwrap();
+                let after = rest.split_once(" ms").unwrap().1;
+                lines += &format!("{before}{after}\n");
+            }
+        }
+        let mut files = Vec::new();
+        for pass in fs::read_dir(&dir.0).unwrap() {
+            for file in fs::read_dir(pass.unwrap().path()).unwrap() {
+                let path = file.unwrap().path();
+                let name = path.strip_prefix(&dir.0).unwrap().to_owned();
+                files.push((name, fs::read(path).unwrap()));
+            }
+        }
+        files.sort();
+        (lines, files)
+    });
+    // 2 frames of 6 images and 5 reports.
+    assert_eq!(results[0].1.len(), 22);
+    assert!(results[0] == results[1]);
 }
 
 /// The message of the platform for writing a file over a directory.
