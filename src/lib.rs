@@ -35,6 +35,7 @@ pub mod gpu;
 pub mod leaf;
 pub mod material;
 pub mod math;
+pub mod medium;
 mod output;
 pub mod qa;
 pub mod render;
