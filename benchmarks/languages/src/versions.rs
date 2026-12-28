@@ -53,10 +53,8 @@ pub fn all() -> Vec<Box<dyn Version>> {
         versions.push(Box::new(Wide::<Neon>("Rust NEON x4", PhantomData)));
         versions.push(Box::new(Wide::<Twice<Neon>>("Rust NEON x8", PhantomData)));
     }
-    for foreign in FOREIGN {
-        if foreign.features.split(',').all(has_feature) {
-            versions.push(Box::new(foreign));
-        }
+    for foreign in FOREIGN.iter().filter(|foreign| foreign.runs_here()) {
+        versions.push(Box::new(foreign));
     }
     versions
 }
@@ -261,10 +259,22 @@ pub struct Foreign {
 
 include!(concat!(env!("OUT_DIR"), "/foreign.rs"));
 
+impl Foreign {
+    /// Whether the processor has the features of these functions. None may be called without.
+    pub fn runs_here(&self) -> bool {
+        self.features.split(',').all(has_feature)
+    }
+}
+
+/// The most items for one call. C++ and ISPC add up to 16, their widest lanes, to indices of
+/// type `int`, which must not overflow.
+const MOST_ITEMS: usize = i32::MAX as usize - 16;
+
 /// The length of slices that the other languages take as a count.
 fn count(lengths: &[usize]) -> i32 {
     assert!(lengths.iter().all(|&length| length == lengths[0]));
-    lengths[0].try_into().expect("too many items for one call")
+    assert!(lengths[0] <= MOST_ITEMS, "too many items for one call");
+    lengths[0] as i32
 }
 
 // SAFETY of all calls below: `count` checks that the slices have the length passed along, the
@@ -323,5 +333,21 @@ impl Version for &Foreign {
         let count = count(&[out.len(), p[0].len(), p[1].len(), p[2].len()]);
         let p = p.map(<[f32]>::as_ptr);
         unsafe { self.density.unwrap()(cloud, p.as_ptr(), out.as_mut_ptr(), count) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_up_to_the_most() {
+        assert_eq!(count(&[MOST_ITEMS; 3]), i32::MAX - 16);
+    }
+
+    #[test]
+    #[should_panic(expected = "too many items")]
+    fn counts_no_more_than_that() {
+        count(&[MOST_ITEMS + 1]);
     }
 }

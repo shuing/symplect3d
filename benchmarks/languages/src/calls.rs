@@ -39,7 +39,7 @@ pub fn calls(scene: &SnowShoreMacroScene, rounds: usize) {
     const CALLS: usize = 1000;
     let functions: Vec<_> = FOREIGN
         .iter()
-        .filter(|foreign| !foreign.fused)
+        .filter(|foreign| !foreign.fused && foreign.runs_here())
         .filter_map(|foreign| Some((foreign.name, foreign.nothing?)))
         .collect();
     let empty = medians(rounds, functions.len() + 2, |i| {

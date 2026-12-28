@@ -98,6 +98,13 @@ def build(host, directory, *flags):
     return directory / host / "release" / f"symplect3d{suffix}"
 
 
+def refuse_links(*paths):
+    """Fail if an output is a symbolic link: writing through it would change another place."""
+    for path in paths:
+        if path.is_symlink():
+            raise Failed(f"{path} is a symbolic link. Remove it or choose another --out.")
+
+
 def train(binary, profdata, out, work):
     """Record what the instrumented binary executes. Return the path of the profile."""
     raw, profile = [], out / "symplect3d.profdata"
@@ -108,7 +115,9 @@ def train(binary, profdata, out, work):
             # The counters are not atomic: more threads would lose counts.
             output_of(binary, *options.split(), "--scene", scene, "--out", written,
                       LLVM_PROFILE_FILE=str(raw[-1]), RAYON_NUM_THREADS="1")
-    output_of(profdata, "merge", "-o", profile, *raw)
+    merged = work / profile.name
+    output_of(profdata, "merge", "-o", merged, *raw)
+    os.replace(merged, profile)  # All at once, and a link there is replaced, not followed.
     return profile
 
 
@@ -132,6 +141,13 @@ def compare(plain, optimized, runs, work):
     return json.loads(report.read_text(encoding="utf-8"))["results"]
 
 
+def cpu_change(old, new):
+    """The difference in CPU time. bench.py reports no CPU time of child processes on Windows."""
+    if old <= 0 or new <= 0:
+        return "not measured"
+    return f"{new / old - 1:+.1%}"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -146,15 +162,17 @@ def main():
         parser.error("--runs must be a positive integer")
     out = args.out.resolve()
     rustc = os.environ.get("RUSTC", "rustc")
+    result = None
     try:
+        # args.out, because resolve() follows the link that is to be found.
+        refuse_links(args.out, out / "plain", out / "instrumented", out / "symplect3d.profdata")
         version = output_of(rustc, "-vV")
         host = re.search(r"^host: (.+)$", version, re.M)[1]
         profdata = args.llvm_profdata or find_profdata(rustc, host, llvm_major(version))
         print(f"pgo: {version.splitlines()[0]}, {profdata}", flush=True)
         plain = build(host, out / "plain")
         result = out / plain.name
-        # Leave no binary of an earlier run behind if a step fails.
-        result.unlink(missing_ok=True)
+        refuse_links(result)
         with tempfile.TemporaryDirectory(dir=out) as tmp:
             work = Path(tmp)
             instrumented = build(host, out / "instrumented", "-Cprofile-generate")
@@ -162,13 +180,15 @@ def main():
             # In a new directory, because cargo does not notice a change inside the profile.
             optimized = build(host, work / "optimized", f"-Cprofile-use={profile}")
             rows = compare(plain, optimized, args.runs, work)
-            shutil.copy2(optimized, result)
+            os.replace(optimized, result)
     except (Failed, OSError) as error:
         print(f"pgo: {error}", file=sys.stderr)
+        if result and result.is_file() and not result.is_symlink():
+            print(f"pgo: {result} is still the result of an earlier run", file=sys.stderr)
         return 1
     for old, new in zip(rows[::2], rows[1::2]):
-        change = new["median_cpu_ms"] / old["median_cpu_ms"] - 1
-        print(f"{old['scene']:<20} {old['threads']} threads  CPU time {change:+.1%}")
+        change = cpu_change(old["median_cpu_ms"], new["median_cpu_ms"])
+        print(f"{old['scene']:<20} {old['threads']} threads  CPU time {change}")
     print(f"pgo: wrote {result}")
     return 0
 

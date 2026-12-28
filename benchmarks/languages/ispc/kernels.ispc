@@ -307,13 +307,18 @@ struct Cells3 {
 
 // No point lies in a cell at NaN.
 INLINE void forget(Cells2 cells[], uniform int octaves) {
-    for (uniform int i = 0; i < octaves; i++)
+    for (uniform int i = 0; i < octaves; i++) {
         cells[i].cx = NOT_A_NUMBER;
+        cells[i].cy = NOT_A_NUMBER;
+    }
 }
 
 INLINE void forget(Cells3 cells[], uniform int octaves) {
-    for (uniform int i = 0; i < octaves; i++)
+    for (uniform int i = 0; i < octaves; i++) {
         cells[i].cx = NOT_A_NUMBER;
+        cells[i].cy = NOT_A_NUMBER;
+        cells[i].cz = NOT_A_NUMBER;
+    }
 }
 
 INLINE bool inside(float v, float cell) { return abs(v - cell - 0.5f) < 0.5f; }
@@ -413,18 +418,36 @@ INLINE float fbm3_near(Cells3 cells[], uniform int octaves, float x, float y, fl
     return sum / norm;
 }
 
+// The unmasked functions above read every lane, so no group may run with some of its lanes off.
+// The exported functions run foreach over the whole groups only. In the group of the rest, the
+// last item repeats and only the real items are stored.
+
 export void NAME(noise_near)(const uniform float x[], const uniform float y[],
                              uniform float out[], uniform int count) {
     Cells2 cells[3];
     forget(cells, 3);
-    foreach (i = 0 ... count)
+    uniform int whole = count - count % programCount;
+    foreach (i = 0 ... whole)
         out[i] = fbm2_near(cells, 3, x[i], y[i]);
+    if (whole < count) {
+        int lane = min(whole + programIndex, count - 1);
+        float value = fbm2_near(cells, 3, x[lane], y[lane]);
+        if (whole + programIndex < count)
+            out[lane] = value;
+    }
 }
 
 export void NAME(noise_far)(const uniform float x[], const uniform float y[],
                             uniform float out[], uniform int count) {
-    foreach (i = 0 ... count)
+    uniform int whole = count - count % programCount;
+    foreach (i = 0 ... whole)
         out[i] = fbm2_far(x[i], y[i], 3);
+    if (whole < count) {
+        int lane = min(whole + programIndex, count - 1);
+        float value = fbm2_far(x[lane], y[lane], 3);
+        if (whole + programIndex < count)
+            out[lane] = value;
+    }
 }
 
 #define SNOW 10
@@ -576,32 +599,55 @@ export void NAME(march)(const uniform Waves *uniform waves, const uniform Ray ra
     }
 }
 
+// Moves one particle. `pos` and `vel` are its position and velocity, and `vel` becomes the next
+// velocity. Returns whether the next velocity and position are finite.
+INLINE bool drift(const uniform Air &air, const uniform Step &step, const float pos[3],
+                  float vel[3]) {
+    float x = pos[0] * air.scale - air.offset[0];
+    float y = pos[1] * air.scale - air.offset[1];
+    float z = pos[2] * air.scale - air.offset[2];
+    float gx = fbm3_far(x, y, z, 2) * 2.0f - 1.0f;
+    float gy = fbm3_far(x + 11.3f, y + 4.7f, z + -8.1f, 2) * 2.0f - 1.0f;
+    float gz = fbm3_far(x + -5.2f, y + 17.1f, z + 3.4f, 2) * 2.0f - 1.0f;
+    float wx = air.velocity[0] + gx * air.turbulence;
+    float wy = air.velocity[1] + (gy * 0.35f) * air.turbulence;
+    float wz = air.velocity[2] + gz * air.turbulence;
+    float vx = vel[0], vy = vel[1], vz = vel[2];
+    vx = vx + (step.gravity[0] + (wx - vx) * step.drag) * step.dt;
+    vy = vy + (step.gravity[1] + (wy - vy) * step.drag) * step.dt;
+    vz = vz + (step.gravity[2] + (wz - vz) * step.drag) * step.dt;
+    vel[0] = vx;
+    vel[1] = vy;
+    vel[2] = vz;
+    return finite(vx) & finite(vy) & finite(vz) & finite(pos[0] + vx * step.dt) &
+           finite(pos[1] + vy * step.dt) & finite(pos[2] + vz * step.dt);
+}
+
 export uniform int NAME(particles)(const uniform Air *uniform air, const uniform Step *uniform step,
                                    const uniform float *uniform const uniform p[],
                                    const uniform float *uniform const uniform v[],
                                    uniform float *uniform const uniform next[],
                                    uniform int count) {
     bool ok = true;
-    foreach (i = 0 ... count) {
-        float px = p[0][i], py = p[1][i], pz = p[2][i];
-        float x = px * air->scale - air->offset[0];
-        float y = py * air->scale - air->offset[1];
-        float z = pz * air->scale - air->offset[2];
-        float gx = fbm3_far(x, y, z, 2) * 2.0f - 1.0f;
-        float gy = fbm3_far(x + 11.3f, y + 4.7f, z + -8.1f, 2) * 2.0f - 1.0f;
-        float gz = fbm3_far(x + -5.2f, y + 17.1f, z + 3.4f, 2) * 2.0f - 1.0f;
-        float wx = air->velocity[0] + gx * air->turbulence;
-        float wy = air->velocity[1] + (gy * 0.35f) * air->turbulence;
-        float wz = air->velocity[2] + gz * air->turbulence;
-        float vx = v[0][i], vy = v[1][i], vz = v[2][i];
-        vx = vx + (step->gravity[0] + (wx - vx) * step->drag) * step->dt;
-        vy = vy + (step->gravity[1] + (wy - vy) * step->drag) * step->dt;
-        vz = vz + (step->gravity[2] + (wz - vz) * step->drag) * step->dt;
-        ok = ok & finite(vx) & finite(vy) & finite(vz) & finite(px + vx * step->dt) &
-             finite(py + vy * step->dt) & finite(pz + vz * step->dt);
-        next[0][i] = vx;
-        next[1][i] = vy;
-        next[2][i] = vz;
+    uniform int whole = count - count % programCount;
+    foreach (i = 0 ... whole) {
+        float pos[3] = {p[0][i], p[1][i], p[2][i]};
+        float vel[3] = {v[0][i], v[1][i], v[2][i]};
+        ok = ok & drift(*air, *step, pos, vel);
+        next[0][i] = vel[0];
+        next[1][i] = vel[1];
+        next[2][i] = vel[2];
+    }
+    if (whole < count) {
+        int lane = min(whole + programIndex, count - 1);
+        float pos[3] = {p[0][lane], p[1][lane], p[2][lane]};
+        float vel[3] = {v[0][lane], v[1][lane], v[2][lane]};
+        ok = ok & drift(*air, *step, pos, vel);
+        if (whole + programIndex < count) {
+            next[0][lane] = vel[0];
+            next[1][lane] = vel[1];
+            next[2][lane] = vel[2];
+        }
     }
     return every(ok) ? 1 : 0;
 }
@@ -651,9 +697,17 @@ export void NAME(density)(const uniform Cloud *uniform cloud,
         forget(noise[i].body, 4);
         forget(noise[i].detail, 2);
     }
-    foreach (i = 0 ... count) {
+    uniform int whole = count - count % programCount;
+    foreach (i = 0 ... whole) {
         uniform int group = extract(i, 0) / programCount;
         out[i] = density_at(*cloud, p[0][i], p[1][i], p[2][i], noise[group % GROUPS]);
+    }
+    if (whole < count) {
+        int lane = min(whole + programIndex, count - 1);
+        uniform int group = whole / programCount;
+        float value = density_at(*cloud, p[0][lane], p[1][lane], p[2][lane], noise[group % GROUPS]);
+        if (whole + programIndex < count)
+            out[lane] = value;
     }
 }
 
