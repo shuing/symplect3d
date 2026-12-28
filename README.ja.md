@@ -145,7 +145,7 @@ cargo run --release --example motion_blur -- out/motion_blur
 
 <p><img src="docs/images/examples/shishi-odoshi.jpg" width="100%" alt="水が竹筒に注ぎ、石の鉢と石が草地に置かれたししおどし。"></p>
 
-水の流れ込みが最も強いコマを描き、打音の WAV ファイルも書き出します。
+竹筒から流れ出る水が最も多いコマを描き、打音の WAV ファイルも書き出します。
 
 ```bash
 cargo run --release --example shishi_odoshi -- 20 1280 720 4 out/shishi_odoshi
