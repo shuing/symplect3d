@@ -576,6 +576,19 @@ impl<const OCTAVES: usize> Fbm2Table<OCTAVES> {
     }
 }
 
+/// Whether a [Vec4] comparison holds in any lane.
+#[inline]
+pub(crate) fn any(mask: BVec4A) -> bool {
+    if cfg!(target_arch = "aarch64") {
+        // Without a bitmask instruction, `mask.any()` narrows the lanes in several steps.
+        const SET: Vec4 = Vec4::from_array([f32::from_bits(u32::MAX); 4]);
+        let lanes = Vec4::select(mask, SET, Vec4::ZERO).to_array();
+        lanes.map(f32::to_bits) != [0; 4]
+    } else {
+        mask.any()
+    }
+}
+
 /// The lanes whose bits are set in the bitmask of a [Vec4] comparison.
 #[inline]
 pub(crate) fn lanes_in(mask: u32) -> impl Iterator<Item = usize> {
