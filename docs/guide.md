@@ -401,7 +401,11 @@ Stages 5 and 7 come out of one call. It traces each sample once and hands the sa
 A ray asks how far away the nearest surface is, and may safely walk that far. It repeats this until the distance is almost zero.
 
 ```math
-t_{i+1} = t_i + \max\left(d_i,\ \tfrac{1}{2}\tau_i\right), \qquad \tau_i = \varepsilon\,(1 + 0.015\,t_i), \qquad \text{hit when } d_i \lt \tau_i
+\begin{aligned}
+t_{i+1} &= t_i + \max\left(d_i,\ \tfrac{1}{2}\tau_i\right) \\
+\tau_i &= \varepsilon\,(1 + 0.015\,t_i) \\
+\text{hit when}\quad d_i &\lt \tau_i
+\end{aligned}
 ```
 
 $`d_i`$: distance at step $`i`$. $`t_i`$: length walked so far. $`\varepsilon`$: tolerance, which grows with $`t_i`$ because a pixel covers more of a distant surface.
@@ -428,7 +432,10 @@ $`\mathbf k_j`$: the corners $`(1,-1,-1)`$, $`(-1,-1,1)`$, $`(-1,1,-1)`$ and $`(
 Two shapes flow into each other like drops of water. $`k`$ sets how far apart they begin to notice each other.
 
 ```math
-h = \frac{1}{2} + \frac{d_2 - d_1}{2k}, \qquad d = (1-h)\,d_2 + h\,d_1 - k\,h\,(1-h) \qquad (|d_2 - d_1| \lt k)
+\begin{aligned}
+h &= \frac{1}{2} + \frac{d_2 - d_1}{2k} \qquad (|d_2 - d_1| \lt k) \\
+d &= (1-h)\,d_2 + h\,d_1 - k\,h\,(1-h)
+\end{aligned}
 ```
 
 $`d_1, d_2`$: the two distances. Outside the band $`|d_2-d_1| \lt k`$ the result is the smaller of the two. Where they are equal, the surface swells by $`k/4`$.
@@ -447,7 +454,10 @@ $`d_1, d_2`$: the two distances. Outside the band $`|d_2-d_1| \lt k`$ the result
 On its way to the sun, a ray remembers how narrowly it slipped past an obstacle. A narrow miss gives half-shadow.
 
 ```math
-s = \min\left(1,\ \min_i \frac{k\,h_i}{t_i}\right), \qquad t_{i+1} = t_i + \mathrm{clamp}(h_i,\ \Delta_{\min},\ 0.3\,t_{\max})
+\begin{aligned}
+s &= \min\left(1,\ \min_i \frac{k\,h_i}{t_i}\right) \\
+t_{i+1} &= t_i + \mathrm{clamp}(h_i,\ \Delta_{\min},\ 0.3\,t_{\max})
+\end{aligned}
 ```
 
 $`h_i`$: distance to the scene at length $`t_i`$. $`k`$: sharpness. $`\Delta_{\min}=\min(t_{\max}/250,\,0.02)`$. A ray closer than $`\min(t_{\max}/50000,\,10^{-4})`$ counts as blocked and returns 0.
@@ -466,7 +476,10 @@ $`h_i`$: distance to the scene at length $`t_i`$. $`k`$: sharpness. $`\Delta_{\m
 A cloud is noise with everything thin removed. Coarse noise gives the body, a height profile gives the flat base and the round top, and finer noise eats into the edges.
 
 ```math
-F_n(\mathbf p) = \frac{\sum_{i=0}^{n-1} 2^{-i}\, N(\mathbf p_i)}{\sum_{i=0}^{n-1} 2^{-i}}, \qquad \mathbf p_{i+1} = 2.03\,\mathbf p_i + (13.7,\,-7.3,\,5.1)
+\begin{aligned}
+F_n(\mathbf p) &= \frac{\sum_{i=0}^{n-1} 2^{-i}\, N(\mathbf p_i)}{\sum_{i=0}^{n-1} 2^{-i}} \\
+\mathbf p_{i+1} &= 2.03\,\mathbf p_i + (13.7,\,-7.3,\,5.1)
+\end{aligned}
 ```
 
 $`N`$: smooth random values between 0 and 1 on a lattice, `value_noise3`. Each octave is about twice as fine and half as strong.
@@ -474,7 +487,8 @@ $`N`$: smooth random values between 0 and 1 on a lattice, `value_noise3`. Each o
 ```math
 \begin{aligned}
 P(h) &= S(0,\,0.18,\,h)\,\bigl(1 - S(0.62,\,1,\,h)\bigr) \\
-b &= F_4(\mathbf q)\,P(h) - (1 - c), \qquad \mathbf q = 0.018\,(\mathbf p - 0.65\,t\,\mathbf w) \\
+\mathbf q &= 0.018\,(\mathbf p - 0.65\,t\,\mathbf w) \\
+b &= F_4(\mathbf q)\,P(h) - (1 - c) \\
 r &= b - 0.18\,\bigl(1 - F_2(2.7\,\mathbf q + (0,\,0.03\,t,\,0))\bigr) \\
 \rho &= \mathrm{clamp}(\sigma r,\ 0,\ 1.5)
 \end{aligned}
@@ -496,7 +510,11 @@ $`h`$: height within the layer from 0 to 1. $`S`$: `smoothstep`. $`c`$: coverage
 The water is a sum: one long swell, one shorter swell that crosses it, and noise for the ripples. It is not a fluid simulation, so it cannot break.
 
 ```math
-\frac{y}{A} = 0.65 \sin(k\,\mathbf d\cdot\mathbf x + \varphi) + 0.25 \sin(1.65\,k\,\mathbf d'\cdot\mathbf x + 1.25\,\varphi) + 0.35\left(F_3(1.4\,\mathbf x - 0.6\,t\,\mathbf d) - \tfrac{1}{2}\right)
+\begin{aligned}
+\frac{y}{A} = {} & 0.65 \sin(k\,\mathbf d\cdot\mathbf x + \varphi) \\
+& + 0.25 \sin(1.65\,k\,\mathbf d'\cdot\mathbf x + 1.25\,\varphi) \\
+& + 0.35\left(F_3(1.4\,\mathbf x - 0.6\,t\,\mathbf d) - \tfrac{1}{2}\right)
+\end{aligned}
 ```
 
 $`A`$: amplitude. $`k=2\pi/\lambda`$: wave number. $`\varphi = k\,s\,t`$: phase at speed $`s`$. $`\mathbf d`$: direction. $`\mathbf d'`$: the same direction turned by about 31°. $`F_3`$: the 2D noise `fbm2` with three octaves. Foam is the product of a threshold on the main swell and a threshold on another noise.
@@ -515,7 +533,10 @@ $`A`$: amplitude. $`k=2\pi/\lambda`$: wave number. $`\varphi = k\,s\,t`$: phase 
 A simulation walks through time in small steps. If it updates the speed first and moves with the new speed, a swinging weight keeps swinging. With the old speed, it gains energy at every step.
 
 ```math
-\mathbf v_{n+1} = \mathbf v_n + \mathbf a(\mathbf p_n, \mathbf v_n)\,\Delta t, \qquad \mathbf p_{n+1} = \mathbf p_n + \mathbf v_{n+1}\,\Delta t
+\begin{aligned}
+\mathbf v_{n+1} &= \mathbf v_n + \mathbf a(\mathbf p_n, \mathbf v_n)\,\Delta t \\
+\mathbf p_{n+1} &= \mathbf p_n + \mathbf v_{n+1}\,\Delta t
+\end{aligned}
 ```
 
 $`\mathbf p, \mathbf v`$: position and velocity. $`\mathbf a`$: acceleration. $`\Delta t`$: time step.
@@ -538,7 +559,11 @@ This holds for `step_with` and a force without drag. `ParticleField::step` adds 
 Cloth is a net of yarns that refuse to change their length. Every small step first lets the net fall, then pulls each whole yarn back into shape at once.
 
 ```math
-\bigl((1+\gamma)\,J W J^{\mathsf T} + \tilde\alpha\bigr)\,\lambda = -\bigl(C + \gamma\,J\,(\mathbf x - \mathbf x_{\text{old}})\bigr), \qquad \Delta\mathbf x = W J^{\mathsf T} \lambda, \qquad \tilde\alpha = \frac{\alpha}{\Delta t^2}
+\begin{aligned}
+& \bigl((1+\gamma)\,J W J^{\mathsf T} + \tilde\alpha\bigr)\,\lambda \\
+& \qquad = -\bigl(C + \gamma\,J\,(\mathbf x - \mathbf x_{\text{old}})\bigr) \\
+& \Delta\mathbf x = W J^{\mathsf T} \lambda, \qquad \tilde\alpha = \frac{\alpha}{\Delta t^2}
+\end{aligned}
 ```
 
 $`C`$: how much too long each segment is. $`J`$: its derivative with respect to the positions. $`W`$: inverse masses. $`\alpha`$: compliance, the inverse of stiffness. $`\gamma`$: damping. $`\lambda`$: tension.
@@ -559,7 +584,10 @@ This is XPBD, extended position-based dynamics. Along a yarn the matrix is tridi
 Light enters skin, wanders and leaves somewhere else. Red travels farthest, so the edge of a shadow on a finger glows red.
 
 ```math
-E(\cos\theta,\,\kappa) = \sum_{l} c_l\, R\!\left(\kappa\sqrt{l(l+1)}\right) P_l(\cos\theta), \qquad \max(0, x) = \sum_{l} c_l\, P_l(x)
+\begin{aligned}
+E(\cos\theta,\,\kappa) &= \sum_{l} c_l\, R\!\left(\kappa\sqrt{l(l+1)}\right) P_l(\cos\theta) \\
+\max(0, x) &= \sum_{l} c_l\, P_l(x)
+\end{aligned}
 ```
 
 $`\theta`$: angle between the normal and the light. $`\kappa`$: mean curvature. $`P_l`$: Legendre polynomials. $`R(k)`$: share of light that a flat stack of layers returns when the light varies with the spatial frequency $`k`$. The sum is computed up to $`l=128`$, and the rest is damped equally.
@@ -586,13 +614,20 @@ $`\mu_a`$: absorption. $`\mu_s'`$: reduced scattering. The figure compares a fla
 Water collects near the mouth until its weight wins. The tube tips, empties and falls back on the stone. The speed of that fall decides how loud and how bright the knock is.
 
 ```math
-I\,\dot\omega = g\,\bigl(M\cos\theta - \rho\,(X\cos\theta - Y\sin\theta)\bigr) - \text{losses}, \qquad \dot V = Q_{\text{in}} - \tfrac{1}{2} A \sqrt{g h}
+\begin{aligned}
+I\,\dot\omega = {} & g\,\bigl(M\cos\theta - \rho\,(X\cos\theta - Y\sin\theta)\bigr) \\
+& - \text{losses} \\
+\dot V = {} & Q_{\text{in}} - \tfrac{1}{2} A \sqrt{g h}
+\end{aligned}
 ```
 
 $`\theta, \omega`$: tilt and its speed. $`I`$: inertia of the tube and the water. $`M`$: mass moment of the tube about the hinge. $`X, Y`$: first moments of the water volume $`V`$. $`\rho`$: density of water. $`A`$: open cross-section above the lip. $`h`$: height of the water above the lip. The losses are the momentum carried by the water and dry friction in the hinge. A midpoint step advances the equations.
 
 ```math
-\delta = \left(\frac{5\,m v^2}{4K}\right)^{2/5}, \qquad T = 2.943\,\frac{\delta}{v}, \qquad s(t) = m v\,(1+e) \sum_i g_i\, e^{-6.908\,t/T_i} \sin(2\pi f_i t)
+\begin{aligned}
+\delta &= \left(\frac{5\,m v^2}{4K}\right)^{2/5}, \qquad T = 2.943\,\frac{\delta}{v} \\
+s(t) &= m v\,(1+e) \sum_i g_i\, e^{-6.908\,t/T_i} \sin(2\pi f_i t)
+\end{aligned}
 ```
 
 $`m, v`$: effective mass and speed at the contact. $`K`$: stiffness of a Hertz contact. $`\delta`$: depth of the dent. $`T`$: duration of the contact. $`e`$: restitution. $`f_i, T_i, g_i`$: frequency, 60 dB decay time and gain of each resonance. The formula for $`s`$ is for a very short blow. A longer contact is spread over $`T`$ and mutes the high resonances.
@@ -613,7 +648,11 @@ In the figure 0.1 L/s flow into `Tube::BAMBOO` while it is raised. It tips at ab
 A screen has a brightest white, a sunset does not. The curve bends bright light gently toward white instead of cutting it off, and color fades on the way.
 
 ```math
-y = \frac{x\,(2.51\,x + 0.03)}{x\,(2.43\,x + 0.59) + 0.14}, \qquad z = \min(u,\,0.94) + \frac{0.06\,e}{e + 0.06}, \quad e = \max(u - 0.94,\ 0)
+\begin{aligned}
+y &= \frac{x\,(2.51\,x + 0.03)}{x\,(2.43\,x + 0.59) + 0.14} \\
+e &= \max(u - 0.94,\ 0) \\
+z &= \min(u,\,0.94) + \frac{0.06\,e}{e + 0.06}
+\end{aligned}
 ```
 
 $`x`$: linear color after a matrix that mixes the channels slightly. $`u`$: $`y`$ after a second matrix that undoes most of the mixing. $`z`$: value for the sRGB encoding. The mixing is what lets a saturated light turn white. The curve is inspired by AgX and is not the AgX transform of other software. However bright the light, a pixel ends at about 252 of 255 before dither.
@@ -638,7 +677,10 @@ Clay uses a simpler curve on its single luminance $`L`$:
 A screen knows 256 levels per channel, and a smooth sky shows the steps between them. A little noise before rounding trades the steps for fine grain.
 
 ```math
-v = \mathrm{round}\bigl(255\,s + u_1 - u_2\bigr), \qquad p(x) = 1 - |x| \quad (|x| \le 1)
+\begin{aligned}
+v &= \mathrm{round}\bigl(255\,s + u_1 - u_2\bigr) \\
+p(x) &= 1 - |x| \quad (|x| \le 1)
+\end{aligned}
 ```
 
 $`s`$: encoded value from 0 to 1. $`u_1, u_2`$: two independent hashes of the pixel and the frame, uniform from 0 to 1. $`p`$: density of their difference, a triangle. All three channels get the same noise, so gray stays gray and Clay keeps `R == G == B`.

@@ -401,7 +401,11 @@ fn main() -> std::io::Result<()> {
 レイは「一番近い表面まであとどれだけか」を尋ね、その距離だけ安全に進みます。距離がほぼ 0 になるまで、これを繰り返します。
 
 ```math
-t_{i+1} = t_i + \max\left(d_i,\ \tfrac{1}{2}\tau_i\right), \qquad \tau_i = \varepsilon\,(1 + 0.015\,t_i), \qquad \text{hit when } d_i \lt \tau_i
+\begin{aligned}
+t_{i+1} &= t_i + \max\left(d_i,\ \tfrac{1}{2}\tau_i\right) \\
+\tau_i &= \varepsilon\,(1 + 0.015\,t_i) \\
+\text{hit when}\quad d_i &\lt \tau_i
+\end{aligned}
 ```
 
 $`d_i`$：$`i`$ 歩目での距離。$`t_i`$：それまでに進んだ長さ。$`\varepsilon`$：許容誤差。遠くの面ほど 1 画素が広い範囲を覆うため、$`t_i`$ とともに大きくします。
@@ -428,7 +432,10 @@ $`\mathbf k_j`$：4 つの頂点 $`(1,-1,-1)`$、$`(-1,-1,1)`$、$`(-1,1,-1)`$�
 2 つの形が、水滴のようにつながります。$`k`$ は、どれだけ離れていても互いに引き合うかを決めます。
 
 ```math
-h = \frac{1}{2} + \frac{d_2 - d_1}{2k}, \qquad d = (1-h)\,d_2 + h\,d_1 - k\,h\,(1-h) \qquad (|d_2 - d_1| \lt k)
+\begin{aligned}
+h &= \frac{1}{2} + \frac{d_2 - d_1}{2k} \qquad (|d_2 - d_1| \lt k) \\
+d &= (1-h)\,d_2 + h\,d_1 - k\,h\,(1-h)
+\end{aligned}
 ```
 
 $`d_1, d_2`$：2 つの形までの距離。$`|d_2-d_1| \lt k`$ の範囲の外では、小さい方をそのまま使います。2 つの距離が等しい所では、表面が $`k/4`$ だけ膨らみます。
@@ -447,7 +454,10 @@ $`d_1, d_2`$：2 つの形までの距離。$`|d_2-d_1| \lt k`$ の範囲の外�
 太陽へ向かうレイは、途中で物にどれだけ近づいたかを覚えています。ぎりぎりですり抜けた所は半影になります。
 
 ```math
-s = \min\left(1,\ \min_i \frac{k\,h_i}{t_i}\right), \qquad t_{i+1} = t_i + \mathrm{clamp}(h_i,\ \Delta_{\min},\ 0.3\,t_{\max})
+\begin{aligned}
+s &= \min\left(1,\ \min_i \frac{k\,h_i}{t_i}\right) \\
+t_{i+1} &= t_i + \mathrm{clamp}(h_i,\ \Delta_{\min},\ 0.3\,t_{\max})
+\end{aligned}
 ```
 
 $`h_i`$：長さ $`t_i`$ の点から物までの距離。$`k`$：影の鋭さ。$`\Delta_{\min}=\min(t_{\max}/250,\,0.02)`$。物との距離が $`\min(t_{\max}/50000,\,10^{-4})`$ を下回ると、遮られたとみなして 0 を返します。
@@ -466,7 +476,10 @@ $`h_i`$：長さ $`t_i`$ の点から物までの距離。$`k`$：影の鋭さ�
 雲は、ノイズから薄い部分を取り除いたものです。粗いノイズが本体を、高さの分布が平らな底と丸い頂を作り、細かいノイズが縁を削ります。
 
 ```math
-F_n(\mathbf p) = \frac{\sum_{i=0}^{n-1} 2^{-i}\, N(\mathbf p_i)}{\sum_{i=0}^{n-1} 2^{-i}}, \qquad \mathbf p_{i+1} = 2.03\,\mathbf p_i + (13.7,\,-7.3,\,5.1)
+\begin{aligned}
+F_n(\mathbf p) &= \frac{\sum_{i=0}^{n-1} 2^{-i}\, N(\mathbf p_i)}{\sum_{i=0}^{n-1} 2^{-i}} \\
+\mathbf p_{i+1} &= 2.03\,\mathbf p_i + (13.7,\,-7.3,\,5.1)
+\end{aligned}
 ```
 
 $`N`$：格子点に置いた 0〜1 の乱数を滑らかにつないだ値（`value_noise3`）。1 段進むごとに、約 2 倍細かく、半分の強さになります。
@@ -474,7 +487,8 @@ $`N`$：格子点に置いた 0〜1 の乱数を滑らかにつないだ値（`v
 ```math
 \begin{aligned}
 P(h) &= S(0,\,0.18,\,h)\,\bigl(1 - S(0.62,\,1,\,h)\bigr) \\
-b &= F_4(\mathbf q)\,P(h) - (1 - c), \qquad \mathbf q = 0.018\,(\mathbf p - 0.65\,t\,\mathbf w) \\
+\mathbf q &= 0.018\,(\mathbf p - 0.65\,t\,\mathbf w) \\
+b &= F_4(\mathbf q)\,P(h) - (1 - c) \\
 r &= b - 0.18\,\bigl(1 - F_2(2.7\,\mathbf q + (0,\,0.03\,t,\,0))\bigr) \\
 \rho &= \mathrm{clamp}(\sigma r,\ 0,\ 1.5)
 \end{aligned}
@@ -496,7 +510,11 @@ $`h`$：層の中での高さ（0〜1）。$`S`$：`smoothstep`。$`c`$：雲の
 水面は足し算でできています。大きなうねり、それと斜めに交わる短いうねり、さざ波になるノイズの 3 つです。流体の計算ではないため、砕ける波は作れません。
 
 ```math
-\frac{y}{A} = 0.65 \sin(k\,\mathbf d\cdot\mathbf x + \varphi) + 0.25 \sin(1.65\,k\,\mathbf d'\cdot\mathbf x + 1.25\,\varphi) + 0.35\left(F_3(1.4\,\mathbf x - 0.6\,t\,\mathbf d) - \tfrac{1}{2}\right)
+\begin{aligned}
+\frac{y}{A} = {} & 0.65 \sin(k\,\mathbf d\cdot\mathbf x + \varphi) \\
+& + 0.25 \sin(1.65\,k\,\mathbf d'\cdot\mathbf x + 1.25\,\varphi) \\
+& + 0.35\left(F_3(1.4\,\mathbf x - 0.6\,t\,\mathbf d) - \tfrac{1}{2}\right)
+\end{aligned}
 ```
 
 $`A`$：振幅。$`k=2\pi/\lambda`$：波数。$`\varphi = k\,s\,t`$：速さ $`s`$ で進む位相。$`\mathbf d`$：進む向き。$`\mathbf d'`$：それを約 31° 回した向き。$`F_3`$：2D ノイズ `fbm2` の 3 段分。泡は、主なうねりの高い所と、別のノイズの高い所が重なる場所に現れます。
@@ -515,7 +533,10 @@ $`A`$：振幅。$`k=2\pi/\lambda`$：波数。$`\varphi = k\,s\,t`$：速さ $`
 シミュレーションは、時間を細かく刻んで進みます。先に速度を更新し、その新しい速度で動かすと、揺れるおもりは揺れ続けます。古い速度で動かすと、1 歩ごとにエネルギーが増えてしまいます。
 
 ```math
-\mathbf v_{n+1} = \mathbf v_n + \mathbf a(\mathbf p_n, \mathbf v_n)\,\Delta t, \qquad \mathbf p_{n+1} = \mathbf p_n + \mathbf v_{n+1}\,\Delta t
+\begin{aligned}
+\mathbf v_{n+1} &= \mathbf v_n + \mathbf a(\mathbf p_n, \mathbf v_n)\,\Delta t \\
+\mathbf p_{n+1} &= \mathbf p_n + \mathbf v_{n+1}\,\Delta t
+\end{aligned}
 ```
 
 $`\mathbf p, \mathbf v`$：位置と速度。$`\mathbf a`$：加速度。$`\Delta t`$：時間の刻み。
@@ -538,7 +559,11 @@ $`\mathbf p, \mathbf v`$：位置と速度。$`\mathbf a`$：加速度。$`\Delt
 布は、長さを変えまいとする糸の網です。細かい 1 歩ごとに、まず網を落下させ、次に糸を 1 本まるごと元の長さへ引き戻します。
 
 ```math
-\bigl((1+\gamma)\,J W J^{\mathsf T} + \tilde\alpha\bigr)\,\lambda = -\bigl(C + \gamma\,J\,(\mathbf x - \mathbf x_{\text{old}})\bigr), \qquad \Delta\mathbf x = W J^{\mathsf T} \lambda, \qquad \tilde\alpha = \frac{\alpha}{\Delta t^2}
+\begin{aligned}
+& \bigl((1+\gamma)\,J W J^{\mathsf T} + \tilde\alpha\bigr)\,\lambda \\
+& \qquad = -\bigl(C + \gamma\,J\,(\mathbf x - \mathbf x_{\text{old}})\bigr) \\
+& \Delta\mathbf x = W J^{\mathsf T} \lambda, \qquad \tilde\alpha = \frac{\alpha}{\Delta t^2}
+\end{aligned}
 ```
 
 $`C`$：各区間がどれだけ長すぎるか。$`J`$：位置による $`C`$ の微分。$`W`$：質量の逆数。$`\alpha`$：柔らかさ（剛性の逆数）。$`\gamma`$：減衰。$`\lambda`$：張力。
@@ -559,7 +584,10 @@ $`C`$：各区間がどれだけ長すぎるか。$`J`$：位置による $`C`$ 
 肌に入った光は、中をさまよって別の場所から出てきます。赤が最も遠くまで届くため、指の影の境目は赤みを帯びます。
 
 ```math
-E(\cos\theta,\,\kappa) = \sum_{l} c_l\, R\!\left(\kappa\sqrt{l(l+1)}\right) P_l(\cos\theta), \qquad \max(0, x) = \sum_{l} c_l\, P_l(x)
+\begin{aligned}
+E(\cos\theta,\,\kappa) &= \sum_{l} c_l\, R\!\left(\kappa\sqrt{l(l+1)}\right) P_l(\cos\theta) \\
+\max(0, x) &= \sum_{l} c_l\, P_l(x)
+\end{aligned}
 ```
 
 $`\theta`$：法線と光の角度。$`\kappa`$：平均曲率。$`P_l`$：ルジャンドル多項式。$`R(k)`$：空間周波数 $`k`$ で明るさが変わる光を平らな多層に当てたとき、戻ってくる割合。和は $`l=128`$ まで計算し、残りの項は同じ減衰として扱います。
@@ -586,13 +614,20 @@ $`\mu_a`$：吸収係数。$`\mu_s'`$：換算散乱係数。図は、プリセ�
 口の側に水がたまり、その重さが勝つと筒が傾きます。水をこぼして軽くなると、戻って石を打ちます。戻る速さが、音の大きさと明るさを決めます。
 
 ```math
-I\,\dot\omega = g\,\bigl(M\cos\theta - \rho\,(X\cos\theta - Y\sin\theta)\bigr) - \text{losses}, \qquad \dot V = Q_{\text{in}} - \tfrac{1}{2} A \sqrt{g h}
+\begin{aligned}
+I\,\dot\omega = {} & g\,\bigl(M\cos\theta - \rho\,(X\cos\theta - Y\sin\theta)\bigr) \\
+& - \text{losses} \\
+\dot V = {} & Q_{\text{in}} - \tfrac{1}{2} A \sqrt{g h}
+\end{aligned}
 ```
 
 $`\theta, \omega`$：傾きと、その速さ。$`I`$：筒と水の慣性モーメント。$`M`$：支点まわりの、筒の質量の一次モーメント。$`X, Y`$：水の体積 $`V`$ の一次モーメント。$`\rho`$：水の密度。$`A`$：縁より上に開いた断面積。$`h`$：縁から水面までの高さ。損失は、水が運び去る運動量と、支点の乾いた摩擦です。時間は中点法で進めます。
 
 ```math
-\delta = \left(\frac{5\,m v^2}{4K}\right)^{2/5}, \qquad T = 2.943\,\frac{\delta}{v}, \qquad s(t) = m v\,(1+e) \sum_i g_i\, e^{-6.908\,t/T_i} \sin(2\pi f_i t)
+\begin{aligned}
+\delta &= \left(\frac{5\,m v^2}{4K}\right)^{2/5}, \qquad T = 2.943\,\frac{\delta}{v} \\
+s(t) &= m v\,(1+e) \sum_i g_i\, e^{-6.908\,t/T_i} \sin(2\pi f_i t)
+\end{aligned}
 ```
 
 $`m, v`$：打つ点での実効質量と速さ。$`K`$：ヘルツ接触の剛性。$`\delta`$：へこみの深さ。$`T`$：触れている時間。$`e`$：反発係数。$`f_i, T_i, g_i`$：各共鳴の周波数、60 dB 減衰する時間、強さ。$`s`$ の式は、ごく短い打撃の場合です。触れている時間が長いと力が $`T`$ の間に広がり、高い共鳴が弱まります。
@@ -613,7 +648,11 @@ $`m, v`$：打つ点での実効質量と速さ。$`K`$：ヘルツ接触の剛�
 画面の白には上限がありますが、夕日にはありません。明るい光を切り捨てる代わりに、なだらかに白へ近づけます。その途中で色も薄れていきます。
 
 ```math
-y = \frac{x\,(2.51\,x + 0.03)}{x\,(2.43\,x + 0.59) + 0.14}, \qquad z = \min(u,\,0.94) + \frac{0.06\,e}{e + 0.06}, \quad e = \max(u - 0.94,\ 0)
+\begin{aligned}
+y &= \frac{x\,(2.51\,x + 0.03)}{x\,(2.43\,x + 0.59) + 0.14} \\
+e &= \max(u - 0.94,\ 0) \\
+z &= \min(u,\,0.94) + \frac{0.06\,e}{e + 0.06}
+\end{aligned}
 ```
 
 $`x`$：3 色をわずかに混ぜる行列をかけた後の線形の色。$`u`$：混ぜた分の大半を戻す行列を $`y`$ にかけた値。$`z`$：sRGB に変換する前の値。この混ぜ合わせがあるため、鮮やかな光も白に近づきます。AgX に着想を得た曲線で、他のソフトウェアの AgX 変換とは異なります。どれほど明るい光でも、ディザの前の画素値は 255 のうち約 252 で止まります。
@@ -638,7 +677,10 @@ Clay は、1 つの輝度 $`L`$ に、より単純な曲線を使います。
 画面の階調は 1 色あたり 256 段です。なだらかな空では、その段差が縞に見えることがあります。丸める前にわずかなノイズを足すと、縞が細かい粒に変わります。
 
 ```math
-v = \mathrm{round}\bigl(255\,s + u_1 - u_2\bigr), \qquad p(x) = 1 - |x| \quad (|x| \le 1)
+\begin{aligned}
+v &= \mathrm{round}\bigl(255\,s + u_1 - u_2\bigr) \\
+p(x) &= 1 - |x| \quad (|x| \le 1)
+\end{aligned}
 ```
 
 $`s`$：0〜1 に符号化した値。$`u_1, u_2`$：画素とフレームから作る、0〜1 の独立な 2 つの一様乱数。$`p`$：その差の分布で、三角形になります。3 色に同じノイズを足すため、灰色は灰色のまま変わらず、Clay は `R == G == B` を保ちます。

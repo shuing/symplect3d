@@ -401,7 +401,11 @@ fn main() -> std::io::Result<()> {
 光线先询问离最近的表面还有多远，然后放心地前进这段距离。如此反复，直到距离接近零。
 
 ```math
-t_{i+1} = t_i + \max\left(d_i,\ \tfrac{1}{2}\tau_i\right), \qquad \tau_i = \varepsilon\,(1 + 0.015\,t_i), \qquad \text{hit when } d_i \lt \tau_i
+\begin{aligned}
+t_{i+1} &= t_i + \max\left(d_i,\ \tfrac{1}{2}\tau_i\right) \\
+\tau_i &= \varepsilon\,(1 + 0.015\,t_i) \\
+\text{hit when}\quad d_i &\lt \tau_i
+\end{aligned}
 ```
 
 $`d_i`$：第 $`i`$ 步的距离。$`t_i`$：已经走过的长度。$`\varepsilon`$：容差。远处的一个像素会覆盖更大的表面，因此容差随 $`t_i`$ 增大。
@@ -428,7 +432,10 @@ $`\mathbf k_j`$：四个顶点 $`(1,-1,-1)`$、$`(-1,-1,1)`$、$`(-1,1,-1)`$、$
 两个形状像水滴一样融合。$`k`$ 决定它们相距多远时开始相互影响。
 
 ```math
-h = \frac{1}{2} + \frac{d_2 - d_1}{2k}, \qquad d = (1-h)\,d_2 + h\,d_1 - k\,h\,(1-h) \qquad (|d_2 - d_1| \lt k)
+\begin{aligned}
+h &= \frac{1}{2} + \frac{d_2 - d_1}{2k} \qquad (|d_2 - d_1| \lt k) \\
+d &= (1-h)\,d_2 + h\,d_1 - k\,h\,(1-h)
+\end{aligned}
 ```
 
 $`d_1, d_2`$：到两个形状的距离。在 $`|d_2-d_1| \lt k`$ 的范围之外，直接取较小的一个。两个距离相等处，表面会向外鼓起 $`k/4`$。
@@ -447,7 +454,10 @@ $`d_1, d_2`$：到两个形状的距离。在 $`|d_2-d_1| \lt k`$ 的范围之�
 射向太阳的光线会记住途中离障碍物最近时有多近。勉强擦过的地方就成为半影。
 
 ```math
-s = \min\left(1,\ \min_i \frac{k\,h_i}{t_i}\right), \qquad t_{i+1} = t_i + \mathrm{clamp}(h_i,\ \Delta_{\min},\ 0.3\,t_{\max})
+\begin{aligned}
+s &= \min\left(1,\ \min_i \frac{k\,h_i}{t_i}\right) \\
+t_{i+1} &= t_i + \mathrm{clamp}(h_i,\ \Delta_{\min},\ 0.3\,t_{\max})
+\end{aligned}
 ```
 
 $`h_i`$：在长度 $`t_i`$ 处到场景的距离。$`k`$：阴影的锐度。$`\Delta_{\min}=\min(t_{\max}/250,\,0.02)`$。距离小于 $`\min(t_{\max}/50000,\,10^{-4})`$ 时视为被遮挡，返回 0。
@@ -466,7 +476,10 @@ $`h_i`$：在长度 $`t_i`$ 处到场景的距离。$`k`$：阴影的锐度。$`
 云就是去掉稀薄部分的噪声。粗糙的噪声构成主体，高度分布形成平坦的底部和圆润的顶部，更细的噪声侵蚀边缘。
 
 ```math
-F_n(\mathbf p) = \frac{\sum_{i=0}^{n-1} 2^{-i}\, N(\mathbf p_i)}{\sum_{i=0}^{n-1} 2^{-i}}, \qquad \mathbf p_{i+1} = 2.03\,\mathbf p_i + (13.7,\,-7.3,\,5.1)
+\begin{aligned}
+F_n(\mathbf p) &= \frac{\sum_{i=0}^{n-1} 2^{-i}\, N(\mathbf p_i)}{\sum_{i=0}^{n-1} 2^{-i}} \\
+\mathbf p_{i+1} &= 2.03\,\mathbf p_i + (13.7,\,-7.3,\,5.1)
+\end{aligned}
 ```
 
 $`N`$：把格点上 0 到 1 的随机数平滑连接得到的值（`value_noise3`）。每增加一层，细节约细一倍，强度减半。
@@ -474,7 +487,8 @@ $`N`$：把格点上 0 到 1 的随机数平滑连接得到的值（`value_noise
 ```math
 \begin{aligned}
 P(h) &= S(0,\,0.18,\,h)\,\bigl(1 - S(0.62,\,1,\,h)\bigr) \\
-b &= F_4(\mathbf q)\,P(h) - (1 - c), \qquad \mathbf q = 0.018\,(\mathbf p - 0.65\,t\,\mathbf w) \\
+\mathbf q &= 0.018\,(\mathbf p - 0.65\,t\,\mathbf w) \\
+b &= F_4(\mathbf q)\,P(h) - (1 - c) \\
 r &= b - 0.18\,\bigl(1 - F_2(2.7\,\mathbf q + (0,\,0.03\,t,\,0))\bigr) \\
 \rho &= \mathrm{clamp}(\sigma r,\ 0,\ 1.5)
 \end{aligned}
@@ -496,7 +510,11 @@ $`h`$：在云层中的高度（0 到 1）。$`S`$：`smoothstep`。$`c`$：云�
 水面是三项之和：一道长涌浪、一道与之斜向交叉的短涌浪，以及形成细波纹的噪声。它不是流体计算，因此无法表现破碎的浪。
 
 ```math
-\frac{y}{A} = 0.65 \sin(k\,\mathbf d\cdot\mathbf x + \varphi) + 0.25 \sin(1.65\,k\,\mathbf d'\cdot\mathbf x + 1.25\,\varphi) + 0.35\left(F_3(1.4\,\mathbf x - 0.6\,t\,\mathbf d) - \tfrac{1}{2}\right)
+\begin{aligned}
+\frac{y}{A} = {} & 0.65 \sin(k\,\mathbf d\cdot\mathbf x + \varphi) \\
+& + 0.25 \sin(1.65\,k\,\mathbf d'\cdot\mathbf x + 1.25\,\varphi) \\
+& + 0.35\left(F_3(1.4\,\mathbf x - 0.6\,t\,\mathbf d) - \tfrac{1}{2}\right)
+\end{aligned}
 ```
 
 $`A`$：振幅。$`k=2\pi/\lambda`$：波数。$`\varphi = k\,s\,t`$：以速度 $`s`$ 前进的相位。$`\mathbf d`$：传播方向。$`\mathbf d'`$：将其旋转约 31° 后的方向。$`F_3`$：三层的 2D 噪声 `fbm2`。泡沫出现在主涌浪较高且另一个噪声也较高的地方。
@@ -515,7 +533,10 @@ $`A`$：振幅。$`k=2\pi/\lambda`$：波数。$`\varphi = k\,s\,t`$：以速度
 模拟以很小的时间步前进。先更新速度，再用新速度移动，摆动的重物就会一直摆动下去。如果用旧速度移动，每一步都会增加能量。
 
 ```math
-\mathbf v_{n+1} = \mathbf v_n + \mathbf a(\mathbf p_n, \mathbf v_n)\,\Delta t, \qquad \mathbf p_{n+1} = \mathbf p_n + \mathbf v_{n+1}\,\Delta t
+\begin{aligned}
+\mathbf v_{n+1} &= \mathbf v_n + \mathbf a(\mathbf p_n, \mathbf v_n)\,\Delta t \\
+\mathbf p_{n+1} &= \mathbf p_n + \mathbf v_{n+1}\,\Delta t
+\end{aligned}
 ```
 
 $`\mathbf p, \mathbf v`$：位置与速度。$`\mathbf a`$：加速度。$`\Delta t`$：时间步长。
@@ -538,7 +559,11 @@ $`\mathbf p, \mathbf v`$：位置与速度。$`\mathbf a`$：加速度。$`\Delt
 布料是一张由不愿改变长度的纱线织成的网。每一小步先让网下落，再把每根纱线整体拉回原来的长度。
 
 ```math
-\bigl((1+\gamma)\,J W J^{\mathsf T} + \tilde\alpha\bigr)\,\lambda = -\bigl(C + \gamma\,J\,(\mathbf x - \mathbf x_{\text{old}})\bigr), \qquad \Delta\mathbf x = W J^{\mathsf T} \lambda, \qquad \tilde\alpha = \frac{\alpha}{\Delta t^2}
+\begin{aligned}
+& \bigl((1+\gamma)\,J W J^{\mathsf T} + \tilde\alpha\bigr)\,\lambda \\
+& \qquad = -\bigl(C + \gamma\,J\,(\mathbf x - \mathbf x_{\text{old}})\bigr) \\
+& \Delta\mathbf x = W J^{\mathsf T} \lambda, \qquad \tilde\alpha = \frac{\alpha}{\Delta t^2}
+\end{aligned}
 ```
 
 $`C`$：每一段超出原长的量。$`J`$：$`C`$ 对位置的导数。$`W`$：质量的倒数。$`\alpha`$：柔度，即刚度的倒数。$`\gamma`$：阻尼。$`\lambda`$：张力。
@@ -559,7 +584,10 @@ $`C`$：每一段超出原长的量。$`J`$：$`C`$ 对位置的导数。$`W`$�
 光进入皮肤后会四处游走，再从别处射出。红光传播得最远，所以手指上的明暗交界处会泛红。
 
 ```math
-E(\cos\theta,\,\kappa) = \sum_{l} c_l\, R\!\left(\kappa\sqrt{l(l+1)}\right) P_l(\cos\theta), \qquad \max(0, x) = \sum_{l} c_l\, P_l(x)
+\begin{aligned}
+E(\cos\theta,\,\kappa) &= \sum_{l} c_l\, R\!\left(\kappa\sqrt{l(l+1)}\right) P_l(\cos\theta) \\
+\max(0, x) &= \sum_{l} c_l\, P_l(x)
+\end{aligned}
 ```
 
 $`\theta`$：法线与光线的夹角。$`\kappa`$：平均曲率。$`P_l`$：勒让德多项式。$`R(k)`$：当光的强度以空间频率 $`k`$ 变化时，平坦的多层介质返回的比例。求和计算到 $`l=128`$，其余各项按相同的衰减处理。
@@ -586,13 +614,20 @@ $`\mu_a`$：吸收系数。$`\mu_s'`$：约化散射系数。图中针对预设 
 水在竹筒口一侧积聚，重量占优时竹筒便会倾倒。水流出后竹筒变轻，回落并敲击石头。回落的速度决定声音的大小和明亮程度。
 
 ```math
-I\,\dot\omega = g\,\bigl(M\cos\theta - \rho\,(X\cos\theta - Y\sin\theta)\bigr) - \text{losses}, \qquad \dot V = Q_{\text{in}} - \tfrac{1}{2} A \sqrt{g h}
+\begin{aligned}
+I\,\dot\omega = {} & g\,\bigl(M\cos\theta - \rho\,(X\cos\theta - Y\sin\theta)\bigr) \\
+& - \text{losses} \\
+\dot V = {} & Q_{\text{in}} - \tfrac{1}{2} A \sqrt{g h}
+\end{aligned}
 ```
 
 $`\theta, \omega`$：倾角及其变化速度。$`I`$：竹筒与水的转动惯量。$`M`$：竹筒质量相对支点的一次矩。$`X, Y`$：水的体积 $`V`$ 的一次矩。$`\rho`$：水的密度。$`A`$：筒口边缘以上的开口截面积。$`h`$：水面高出筒口边缘的高度。损失包括水带走的动量和支点的干摩擦。时间推进采用中点法。
 
 ```math
-\delta = \left(\frac{5\,m v^2}{4K}\right)^{2/5}, \qquad T = 2.943\,\frac{\delta}{v}, \qquad s(t) = m v\,(1+e) \sum_i g_i\, e^{-6.908\,t/T_i} \sin(2\pi f_i t)
+\begin{aligned}
+\delta &= \left(\frac{5\,m v^2}{4K}\right)^{2/5}, \qquad T = 2.943\,\frac{\delta}{v} \\
+s(t) &= m v\,(1+e) \sum_i g_i\, e^{-6.908\,t/T_i} \sin(2\pi f_i t)
+\end{aligned}
 ```
 
 $`m, v`$：接触点的有效质量与速度。$`K`$：赫兹接触的刚度。$`\delta`$：压痕深度。$`T`$：接触时间。$`e`$：恢复系数。$`f_i, T_i, g_i`$：各共振的频率、衰减 60 dB 所需的时间和强度。$`s`$ 的公式适用于极短的敲击。接触时间较长时，力会分布在 $`T`$ 内，高频共振随之减弱。
@@ -613,7 +648,11 @@ $`m, v`$：接触点的有效质量与速度。$`K`$：赫兹接触的刚度。$
 屏幕的白色有上限，夕阳却没有。曲线不会把强光直接截断，而是让它平缓地接近白色，颜色也随之变淡。
 
 ```math
-y = \frac{x\,(2.51\,x + 0.03)}{x\,(2.43\,x + 0.59) + 0.14}, \qquad z = \min(u,\,0.94) + \frac{0.06\,e}{e + 0.06}, \quad e = \max(u - 0.94,\ 0)
+\begin{aligned}
+y &= \frac{x\,(2.51\,x + 0.03)}{x\,(2.43\,x + 0.59) + 0.14} \\
+e &= \max(u - 0.94,\ 0) \\
+z &= \min(u,\,0.94) + \frac{0.06\,e}{e + 0.06}
+\end{aligned}
 ```
 
 $`x`$：经过轻微混合三个通道的矩阵后的线性颜色。$`u`$：对 $`y`$ 应用第二个矩阵、抵消大部分混合后的值。$`z`$：sRGB 编码前的值。正是这种混合让鲜艳的光也能趋向白色。这条曲线受 AgX 启发，与其他软件中的 AgX 变换并不相同。无论光有多强，抖动前的像素值都会停在 255 中的约 252。
@@ -638,7 +677,10 @@ Clay 对单一亮度 $`L`$ 使用更简单的曲线：
 屏幕每个通道有 256 级，平滑的天空可能会显出级与级之间的条纹。舍入前加入少量噪声，条纹就会变成细小的颗粒。
 
 ```math
-v = \mathrm{round}\bigl(255\,s + u_1 - u_2\bigr), \qquad p(x) = 1 - |x| \quad (|x| \le 1)
+\begin{aligned}
+v &= \mathrm{round}\bigl(255\,s + u_1 - u_2\bigr) \\
+p(x) &= 1 - |x| \quad (|x| \le 1)
+\end{aligned}
 ```
 
 $`s`$：编码后 0 到 1 的值。$`u_1, u_2`$：由像素和帧号生成的两个相互独立的 0 到 1 均匀随机数。$`p`$：两者之差的分布，呈三角形。三个通道加入相同的噪声，因此灰色仍是灰色，Clay 保持 `R == G == B`。
