@@ -481,9 +481,11 @@ mod tests {
 
     #[test]
     fn special_values_follow_the_standard_library() {
-        // Equal bits, except that every NaN is the canonical one.
-        let agree = |ours: f32, std: f32| {
-            let std = if std.is_nan() { f32::NAN } else { std };
+        // Equal bits, except that every NaN is the canonical one. The reference is computed
+        // in f64 and rounded once, because the f32 functions of some C libraries round
+        // powf(16777215.0, 1.5) the wrong way.
+        let agree = |ours: f32, std: f64| {
+            let std = if std.is_nan() { f32::NAN } else { std as f32 };
             ours.to_bits() == std.to_bits()
         };
         let tiny = f32::from_bits(1);
@@ -508,16 +510,18 @@ mod tests {
         ]);
         values.push(f32::NAN);
         values.extend(values.clone().iter().map(|x| -x));
+        assert_eq!(powf(16_777_215.0, 1.5).to_bits(), 0x517f_ffff);
         for &x in &values {
+            let wide = f64::from(x);
             for (name, ours, std) in [
-                ("sin", sin(x), x.sin()),
-                ("cos", cos(x), x.cos()),
-                ("exp", exp(x), x.exp()),
+                ("sin", sin(x), wide.sin()),
+                ("cos", cos(x), wide.cos()),
+                ("exp", exp(x), wide.exp()),
             ] {
                 assert!(agree(ours, std), "{name}({x:e}) = {ours:e}, not {std:e}");
             }
             for &y in &values {
-                let (ours, std) = (powf(x, y), x.powf(y));
+                let (ours, std) = (powf(x, y), wide.powf(f64::from(y)));
                 assert!(
                     agree(ours, std),
                     "powf({x:e}, {y:e}) = {ours:e}, not {std:e}"
