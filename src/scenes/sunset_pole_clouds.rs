@@ -7,7 +7,7 @@
 use glam::{Vec2, Vec3};
 
 use crate::camera::{Camera, OrbitTrajectory};
-use crate::field::{CloudField, WindField};
+use crate::field::{CloudField, CloudMemo, WindField};
 use crate::material::{weathered_concrete, weathered_steel, LightingRig, Material};
 use crate::math::{lerp, smoothstep, Aabb, Ray};
 use crate::render::{RenderConfig, Scene, SceneFrame};
@@ -294,32 +294,41 @@ impl SunsetPoleCloudsScene {
             return (Vec3::ZERO, 1.0);
         }
 
-        let steps = 14;
-        let dt = (t_top - t_base) / steps as f32;
+        const STEPS: usize = 14;
+        let dt = (t_top - t_base) / STEPS as f32;
         let mut trans = 1.0f32;
         let mut light_acc = Vec3::ZERO;
         let sun_dot = ray.dir.dot(self.lighting.sun_dir).clamp(-1.0, 1.0);
         let phase = lerp(0.55, 1.75, smoothstep(-0.3, 0.95, sun_dot));
 
-        let density = |p| self.clouds.density(p, &self.wind, time_sec);
-        for i in 0..steps {
-            let t = t_base + (i as f32 + 0.5) * dt;
-            let p = ray.at(t);
-            let d = density(p);
-            if d > 0.002 {
-                let d_sun = density(p + self.lighting.sun_dir * 4.5);
-                let beer = (-d_sun * 2.4).exp();
-                let warm_lit = self.lighting.sun_color * (0.55 * beer * phase);
-                let cool_shadow = Vec3::new(0.11, 0.16, 0.34) * (1.0 - beer * 0.6);
-                let attenuation = (-d * dt * 0.18).exp();
-                let scatter = (warm_lit + cool_shadow) * (1.0 - attenuation);
-                light_acc += trans * scatter;
-                trans *= attenuation;
-                if trans < 0.04 {
-                    break;
+        // At the same step, adjacent rays mostly sample the same lattice cells, both on the
+        // ray and toward the sun. Corner values depend only on the cell, so each worker
+        // can keep its memos across rays, frames and scenes.
+        thread_local! {
+            static CELLS: [[CloudMemo; 2]; STEPS] =
+                const { [const { [const { CloudMemo::new() }; 2] }; STEPS] };
+        }
+        CELLS.with(|cells| {
+            let density = |p, memo| self.clouds.density_near(p, &self.wind, time_sec, memo);
+            for (i, [on_ray, sunward]) in cells.iter().enumerate() {
+                let t = t_base + (i as f32 + 0.5) * dt;
+                let p = ray.at(t);
+                let d = density(p, on_ray);
+                if d > 0.002 {
+                    let d_sun = density(p + self.lighting.sun_dir * 4.5, sunward);
+                    let beer = (-d_sun * 2.4).exp();
+                    let warm_lit = self.lighting.sun_color * (0.55 * beer * phase);
+                    let cool_shadow = Vec3::new(0.11, 0.16, 0.34) * (1.0 - beer * 0.6);
+                    let attenuation = (-d * dt * 0.18).exp();
+                    let scatter = (warm_lit + cool_shadow) * (1.0 - attenuation);
+                    light_acc += trans * scatter;
+                    trans *= attenuation;
+                    if trans < 0.04 {
+                        break;
+                    }
                 }
             }
-        }
+        });
         (light_acc, trans)
     }
 }

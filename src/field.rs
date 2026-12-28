@@ -241,10 +241,45 @@ pub struct CloudField {
     pub density_scale: f32,
 }
 
+/// Lattice cells around the last sample of a [CloudField]. Keep one memo for each series
+/// of neighbouring points, such as one step of the march along adjacent rays.
+pub(crate) struct CloudMemo {
+    body: Fbm3Memo<4>,
+    detail: Fbm3Memo<2>,
+}
+
+impl CloudMemo {
+    pub(crate) const fn new() -> Self {
+        Self {
+            body: Fbm3Memo::new(),
+            detail: Fbm3Memo::new(),
+        }
+    }
+}
+
 impl CloudField {
     /// Evaluates cloud optical density at world position p and time t.
     #[inline]
     pub fn density(&self, p: Vec3, wind: &WindField, t: f32) -> f32 {
+        self.density_from(p, wind, t, |q| fbm3(q, 4), |q| fbm3(q, 2))
+    }
+
+    /// Returns the bits of [Self::density] for any query order.
+    #[inline]
+    pub(crate) fn density_near(&self, p: Vec3, wind: &WindField, t: f32, memo: &CloudMemo) -> f32 {
+        let CloudMemo { body, detail } = memo;
+        self.density_from(p, wind, t, |q| body.sample(q), |q| detail.sample(q))
+    }
+
+    #[inline]
+    fn density_from(
+        &self,
+        p: Vec3,
+        wind: &WindField,
+        t: f32,
+        body_noise: impl Fn(Vec3) -> f32,
+        detail_noise: impl Fn(Vec3) -> f32,
+    ) -> f32 {
         if p.y <= self.base_altitude || p.y >= self.top_altitude {
             return 0.0;
         }
@@ -259,11 +294,11 @@ impl CloudField {
         }
         let advect = wind.base_velocity * (t * 0.65);
         let q = (p - advect) * 0.018;
-        let body = fbm3(q, 4) * height_profile - threshold;
+        let body = body_noise(q) * height_profile - threshold;
         if body < -HEADROOM {
             return 0.0;
         }
-        let detail = fbm3(q * 2.7 + Vec3::new(0.0, t * 0.03, 0.0), 2);
+        let detail = detail_noise(q * 2.7 + Vec3::new(0.0, t * 0.03, 0.0));
         let raw = body - 0.18 * (1.0 - detail);
         // Empty air stays empty at any scale, including an infinite one.
         if raw > 0.0 {
@@ -522,6 +557,8 @@ mod tests {
             turbulence_scale: 0.08,
         };
         let (mut empty, mut filled) = (0, 0);
+        // Shared by every cloud and time, like the memos of a render worker.
+        let memo = CloudMemo::new();
         for coverage in [-0.2, 0.0, 0.38, 0.62, 1.0, 1.3, f32::NAN] {
             let cloud = CloudField {
                 base_altitude: 22.0,
@@ -546,6 +583,8 @@ mod tests {
                 };
                 let actual = cloud.density(p, &wind, t);
                 assert_eq!(actual.to_bits(), expected.to_bits(), "{p}, {coverage}");
+                let near = cloud.density_near(p, &wind, t, &memo);
+                assert_eq!(near.to_bits(), expected.to_bits(), "{p}, {coverage}");
                 if actual > 0.0 {
                     filled += 1;
                 } else {
