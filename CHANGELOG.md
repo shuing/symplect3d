@@ -51,6 +51,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ### Fixed
 
+- `scripts/bench.py` now rejects a directory passed to `--json` before rendering and reports write errors without a Python traceback.
 - `CpuRayonBackend` could return a different error on each run if several items failed. It now returns the one with the lowest index, like the serial default.
 - `CloudField::density` filled clear air when `density_scale` was infinite.
 - `op_smooth_union` returned NaN next to a field at an infinite distance, so rays missed the whole scene.
