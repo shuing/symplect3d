@@ -457,3 +457,26 @@ fn distance_does_not_overstate() {
     }
     assert!(inside > 100);
 }
+
+#[test]
+fn a_discarded_drop_takes_its_volume_and_nothing_else() {
+    let mut drip = Drip::new(water(), 2e-3).unwrap();
+    for _ in 0..1000 {
+        drip.step(3e-8, GRAVITY, 0.005).unwrap();
+        if drip.profiles().any(|p| !p.attached_above()) {
+            break;
+        }
+    }
+    let free: f64 = drip
+        .profiles()
+        .filter(|p| !p.attached_above())
+        .map(|p| p.volume())
+        .sum();
+    assert!(free > 0.0);
+    let volume = drip.volume();
+    assert_eq!(drip.discard_below(1.0), 0.0);
+    let gone = drip.discard_below(0.0);
+    assert!((gone / free - 1.0).abs() < 1e-12, "{gone} {free}");
+    assert!((volume - gone - drip.volume()).abs() < 1e-12 * volume);
+    assert!(drip.profiles().all(|p| p.attached_above()));
+}
