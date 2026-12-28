@@ -26,7 +26,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - `examples/shower_film.rs` pours water, mucus and shampoo down skin, prints timings and state hashes, and renders Beauty and Clay.
 - `gpu::Gpu` runs WGSL kernels on Vulkan, Metal, DirectX 12 and OpenGL ES. It needs the new cargo feature `wgpu`, which is off by default. `Gpu::step_particles` and `Gpu::fbm3` return the bits of `ParticleField::step` and `math::fbm3`. `Gpu::kernel` and `Gpu::launch` run custom kernels.
 - `gpu::EXACT` computes IEEE 754 addition, subtraction, multiplication, division and square roots in WGSL from `u32` operations, because native `f32` results may differ between GPUs. Every device must reproduce CPU noise before `Gpu::open` returns it.
-- Tests compare the arithmetic, noise and particle steps with the CPU bit for bit on every adapter. They ran on two software drivers, lavapipe (Vulkan) and llvmpipe (OpenGL). No hardware GPU has been tested yet.
+- Tests compare the arithmetic, noise and particle steps with the CPU bit for bit on every adapter. They ran on two software drivers, lavapipe (Vulkan) and llvmpipe (OpenGL), and on the GPU of an Apple M3 Pro (Metal).
 - `examples/gpu_particles.rs` times particles on the CPU and the GPU and compares every position and velocity bit. `Gpu::check_particle_batch` checks device limits before allocation. In a build with the feature, `symplect3d info` lists the GPU adapters.
 - `SdfSample::union_bounded` accepts a conservative distance bound and a closure for an expensive field. Equal distances keep the first surface.
 - `Scene::prepare_frame` builds a `SceneFrame` once per render. All rows share its geometry and shading state. The default delegates to the existing scene methods.
@@ -39,8 +39,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 ### Changed
 
 - `sunset_pole_clouds` prepares wire sway and segments once for primary rays and shadows. `snow_shore_macro` shares wave directions, phase offsets and tighter height bounds across rays. It also evaluates ground noise octaves together and rules out distant boulders by depth alone. Compared with `4c081eb`, median CPU time fell about 15% for the pole and 17–18% for the shore at 640×360 with 1, 2 and 4 Rayon workers on Linux x86-64. Both scenes matched v0.1.0 bit for bit on the tested frames.
+- `sunset_pole_clouds` rules out rays that pass every shape before it marches them, which settles most of the sky. Compared with `508a33c`, median CPU time fell 30–32% at 640×360 with 1, 2 and 4 Rayon workers on an Apple M3 Pro. Rendered output is unchanged from v0.1.0.
 - Both built-in scenes skip distance evaluations that cannot affect the nearest surface. The shoreline defers rock, wave and ripple evaluations. The pole scene skips distant wires, crossarms and the transformer.
 - Cloud density skips noise that cannot raise it above zero, and noise no longer calls the C library for `floor` on x86-64. Rendered output is unchanged from v0.1.0.
+- `sunset_pole_clouds` reuses the hashed lattice corners of cloud noise between adjacent rays and evaluates its octaves together. Compared with `508a33c`, median CPU time fell about 27% at 640×360 with 1, 2 and 4 Rayon workers on an Apple M3 Pro. Rendered output is unchanged from v0.1.0.
 - The cloth solver shares its yarn solver with the strands through a private module. Its state bits and speed are unchanged.
 - `ParticleField::step` computes the gust once per step. This reduced median CPU time by 7.5–8.9% for 20,000 particles over 40 steps with 1, 2 and 4 Rayon workers on Linux x86-64. All state bits match direct wind sampling.
 - Multi-pass GPU launches reuse one bind group, write directly to staging memory and skip state readback after rejection.
@@ -56,6 +58,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - `sphere_trace` measured normals across at least 0.1 mm, which turned those of a hair by 60 degrees on average. The offset now follows `epsilon` down to 64 rounding units of the coordinates.
 - `Gpu::launch` rejects kernels from another device, which could silently run a different kernel. It checks aligned buffer sizes and avoids wrapping shader indices at the largest item counts.
 - WGSL `from_u32` rounds the full unsigned range with a signed binary scale, including subnormal results. `neg` returns the same canonical NaN as the other arithmetic functions.
+- `ImageBuffer::save_png`, `QaReport::save_json` and `synthesize_wav` wrote directly to the requested path. An interruption or a full disk left a truncated file there and destroyed the previous one, and two renders into one directory could mix their bytes. They and `save_wav` now write a temporary file beside it and rename it when it is complete. A replaced file loses its access control list and extended attributes. Files with several hard links or with another owner or group are still written in place.
 
 ## [0.1.0] - 2026-12-27
 

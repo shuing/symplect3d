@@ -94,6 +94,19 @@ pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
+/// Sine and cosine for `|x|` up to 2 from their Taylor series. Uses only exactly rounded
+/// operations, so unlike the C math library it returns the same bits on every platform.
+pub(crate) fn sin_cos(x: f64) -> (f64, f64) {
+    let z = x * x;
+    let (mut sin, mut cos) = (1.0, 1.0);
+    for k in (1..=12).rev() {
+        let n = 2.0 * f64::from(k);
+        sin = 1.0 - sin * z / (n * (n + 1.0));
+        cos = 1.0 - cos * z / (n * (n - 1.0));
+    }
+    (x * sin, cos)
+}
+
 /// Deterministic 32-bit PCG-style hash for pixel/voxel seeding.
 #[inline]
 pub const fn hash_u32(mut x: u32) -> u32 {
@@ -350,34 +363,73 @@ impl<const OCTAVES: usize> Default for Fbm2Memo<OCTAVES> {
     }
 }
 
-/// The last lattice cell visited in one octave and the values at its corners.
-struct CellMemo3(Cell<([i32; 3], [f32; 8])>);
-
-impl CellMemo3 {
-    #[inline]
-    fn corners(&self, cell: [i32; 3]) -> [f32; 8] {
-        let (last, values) = self.0.get();
-        if last == cell {
-            return values;
-        }
-        let values = corners3(cell);
-        self.0.set((cell, values));
-        values
-    }
+/// The 3D counterpart of [Cells2].
+#[derive(Clone, Copy)]
+struct Cells3 {
+    cell: [Vec4; 3],
+    corners: [Vec4; 8],
 }
 
-/// The 3D counterpart of [Fbm2Memo] for neighbouring wind samples on a sheet.
-pub(crate) struct Fbm3Memo<const OCTAVES: usize>([CellMemo3; OCTAVES]);
+/// The 3D counterpart of [Fbm2Memo] for up to four octaves at neighbouring points,
+/// such as the vertices of a sheet or one step of the march along adjacent rays.
+pub(crate) struct Fbm3Memo<const OCTAVES: usize>(Cell<Cells3>);
 
 impl<const OCTAVES: usize> Fbm3Memo<OCTAVES> {
     pub(crate) const fn new() -> Self {
-        Self([const { CellMemo3(Cell::new(([0; 3], corners3([0; 3])))) }; OCTAVES])
+        const { assert!(OCTAVES <= 4) };
+        let values = corners3([0; 3]);
+        let mut corners = [Vec4::ZERO; 8];
+        let mut i = 0;
+        while i < corners.len() {
+            corners[i] = Vec4::splat(values[i]);
+            i += 1;
+        }
+        Self(Cell::new(Cells3 {
+            cell: [Vec4::ZERO; 3],
+            corners,
+        }))
     }
 
+    /// Returns the bits of [fbm3] for any query order.
     #[inline]
     pub(crate) fn sample(&self, p: Vec3) -> f32 {
-        let noise = |i: usize, p: &Vec3| noise3(*p, |cell| self.0[i].corners(cell));
-        fbm(p, OCTAVES, noise, next_octave3)
+        // As in Fbm2Memo::sample, unused lanes rest at the origin.
+        let mut points = [Vec3::ZERO; 4];
+        let mut q = p;
+        for point in points.iter_mut().take(OCTAVES) {
+            *point = q;
+            q = next_octave3(q);
+        }
+        let axes = [0, 1, 2].map(|axis| Vec4::from_array(points.map(|p| p[axis])));
+        let mut last = self.0.get();
+        let offset = |cell: &[Vec4; 3]| [axes[0] - cell[0], axes[1] - cell[1], axes[2] - cell[2]];
+        let within = |f: Vec4| f.cmpge(Vec4::ZERO) & f.cmplt(Vec4::ONE);
+        let mut f = offset(&last.cell);
+        let inside = within(f[0]) & within(f[1]) & within(f[2]);
+        if !inside.all() {
+            // Written so that NaN fails too.
+            let small = |x: Vec4| x.abs().cmplt(Vec4::splat(WHOLE));
+            if !(small(axes[0]) & small(axes[1]) & small(axes[2])).all() {
+                return fbm3(p, OCTAVES as u32);
+            }
+            last.cell = axes.map(Vec4::floor);
+            for i in (0..4).filter(|&i| !inside.test(i)) {
+                let values = corners3(last.cell.map(|axis| axis[i] as i32));
+                for (lanes, value) in last.corners.iter_mut().zip(values) {
+                    lanes[i] = value;
+                }
+            }
+            self.0.set(last);
+            f = offset(&last.cell);
+        }
+
+        let [ux, uy, uz] = f.map(|f| f * f * (Vec4::splat(3.0) - 2.0 * f));
+        let mix = |a: Vec4, b: Vec4, u: Vec4| a + (b - a) * u;
+        let [n000, n100, n010, n110, n001, n101, n011, n111] = last.corners;
+        let near = mix(mix(n000, n100, ux), mix(n010, n110, ux), uy);
+        let far = mix(mix(n001, n101, ux), mix(n011, n111, ux), uy);
+        let noise = mix(near, far, uz).to_array();
+        fbm(p, OCTAVES, |i, _| noise[i], next_octave3)
     }
 }
 
@@ -448,6 +500,16 @@ impl Vec3SoA {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn series_match_the_sine_and_cosine_of_the_math_library() {
+        for i in -2000..=2000 {
+            let x = f64::from(i) * 1e-3;
+            let (sin, cos) = sin_cos(x);
+            assert!((sin - x.sin()).abs() < 4e-16, "sin {x}");
+            assert!((cos - x.cos()).abs() < 4e-16, "cos {x}");
+        }
+    }
 
     #[test]
     fn aabb_ray_intersection_works() {
@@ -542,20 +604,28 @@ mod tests {
             Fbm2Memo::<1>::new(),
             Fbm2Memo::<7>::new(),
         );
+        let (body, detail) = (Fbm3Memo::<4>::new(), Fbm3Memo::<2>::new());
         let check = |p: Vec2| {
             assert_eq!(memo.sample(p).to_bits(), fbm2(p, 4).to_bits(), "{p}");
             assert_eq!(none.sample(p).to_bits(), fbm2(p, 0).to_bits(), "{p}");
             assert_eq!(single.sample(p).to_bits(), fbm2(p, 1).to_bits(), "{p}");
             assert_eq!(long.sample(p).to_bits(), fbm2(p, 7).to_bits(), "{p}");
         };
+        let check3 = |p: Vec3| {
+            assert_eq!(body.sample(p).to_bits(), fbm3(p, 4).to_bits(), "{p}");
+            assert_eq!(detail.sample(p).to_bits(), fbm3(p, 2).to_bits(), "{p}");
+        };
         // Start in the preset origin cell, then step coherently across many cells.
         for i in 0..3000 {
             check(Vec2::new(0.013, -0.007) * i as f32);
+            check3(Vec3::new(0.013, -0.007, 0.004) * i as f32);
         }
         // Unrelated points, revisits, saturated cells and invalid input.
         for i in 0..3000 {
             check((Vec2::new(hash2(i, 0), hash2(i, 1)) - Vec2::splat(0.5)) * 400.0);
             check(Vec2::ZERO);
+            check3((Vec3::from_array([0, 1, 2].map(|k| hash2(i, k))) - Vec3::splat(0.5)) * 400.0);
+            check3(Vec3::ZERO);
         }
         for v in [
             f32::MAX,
@@ -568,6 +638,8 @@ mod tests {
         ] {
             check(Vec2::splat(v));
             check(Vec2::new(0.3, v));
+            check3(Vec3::splat(v));
+            check3(Vec3::new(0.3, -1.7, v));
         }
         // Cross lattice lines by one ulp in both directions. Just below zero the
         // offset rounds up to one.
@@ -581,6 +653,10 @@ mod tests {
                 check(Vec2::new(v, 0.4));
                 check(Vec2::new(-0.6, v));
                 check(Vec2::splat(v));
+                check3(Vec3::new(v, 0.4, -0.6));
+                check3(Vec3::new(-0.6, v, 0.4));
+                check3(Vec3::new(0.4, -0.6, v));
+                check3(Vec3::splat(v));
             }
         }
     }

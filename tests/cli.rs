@@ -249,3 +249,38 @@ fn failed_png_write_does_not_publish_a_success_report() {
     );
     assert!(!dir.0.join("report.json").exists());
 }
+
+/// A file size limit of zero stops every write like a full disk or a kill signal does.
+#[cfg(unix)]
+#[test]
+fn stopped_writes_leave_no_partial_file() {
+    let dir = Scratch::new();
+    let names = ["beauty_0000.png", "clay_0000.png", "qa.json", "wind.wav"];
+    let commands = |out: &str| {
+        let render = "render --width 8 --height 4 --out DIR --qa-json DIR/qa.json";
+        let audio = "audio --duration 0.01 --out DIR/wind.wav";
+        [render, audio].map(|line| line.replace("DIR", out))
+    };
+    for line in commands("old") {
+        dir.run(&line.split(' ').collect::<Vec<_>>(), 0);
+    }
+    let read_all = || names.map(|name| dir.read(&format!("old/{name}")));
+    let before = read_all();
+    // SIGXFSZ kills the process. If the shell ignores it, the write returns an error instead.
+    for (signal, code) in [("", None), ("trap '' XFSZ; ", Some(1))] {
+        for line in ["old", "new"].into_iter().flat_map(commands) {
+            let output = Command::new("/bin/sh")
+                .current_dir(&dir.0)
+                .arg("-c")
+                .arg(format!("{signal}ulimit -f 0; exec \"$0\" {line}"))
+                .arg(env!("CARGO_BIN_EXE_symplect3d"))
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), code, "{line}");
+        }
+        assert!(read_all() == before);
+        assert!(names
+            .iter()
+            .all(|name| !dir.0.join("new").join(name).exists()));
+    }
+}
