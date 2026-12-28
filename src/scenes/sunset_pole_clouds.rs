@@ -598,8 +598,9 @@ impl PoleGeometry {
         SdfSample::new(sample.dist.x, sample.surface_id.x as u16)
     }
 
-    /// The nearest shape at each of four points. The skipped shapes are farther away than
-    /// another one at all of them, so every lane has the bits of an evaluation of all shapes.
+    /// The nearest shape at each of four points, which are finite or all the same. The skipped
+    /// shapes are farther away than another one at all of them, so every lane has the bits of
+    /// an evaluation of all shapes.
     fn eval_batch(&self, p: Points) -> SdfBatch {
         let [x, y, z] = p;
         // Most steps lead along a wire. The nearest one limits the distance from above, by
@@ -700,6 +701,9 @@ impl SdfLanes for PoleGeometry {
 
     #[inline(always)]
     fn sample(&self, p: Points, _: &mut ()) -> SdfBatch {
+        // A shape is skipped for all lanes at once, and on some CPUs NaN in one of them hides
+        // another. So [PoleFrame::trace_batch] marches only rays whose points stay finite.
+        debug_assert!(p.iter().all(|v| v.is_finite()));
         self.eval_batch(p)
     }
 }
@@ -932,8 +936,9 @@ impl SceneFrame for PoleFrame<'_> {
                 let Some((near, far)) = bounds.intersect(ray, TRACE_START, TRACE_END) else {
                     continue;
                 };
-                // Rays from outside the bounds do not start together.
-                if near > TRACE_START {
+                // Rays from outside the bounds do not start together. One from far away can
+                // have a direction so long that its points overflow.
+                if near > TRACE_START || !self.bounds_hold(ray.origin) {
                     hits[i] = self.trace_primary(ray);
                 } else if self.may_hit(ray, near, far) {
                     ends[count] = (i, far);
@@ -1296,6 +1301,33 @@ mod tests {
                     assert_eq!(hit, expected, "{ray:?} of {rays:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_ray_that_overflows_hides_no_hit_of_another_ray() {
+        let scene = SunsetPoleCloudsScene::new();
+        let frame = scene.frame(0.0);
+        let to_arm = Ray::new(Vec3::new(0.5, 8.95, 3.0), Vec3::NEG_Z);
+        let to_far_pole = Ray::new(Vec3::new(0.0, 5.0, 9.0), Vec3::Z);
+        // Its march starts beside the pole. The next point is beyond the range of f32.
+        const LENGTH: f32 = (1u128 << 127) as f32;
+        let long = Ray {
+            origin: Vec3::new(TRACE_START * LENGTH, 3.0, 5.0),
+            dir: Vec3::NEG_X * LENGTH,
+        };
+        assert_eq!(long.at(TRACE_START), Vec3::new(0.0, 3.0, 5.0));
+        let bits = |hit: Option<Hit>| hit.map(|hit| (hit.t.to_bits(), hit.surface_id));
+        let single = [to_arm, to_far_pole, long].map(|ray| bits(frame.trace_primary(&ray)));
+        let surfaces = single.map(|hit| hit.map(|(_, surface_id)| surface_id));
+        assert_eq!(surfaces, [Some(SURF_STEEL), Some(SURF_POLE), None]);
+        for (arm, overflow) in (0..16).map(|i| (i / 4, i % 4)).filter(|(a, b)| a != b) {
+            let (mut rays, mut expected) = ([to_far_pole; 4], [single[1]; 4]);
+            (rays[arm], expected[arm]) = (to_arm, single[0]);
+            (rays[overflow], expected[overflow]) = (long, single[2]);
+            let mut hits = [None; 4];
+            frame.trace_batch(&rays, &mut hits);
+            assert_eq!(hits.map(bits), expected, "{rays:?}");
         }
     }
 
