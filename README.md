@@ -50,7 +50,7 @@ The checks ran at `508a33c` and the timings at its parent `b95e091`, which rende
 
 The smoke renders used the settings below. Every value in the QA rows of that table was the same on this Mac, including both `geometry_hash` values. The four PNG files are byte-identical to those from Linux. Other jobs were running on the Mac during the measurements.
 
-Later changes made both scenes faster. With #10, #11 and the four-ray march of the shore, the same smoke renders took `97.0 ms` of render time and `195.0 ms` of CPU time for `sunset_pole_clouds`, and `157.3 ms` and `310.0 ms` for `snow_shore_macro` (medians of 10 runs with 2 threads, other jobs running).
+Later changes made both scenes faster. With v0.1.2 and the four-ray march of the shore, the same smoke renders took `78.7 ms` of render time and `160.0 ms` of CPU time for `sunset_pole_clouds`, and `150.8 ms` and `270.0 ms` for `snow_shore_macro` (medians of 10 runs with 2 threads, other jobs running).
 
 Linux ARM64, Intel Macs and Windows remain untested.
 
