@@ -15,7 +15,7 @@
 最初の `cargo` コマンドで、エンジンがお使いのマシンでビルドでき、動くことを確かめます。最後の3つは、リポジトリの隣に自分のクレートを作って実行します。
 
 ```bash
-git clone --branch v0.1.3 https://github.com/tuzuminami/symplect3d
+git clone --branch v0.2.0 https://github.com/tuzuminami/symplect3d
 cd symplect3d
 cargo run --release --locked -- render --scene shore --pass both --width 640 --height 360 --samples 1 --out ./out/reference --qa-json ./out/reference/qa.json
 cargo new ../shallows-work
@@ -29,7 +29,8 @@ cargo run --release --manifest-path ../shallows-work/Cargo.toml
 
 ## エンジンで使えるもの
 
-- 水面の高さに `field::WaveField`、空に `field::CloudField` と `field::WindField`。
+- 水面の高さに `field::WaveField` か `sea::Sea`、水平線までの交差に `heightmap::HeightMap`、空に `field::CloudField` と `field::WindField`。
+- 屈折、反射とのフレネル混合、色ごとの吸収に `refraction::ClearMedium`、海底の光の模様に `caustics::caustics`。`examples/clear_water.rs` が出発点になります。
 - 水面に映るものに `material::LightingRig::sample_sky`。
 - 海底の砂紋に `math::fbm2`、`math::Fbm2Memo`。
 - 自分の形状は `render::Scene` を実装して描きます。
@@ -38,9 +39,8 @@ cargo run --release --manifest-path ../shallows-work/Cargo.toml
 
 着手時に現在のソースで確認してください。使った近似はコードのコメントに書き、報告にも挙げます。
 
-- 屈折、水中の経路に沿った色ごとの吸収、反射とのフレネル混合。いずれもエンジンにはありません。
-- 描いている水面と同じ形から計算するコースティクス。
-- Clay に何を写すかを決めます。水面を一次ヒットにすると Clay は不透明になり、QA では海底を確かめられません。どちらにしたかを報告に書きます。
+- 海底、岸、水越しに見えるものすべて。コースティクスは、描く水面と同じ面から計算したままにします。
+- Clay に何を写すかを決めます。水面を一次ヒットにすると Clay は不透明になり、海底は写りません。`render::try_render_layers` を使うと、水の奥を写した Clay の画像も保存できます。どちらにしたかを報告に書きます。
 
 ## 見た目と動き
 
@@ -61,5 +61,5 @@ cargo run --release --manifest-path ../shallows-work/Cargo.toml
 - Clay と Beauty が一次ヒットを共有し、`QaReport::evaluate` の `geometry_parity_mismatch_px` と `clay_max_chroma_diff` が 0 です。これは形が正しい証明ではないため、画像でも確かめます。
 - 同じフレームを `RAYON_NUM_THREADS=1` と複数スレッドで描くと、PNG がバイト単位で一致します。
 - 連続するフレームに、ちらつき、急な飛び、すり抜け、浮きがありません。
-- 広い白飛びがありません。`beauty_clipped_white_pct` は、全チャンネルが 250 以上の画素の割合です。v0.1.3 までは 255 の画素だけを数えて 0 のままになるため、自分で数えます。
+- 広い白飛びがありません。`beauty_clipped_white_pct` は、全チャンネルが 250 以上の画素の割合です。
 - 報告に、作ったもの、近似したこと、1フレームの描画時間、サンプル数、未完と未確認の項目を書きます。

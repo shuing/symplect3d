@@ -62,7 +62,6 @@ Keep a row until new evidence changes it. Status on 2026-12-28:
 
 | ID | Item | Status |
 | --- | --- | --- |
-| U04 | A failed write does not name the output or frame ([#14](https://github.com/tuzuminami/symplect3d/issues/14)) | not met |
 | M03 | Checks run on pull requests, but `main` does not require them to pass | not met |
 | S02 | Automatic monitoring of dependency advisories (Dependabot alerts are off) | not met |
 | R04 | All six output files compared between Linux and macOS for the current code | not measured |

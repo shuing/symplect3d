@@ -15,7 +15,7 @@
 最初の `cargo` コマンドで、エンジンがお使いのマシンでビルドでき、動くことを確かめます。最後の3つは、リポジトリの隣に自分のクレートを作って実行します。
 
 ```bash
-git clone --branch v0.1.3 https://github.com/tuzuminami/symplect3d
+git clone --branch v0.2.0 https://github.com/tuzuminami/symplect3d
 cd symplect3d
 cargo run --release --locked --example cloth_drape -- 41 90 ./out/cloth
 cargo new ../cloth-work
@@ -59,5 +59,5 @@ cargo run --release --manifest-path ../cloth-work/Cargo.toml
 - Clay と Beauty が一次ヒットを共有し、`QaReport::evaluate` の `geometry_parity_mismatch_px` と `clay_max_chroma_diff` が 0 です。これは形が正しい証明ではないため、画像でも確かめます。
 - 同じフレームを `RAYON_NUM_THREADS=1` と複数スレッドで描くと、PNG がバイト単位で一致します。
 - 連続するフレームに、ちらつき、急な飛び、すり抜け、浮きがありません。
-- 広い白飛びがありません。`beauty_clipped_white_pct` は、全チャンネルが 250 以上の画素の割合です。v0.1.3 までは 255 の画素だけを数えて 0 のままになるため、自分で数えます。
+- 広い白飛びがありません。`beauty_clipped_white_pct` は、全チャンネルが 250 以上の画素の割合です。
 - 報告に、作ったもの、近似したこと、1フレームの描画時間、サンプル数、未完と未確認の項目を書きます。
