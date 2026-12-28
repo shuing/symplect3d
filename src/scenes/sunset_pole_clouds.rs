@@ -219,19 +219,19 @@ struct Beam {
 }
 
 impl Beam {
-    /// None if the rays start at different points.
+    /// None if the rays start at different points or a direction is not finite. Products with
+    /// such a direction could be NaN and hide the hits of the other rays.
     fn around(rays: &[Ray]) -> Option<Self> {
         let origin = rays.first()?.origin;
-        let mut same = true;
+        let mut valid = true;
         let (mut least, mut most) = (Vec4::INFINITY, Vec4::NEG_INFINITY);
         for ray in rays {
-            same &= ray.origin == origin;
-            // A NaN fails both comparisons. Such a ray hits nothing.
+            valid &= ray.origin == origin && ray.dir.is_finite();
             let dir = ray.dir.extend(0.0);
-            least = Vec4::select(dir.cmplt(least), dir, least);
-            most = Vec4::select(dir.cmpgt(most), dir, most);
+            least = least.min(dir);
+            most = most.max(dir);
         }
-        same.then(|| Self {
+        valid.then(|| Self {
             origin,
             least: least.xyz(),
             most: most.xyz(),
@@ -1205,6 +1205,38 @@ mod tests {
             seen.iter().all(|n| n[1..].iter().all(|&n| n > 200)),
             "{seen:?}"
         );
+    }
+
+    #[test]
+    fn invalid_directions_hide_no_hit_of_another_ray() {
+        let scene = SunsetPoleCloudsScene::new();
+        let frame = scene.frame(0.0);
+        let ray = |dir| Ray {
+            origin: Vec3::new(0.90, 8.33, 6.9),
+            dir,
+        };
+        // This one starts beside a wire. Without sway the wires have no slope in X, and zero
+        // times an infinite direction is NaN.
+        let valid = ray(Vec3::X);
+        let invalid = [
+            Vec3::new(1.0, 0.0, f32::INFINITY),
+            Vec3::new(1.0, 0.0, f32::NEG_INFINITY),
+            Vec3::new(f32::NEG_INFINITY, 0.0, 1.0),
+            Vec3::new(1.0, f32::NAN, 0.0),
+            Vec3::NAN,
+        ]
+        .map(ray);
+        for (a, b) in invalid.into_iter().flat_map(|a| invalid.map(|b| (a, b))) {
+            for rays in [[valid, a, b], [a, valid, b], [a, b, valid]] {
+                let mut hits = [None; 3];
+                frame.trace_batch(&rays, &mut hits);
+                for (ray, hit) in rays.iter().zip(hits) {
+                    let hit = hit.map(|hit| (hit.t, hit.surface_id));
+                    let expected = (ray.dir == Vec3::X).then_some((0.05, SURF_WIRE));
+                    assert_eq!(hit, expected, "{ray:?} of {rays:?}");
+                }
+            }
+        }
     }
 
     #[test]
