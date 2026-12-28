@@ -63,7 +63,7 @@ Mount the share of the Mac on Linux, for example with `sudo mount -t cifs //mac.
 | File | Meaning |
 | --- | --- |
 | `marks/f0017y0000.1.claim` | A worker renders the job of frame 17 that starts at row 0. This is the first attempt. |
-| `marks/f0017y0000.1.done` | The results are complete. Holds the size and SHA-256 of each file. If it is a folder instead, the attempt was given up and can never have a result. |
+| `marks/f0017y0000.1.done` | A file means that the results are complete, and holds the size and SHA-256 of each. A folder means that the attempt was given up and can never have a result, whichever other marks are visible. |
 | `marks/f0017y0000.1.failed` | The renderer failed, or the worker gave no sign of life. Holds the reason. |
 | `marks/f0017y0000.1.released` | The worker was stopped and gave the job back. |
 | `marks/f0017y0000.1.returned` | `check` found a problem. This attempt and those before it are void. |
@@ -100,7 +100,7 @@ Workers that wait look for jobs every two seconds or more often.
 | Ctrl-C, `SIGTERM` or a closed terminal | The worker stops its renderer and gives the job back at once. This does not count as a failure. |
 | The renderer fails or its QA does not pass | The job is tried again after the others, by default three times in all. Then it is skipped, `status` shows the reason and `work` ends with exit code 1. `check --retry` returns such jobs to the queue. |
 | Five different jobs in a row fail on one machine | That worker stops, because the machine may be the cause, for example a full disk. Otherwise it would use up the attempts of every job. |
-| The shared folder does not answer | The worker tries again for about 20 seconds and then ends with exit code 1. No job is blamed. Start it again. Some network mounts hang instead of reporting an error. Then the worker waits until the folder answers, but `--timeout` still stops the renderer. |
+| The shared folder does not answer | The worker tries again for about 20 seconds and then ends with exit code 1. No job is blamed, and none counts as done because of an error. Start it again. Some network mounts hang instead of reporting an error. Then the worker waits until the folder answers, but `--timeout` still stops the renderer. |
 | Every worker is gone | Nothing is lost. Start one again. Claims that were left behind become free after three minutes. |
 | A result is damaged later | `check` compares every file with its hash and returns the job to the queue. Run `work` and `check` again. `join` makes the same comparison and never gives a damaged frame its final name. |
 | Two workers render the same job | This costs time and nothing else, because only one of the results counts. It happens when a slow worker seemed to be gone, and with [sync tools](#folders-of-a-sync-tool). |

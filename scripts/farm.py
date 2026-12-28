@@ -365,12 +365,24 @@ def refuse_link(path):
         raise Refused(f"{path} is a link or not a folder")
 
 
-def is_folder(path):
-    """Whether a folder has this name. A link to one does not keep a file from taking it."""
+def kind_of(path):
+    """The type of what has this name, or None if nothing has it. An error is neither of these
+    and goes to the caller, or a job without a result could count as done."""
     try:
-        return stat.S_ISDIR(os.lstat(path).st_mode)
-    except OSError:
-        return False
+        return stat.S_IFMT(os.lstat(path).st_mode)
+    except FileNotFoundError:
+        return None
+
+
+def is_folder(entry):
+    """Whether an entry of a listing is a folder. A link to one is not, since a file can still
+    replace it."""
+    # Most listings contain the type. To ask for that of each name takes long on a network.
+    if entry.is_dir(follow_symlinks=False):
+        return True
+    if not entry.is_file(follow_symlinks=False):
+        os.lstat(entry.path)  # A name that is gone is no file, either. This makes it an error.
+    return False
 
 
 def replace(source, target):
@@ -512,7 +524,7 @@ class Folder:
         try:
             self.write_mark(job, attempt, "done", {**about, "files": entries})
         except OSError:
-            if not is_folder(self.mark(job, attempt, "done")):
+            if kind_of(self.mark(job, attempt, "done")) != stat.S_IFDIR:
                 raise
             return False
         return True
@@ -525,33 +537,36 @@ class Folder:
         try:
             os.mkdir(place)
         except FileExistsError:
-            return is_folder(place) or os.path.lexists(self.mark(job, attempt, "returned"))
+            return (kind_of(place) == stat.S_IFDIR
+                    or kind_of(self.mark(job, attempt, "returned")) is not None)
         return True
 
     def over(self, job, attempt):
         """Whether an attempt has a result or is closed."""
-        return os.path.lexists(self.mark(job, attempt, "done"))
+        return kind_of(self.mark(job, attempt, "done")) is not None
 
     def board(self):
         """The status of every job, from the names of its marks."""
         found = [{} for _ in self.manifest.jobs]
-        for name in os.listdir(self.marks) if os.path.isdir(self.marks) else []:
-            match = MARK.fullmatch(name)
-            if match and match[1] in self.index:
-                found[self.index[match[1]]].setdefault(int(match[2]), set()).add(match[3])
-        return [self.status(job, marks) for job, marks in zip(self.manifest.jobs, found)]
+        if kind_of(self.marks) is not None:  # Before the first worker there is no folder.
+            with os.scandir(self.marks) as entries:
+                for entry in entries:
+                    match = MARK.fullmatch(entry.name)
+                    if match and match[1] in self.index:
+                        kind = "closed" if match[3] == "done" and is_folder(entry) else match[3]
+                        found[self.index[match[1]]].setdefault(int(match[2]), set()).add(kind)
+        return [self.status(marks) for marks in found]
 
-    def status(self, job, marks):
+    def status(self, marks):
         void = max((attempt for attempt, kinds in marks.items() if "returned" in kinds), default=0)
         last = max(marks, default=0)
         failures = sum(attempt > void and "released" not in kinds
                        for attempt, kinds in marks.items())
         if last > void:
-            given_up = marks[last] & {"failed", "released"}
-            # Only an attempt that was given up can have a folder in place of its result.
-            if "done" in marks[last] and not (given_up and is_folder(self.mark(job, last, "done"))):
+            if "done" in marks[last]:
                 return Status("done", last, 0)
-            if not given_up:
+            # The folder is enough. A listing may miss the mark that tells why it is there.
+            if not marks[last] & {"failed", "released", "closed"}:
                 return Status("working", last, failures - 1)
         return Status("failed" if failures >= self.manifest.attempts else "free", last, failures)
 
@@ -792,7 +807,7 @@ class Worker:
                     stop(process)
                 rendered = self.clock() - began
                 self.rendering += rendered
-                if lost.is_set() or self.folder.over(job, attempt):
+                if lost.is_set() or patiently(self.folder.over, job, attempt):
                     return SUPERSEDED
                 if code is None:
                     raise Failed(f"no result after {self.renderer.timeout:g} s")
@@ -955,7 +970,7 @@ def work(args):
 def status(args):
     manifest = Manifest.load(args.manifest)
     folder = Folder(args.folder, manifest)
-    board = list(zip(manifest.jobs, folder.board()))
+    board = list(zip(manifest.jobs, patiently(folder.board)))
     count = collections.Counter(entry.state for _, entry in board)
     claims, failures, speed = [], [], 0
     for job, entry in board:
@@ -1001,10 +1016,10 @@ def check(args):
     intact, returned = collections.defaultdict(list), 0
 
     def give_back(job, attempt, reason):
-        folder.write_mark(job, attempt, "returned", {"reason": reason})
+        patiently(folder.write_mark, job, attempt, "returned", {"reason": reason})
         print(f"{job_name(job)}: {reason}. Returned to the queue")
 
-    for job, entry in zip(manifest.jobs, folder.board()):
+    for job, entry in zip(manifest.jobs, patiently(folder.board)):
         if entry.state == "done":
             try:
                 for name in outputs(manifest.render):
@@ -1015,7 +1030,8 @@ def check(args):
             except Failed as error:
                 give_back(job, entry.attempt, str(error))
                 returned += 1
-        elif entry.state == "failed" and args.retry and folder.close(job, entry.attempt):
+        elif (entry.state == "failed" and args.retry
+              and patiently(folder.close, job, entry.attempt)):
             give_back(job, entry.attempt, "failed before")
     total = sum(len(jobs) for jobs in intact.values())
     print(f"{total} of {len(manifest.jobs)} jobs are finished and match their hashes")
@@ -1042,7 +1058,7 @@ def join(args):
     folder = Folder(args.folder, manifest)
     width, height = manifest.render["width"], manifest.render["height"]
     frames = collections.defaultdict(list)
-    for job, entry in zip(manifest.jobs, folder.board()):
+    for job, entry in zip(manifest.jobs, patiently(folder.board)):
         frames[job.frame].append((job, entry))
     os.makedirs(args.out, exist_ok=True)
     written = 0

@@ -6,6 +6,7 @@ import hashlib
 import io
 import itertools
 import json
+import math
 import os
 import random
 import signal
@@ -181,6 +182,50 @@ def decode(data):
         above = bytes(line)
         rows.append(above)
     return rows
+
+
+class Untyped:
+    """An entry of a listing without a type, as some network file systems give it. A real one
+    then asks for the type in C, where no test can make that fail."""
+
+    def __init__(self, path):
+        self.path, self.name = path, os.path.basename(path)
+
+    def has(self, kind, follow_symlinks):
+        try:
+            return kind((os.stat if follow_symlinks else os.lstat)(self.path).st_mode)
+        except FileNotFoundError:
+            return False
+
+    def is_dir(self, *, follow_symlinks=True):
+        return self.has(stat.S_ISDIR, follow_symlinks)
+
+    def is_file(self, *, follow_symlinks=True):
+        return self.has(stat.S_ISREG, follow_symlinks)
+
+
+@contextlib.contextmanager
+def silent_about(ending, failures=math.inf, gone=()):
+    """List the marks without types, and let the first requests for names with this ending fail.
+    The first listing has the names in `gone`, too."""
+    scandir, lstat, gone = os.scandir, os.lstat, list(gone)
+
+    def listing(path):
+        if os.path.basename(str(path)) != "marks":
+            return scandir(path)
+        names = os.listdir(path) + gone
+        gone.clear()
+        return contextlib.nullcontext([Untyped(os.path.join(path, name)) for name in names])
+
+    def asked(path, **options):
+        nonlocal failures
+        if str(path).endswith(ending) and failures:
+            failures -= 1
+            raise OSError(5, "Input/output error")
+        return lstat(path, **options)
+
+    with mock.patch.object(os, "scandir", listing), mock.patch.object(os, "lstat", asked):
+        yield
 
 
 class FarmTest(unittest.TestCase):
@@ -619,6 +664,12 @@ class FarmTest(unittest.TestCase):
                 ("cfD cfD cf", ("failed", 3, 3)),
                 ("cfD cfD cfD", ("failed", 3, 3)),
                 ("cfD cfD cfd", ("done", 3, 0)),
+                # A listing may miss the mark that tells why. The folder is enough.
+                ("D", ("free", 1, 1)),
+                ("cD", ("free", 1, 1)),
+                ("D c", ("working", 2, 1)),
+                ("cfD D", ("free", 2, 2)),
+                ("cfD cfD D", ("failed", 3, 3)),
                 # `check` voids what came before.
                 ("cdx", ("free", 1, 0)),
                 ("cdx c", ("working", 2, 0)),
@@ -648,6 +699,60 @@ class FarmTest(unittest.TestCase):
                     self.assertEqual(folder.board(), [state])
                 for path in Path(folder.marks).iterdir():
                     path.rmdir() if path.is_dir() else path.unlink()
+
+    def test_a_closed_attempt_never_counts_as_a_result(self):
+        # A worker closed the first attempt and vanished before its own claim.
+        self.plan()
+        shares = itertools.count()
+
+        def closed(*kinds):
+            self.share = self.dir / f"share-{next(shares)}"
+            self.share.mkdir()
+            folder = self.folder()
+            folder.create()
+            for kind in kinds:
+                folder.write_mark(folder.manifest.jobs[0], 1, kind, {})
+            self.assertTrue(folder.close(folder.manifest.jobs[0], 1))
+            return folder, self.files("marks/*")
+
+        for kinds in (["claim", "failed"], ["claim"], []):
+            for view in (contextlib.nullcontext(), silent_about(".done", 0),
+                         silent_about(".done", 1)):
+                with self.subTest(kinds=kinds, view=view):
+                    _, before = closed(*kinds)
+                    with view:
+                        code, printed = self.work()
+                    self.assertEqual(code, 0, printed)
+                    self.assertEqual(self.files("marks/*"), sorted(
+                        [*before, "f0000y0000.2.claim", "f0000y0000.2.done"]))
+                    self.assertEqual(self.queue("check")[0], 0)
+                    self.assert_joined([0])
+        # As long as the folder does not tell what the mark is, nobody says anything about it.
+        out = self.dir / "none"
+        for kinds in (["claim", "failed"], []):
+            for ending in (".done", "marks"):
+                folder, before = closed(*kinds)
+                for command in (["work", "--binary", self.binary], ["status"], ["check"],
+                                ["join", "--out", out]):
+                    with self.subTest(kinds=kinds, ending=ending, command=command[0]):
+                        with silent_about(ending):
+                            code, printed = self.queue(*command)
+                        self.assertEqual(code, 1, printed)
+                        self.assertIn("farm: cannot use the shared folder: [Errno 5]", printed)
+                        self.assertEqual(self.files("marks/*"), before)
+        self.assertFalse(out.exists())
+        job, paths = folder.manifest.jobs[0], self.rendered()
+        with silent_about(".done"):
+            self.assertRaises(OSError, folder.close, job, 1)
+            self.assertRaises(OSError, folder.over, job, 1)
+            self.assertRaises(OSError, folder.publish, job, 1, paths, {})
+        # Nor is it a result if the name is gone as soon as somebody asks.
+        self.share = self.dir / "gone"
+        self.share.mkdir()
+        with silent_about(".done", 0, ["f0000y0000.1.done"]):
+            self.assertEqual(self.work()[0], 0)
+        self.assertEqual(self.files("marks/*"), ["f0000y0000.1.claim", "f0000y0000.1.done"])
+        self.assert_joined([0])
 
     def test_a_failing_job_is_tried_again_and_then_skipped(self):
         self.plan("--scene", "flaky", "--frames", 3)
@@ -716,6 +821,14 @@ class FarmTest(unittest.TestCase):
             self.assertEqual(self.files("marks/*"), ["f0000y0000.1.claim", "f0000y0000.1.done"])
         self.assert_joined([0])
 
+        # It may also not tell whether somebody else has finished the job in the meantime.
+        for failures, code, kinds in [(1, 0, ["claim", "done"]), (2, 1, ["claim"])]:
+            self.share = self.dir / f"silent-{failures}"
+            self.share.mkdir()
+            with silent_about(".done", failures):
+                self.assertEqual(self.work("--beat", 9)[0], code)
+            self.assertEqual(self.files("marks/*"), [f"f0000y0000.1.{kind}" for kind in kinds])
+
         # The folder may also do what it is asked for while its answer gets lost.
         self.share = self.dir / "third"
         self.share.mkdir()
@@ -726,20 +839,28 @@ class FarmTest(unittest.TestCase):
         def unheard(action):
             def act(*names):
                 action(*names)
-                done = [os.path.basename(name) for name in names if str(name).endswith(".done")]
-                if done and done[0] not in lost:
-                    lost.extend(done)
+                marks = [os.path.basename(name) for name in names
+                         if str(name).endswith((".done", ".returned"))]
+                if marks and marks[0] not in lost:
+                    lost.extend(marks)
                     raise OSError(5, "Input/output error")
             return act
 
         with mock.patch.object(farm, "replace", unheard(replace)), \
                 mock.patch.object(os, "mkdir", unheard(os.mkdir)):
             code, printed = self.work()
-        self.assertEqual(code, 0, printed)
-        self.assertEqual(lost, ["f0000y0000.1.done", "f0000y0000.2.done"])
-        self.assertEqual(self.files("marks/*"), [
-            "f0000y0000.1.done", "f0000y0000.1.failed", "f0000y0000.2.claim", "f0000y0000.2.done"])
-        self.assert_joined([0])
+            self.assertEqual(code, 0, printed)
+            self.assertNotIn(farm.SUPERSEDED, printed)  # The result is its own.
+            self.assertEqual(self.files("marks/*"), [f"f0000y0000.{mark}" for mark in (
+                "1.done", "1.failed", "2.claim", "2.done")])
+            self.assert_joined([0])
+            for attempt in (3, 4, 5):
+                folder.write_mark(folder.manifest.jobs[0], attempt, "failed", {})
+            code, printed = self.queue("check", "--retry")
+            self.assertEqual(code, 0, printed)
+        self.assertEqual(lost, [f"f0000y0000.{mark}" for mark in (
+            "1.done", "2.done", "5.done", "5.returned")])
+        self.assertEqual(self.status()["free"], 1)
 
     def test_a_machine_that_fails_every_job_stops(self):
         self.plan("--scene", "broken", "--frames", 9)
@@ -1053,10 +1174,11 @@ class FarmTest(unittest.TestCase):
         # A link closes no attempt, not even one to a folder, because a file can replace it. It
         # counts as a result that `check` returns.
         link = Path(folder.mark(job, 8, "done"))
+        folder.write_mark(job, 8, "failed", {})
         for target in (outside, victim, self.dir / "created"):
             link.symlink_to(target)
             self.assertFalse(folder.close(job, 8))
-            self.assertEqual(folder.status(job, {8: {"done", "failed"}}).state, "done")
+            self.assertEqual(folder.board(), [("done", 8, 0)])
             self.assertRaises(farm.Failed, folder.record, job, 8)
             link.unlink()
         # Nor is a result read through a link, even if its record fits the file at the end.
