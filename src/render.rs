@@ -1,7 +1,7 @@
 //! Dual-pass Beauty & Clay renderer guaranteeing exact 0 px geometry parity
 //! and 0 chroma offset neutral grey Clay, with 1-frame hard-cut timeline support.
 
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Write};
 use std::num::NonZeroU32;
 use std::path::Path;
 
@@ -117,16 +117,43 @@ impl ImageBuffer {
     /// that may hold the new contents.
     pub fn save_png<P: AsRef<Path>>(&self, path: P) -> std::io::Result<()> {
         self.validate()?;
-        replace_file(path.as_ref(), |writer| {
-            let mut encoder = png::Encoder::new(writer, self.width, self.height);
-            encoder.set_color(png::ColorType::Rgb);
-            encoder.set_depth(png::BitDepth::Eight);
-            let mut png_writer = encoder.write_header().map_err(io::Error::other)?;
-            png_writer
-                .write_image_data(&self.rgb)
-                .map_err(io::Error::other)?;
-            png_writer.finish().map_err(io::Error::other)
-        })
+        // Streamed rather than through encode_png, which would hold a second compressed copy.
+        replace_file(path.as_ref(), |writer| self.write_png(writer))
+    }
+
+    /// Compresses the image into the bytes that [Self::save_png] writes, without touching the
+    /// file system. Several images can be compressed at the same time and then written in a
+    /// chosen order. The result holds the whole PNG in memory.
+    pub fn encode_png(&self) -> io::Result<EncodedPng> {
+        self.validate()?;
+        let mut bytes = Vec::new();
+        self.write_png(&mut bytes)?;
+        Ok(EncodedPng { bytes })
+    }
+
+    /// The buffer must be valid.
+    fn write_png(&self, writer: impl Write) -> io::Result<()> {
+        let mut encoder = png::Encoder::new(writer, self.width, self.height);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut png_writer = encoder.write_header().map_err(io::Error::other)?;
+        png_writer
+            .write_image_data(&self.rgb)
+            .map_err(io::Error::other)?;
+        png_writer.finish().map_err(io::Error::other)
+    }
+}
+
+/// A compressed PNG in memory, made by [ImageBuffer::encode_png].
+#[derive(Debug, Clone)]
+pub struct EncodedPng {
+    bytes: Vec<u8>,
+}
+
+impl EncodedPng {
+    /// Writes the PNG with the guarantees and exceptions of [ImageBuffer::save_png].
+    pub fn save<P: AsRef<Path>>(&self, path: P) -> io::Result<()> {
+        replace_file(path.as_ref(), |writer| writer.write_all(&self.bytes))
     }
 }
 
