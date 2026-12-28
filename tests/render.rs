@@ -112,6 +112,50 @@ fn checked_render_rejects_non_finite_hits_and_shader_results() {
     }
 }
 
+/// The ray through the middle of the picture has no direction.
+struct Blind;
+
+impl Scene for Blind {
+    fn name(&self) -> &'static str {
+        "blind"
+    }
+    fn description(&self) -> &'static str {
+        "Camera without a view direction"
+    }
+    fn camera(&self, _: f32) -> Camera {
+        Camera {
+            position: Vec3::ZERO,
+            forward: Vec3::ZERO,
+            right: Vec3::X,
+            up: Vec3::Y,
+            tan_half_fov: 1.0,
+        }
+    }
+    fn trace_primary(&self, ray: &Ray, _: f32) -> Option<Hit> {
+        assert!(ray.dir.is_finite());
+        None
+    }
+    fn shade_beauty(&self, _: &Ray, _: Option<&Hit>, _: f32) -> Vec3 {
+        Vec3::ZERO
+    }
+    fn shade_clay(&self, _: &Ray, _: Option<&Hit>, _: f32) -> f32 {
+        0.0
+    }
+}
+
+#[test]
+fn one_ray_that_is_not_finite_stops_the_render_before_it_is_traced() {
+    let cfg = RenderConfig {
+        width: 3,
+        samples: 1,
+        ..CFG
+    };
+    let error = try_render_dual(&Blind, &CpuRayonBackend, cfg).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    // Without a pixel at the middle, all rays are finite.
+    assert!(try_render_dual(&Blind, &CpuRayonBackend, RenderConfig { width: 4, ..cfg }).is_ok());
+}
+
 #[test]
 fn invalid_configuration_never_reaches_the_scene() {
     let scene = Probe::default();
