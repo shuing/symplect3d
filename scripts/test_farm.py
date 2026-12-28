@@ -290,7 +290,8 @@ class FarmTest(unittest.TestCase):
         code, printed = self.farm("plan", "--binary", self.binary, "--out", "-", "--frames", 2)
         self.assertEqual((code, len(json.loads(printed)["jobs"])), (0, 2))
         for wrong in (["--bands", 12], ["--frames", 0], ["--frame", 2**32 - 1, "--frames", 2],
-                      ["--shutter", 7], ["--scene", "../x"], ["--attempts", 0]):
+                      ["--shutter", 7], ["--scene", "../x"], ["--attempts", 0],
+                      ["--pass", "timeline", "--fps", farm.MAX_U32 // 30 + 1]):
             code, _ = self.farm("plan", "--binary", self.binary, "--out", self.dir / "wrong.json",
                                 "--height", 11, *wrong)
             self.assertEqual((code, (self.dir / "wrong.json").exists()), (2, False), wrong)
@@ -690,6 +691,13 @@ class FarmTest(unittest.TestCase):
                  "jobs": [{"first_row": 0, "frame": 0, "rows": 2048}]}
         farm.Manifest(json.dumps(large))  # The most pixels that the renderer accepts.
         texts.append(json.dumps(large).replace("2048", "2049"))
+        fps = farm.MAX_U32 // 30  # More frames than 32 bits can count would be in 30 s.
+        timeline = json.dumps({**good, "render": {**good["render"], "pass": "timeline", "fps": fps},
+                               "reference": {**good["reference"], "files": {
+                                   "timeline.png": digest, "qa.json": digest}}})
+        farm.Manifest(timeline)
+        texts.append(timeline.replace(str(fps), str(fps + 1)))
+        farm.Manifest(json.dumps({**good, "render": {**good["render"], "fps": farm.MAX_U32}}))
         with mock.patch.object(subprocess, "Popen", side_effect=AssertionError("it ran")):
             for text in texts:
                 self.manifest.write_text(text, encoding="utf-8")

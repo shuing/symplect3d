@@ -102,7 +102,8 @@ def check_render(render):
     height = integer(render["height"], 1, MAX_SIDE, "height")
     if width * height > MAX_PIXELS:
         raise Refused(f"width times height must be at most {MAX_PIXELS}")
-    integer(render["fps"], 1, MAX_U32, "fps")
+    # The timeline is 30 seconds long, and the renderer counts its frames in 32 bits.
+    integer(render["fps"], 1, MAX_U32 // 30 if render["pass"] == "timeline" else MAX_U32, "fps")
     integer(render["samples"], 1, MAX_SAMPLES, "samples")
     if render["shutter"] is not None and 360 % integer(render["shutter"], 1, 360, "shutter"):
         raise Refused("shutter must divide 360")
