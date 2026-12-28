@@ -130,8 +130,8 @@ fn rays_straight_down_along_the_axes_and_at_the_edges_hit() {
 
 #[test]
 fn two_crossings_inside_one_cell_are_not_stepped_over() {
-    // Over the diagonal the patch x z is the parabola s^2 and the ray falls from
-    // y = 0.3 and rises again: (s - 0.5)^2 - 0.01 = height over the patch.
+    // Over the diagonal the patch -x z is the parabola -s^2. The straight ray dips below
+    // it and comes out again: its height over the patch is (s - 0.5)^2 - 0.01.
     let saddle = HeightMap::from_fn(Vec2::ZERO, 1.0, 2, 2, |p| -p.x * p.y).unwrap();
     // y - h = y + s^2 with y = 0.24 - s, roots at 0.4 and 0.6.
     let origin = Vec3::new(0.0, 0.24, 0.0);

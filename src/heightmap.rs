@@ -191,7 +191,7 @@ impl HeightMap {
             return None;
         }
         // Grid units horizontally and m vertically. f64 keeps the root on the surface at
-        // large distances, and its basic operations are exact on every platform.
+        // large distances, and its basic operations round the same on every platform.
         let cell = f64::from(self.cell);
         let u0 = (f64::from(ray.origin.x) - f64::from(self.origin.x)) / cell;
         let v0 = (f64::from(ray.origin.z) - f64::from(self.origin.y)) / cell;
@@ -259,7 +259,7 @@ impl HeightMap {
                 now
             }
         };
-        'march: loop {
+        loop {
             let mut size = 1;
             let mut skip = false;
             for (level, &block) in BLOCKS.iter().enumerate() {
@@ -332,7 +332,6 @@ impl HeightMap {
                 }
                 i = along(u0 + du * t, du, i, first_i, size, self.nx - 1);
             }
-            continue 'march;
         }
     }
 
