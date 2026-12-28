@@ -2,7 +2,7 @@
 
 use glam::{Vec3, Vec4};
 
-use crate::math::{max, min, Ray};
+use crate::math::{lanes_in, max, min, Ray};
 
 /// Evaluation of an SDF at a 3D point: signed distance plus material/surface identifier.
 #[derive(Debug, Clone, Copy)]
@@ -37,6 +37,12 @@ impl SdfSample {
             self.union(sample())
         }
     }
+}
+
+/// Evaluation of an SDF at four points together.
+pub(crate) struct SdfBatch {
+    pub(crate) dist: Vec4,
+    pub(crate) surface_id: [u16; 4],
 }
 
 /// Ray-geometry intersection record shared identically by Beauty and Clay passes.
@@ -346,6 +352,10 @@ pub fn op_smooth_union(d1: f32, d2: f32, k: f32) -> f32 {
     d2 * (1.0 - h) + d1 * h - k * h * (1.0 - h)
 }
 
+fn is_valid_march(t_min: f32, t_max: f32, epsilon: f32) -> bool {
+    t_min.is_finite() && t_min >= 0.0 && t_max >= t_min && epsilon.is_finite() && epsilon > 0.0
+}
+
 /// Sphere-traces a scene SDF along ray from t_min to t_max.
 pub fn sphere_trace<F>(
     ray: &Ray,
@@ -358,13 +368,7 @@ pub fn sphere_trace<F>(
 where
     F: Fn(Vec3) -> SdfSample,
 {
-    if !t_min.is_finite()
-        || t_min < 0.0
-        || t_max.is_nan()
-        || t_max < t_min
-        || !epsilon.is_finite()
-        || epsilon <= 0.0
-    {
+    if !is_valid_march(t_min, t_max, epsilon) {
         return None;
     }
     let mut t = t_min;
@@ -379,11 +383,7 @@ where
             return None;
         }
         if sample.dist < tol {
-            // Offsets near the rounding of the coordinates would turn the normal into noise.
-            // Far from the origin, a wider minimum than 0.1 mm would blur thin shapes instead.
-            let rounding = f32::EPSILON * p.abs().max_element();
-            let offset = tol.max((64.0 * rounding).min(1e-4));
-            let normal = estimate_normal(p, offset, &sdf);
+            let normal = estimate_normal(p, normal_offset(p, tol), &sdf);
             return Some(Hit {
                 t,
                 position: p,
@@ -397,6 +397,105 @@ where
         }
     }
     None
+}
+
+/// Distance of the samples for the normal at `p` if the surface is nearer than `tol`.
+#[inline]
+fn normal_offset(p: Vec3, tol: f32) -> f32 {
+    // Offsets near the rounding of the coordinates would turn the normal into noise.
+    // Far from the origin, a wider minimum than 0.1 mm would blur thin shapes instead.
+    let rounding = f32::EPSILON * p.abs().max_element();
+    tol.max((64.0 * rounding).min(1e-4))
+}
+
+/// Groups of four rays that [sphere_trace_batch] advances in turns. A step cannot start
+/// before the distance of the last one is known, so the processor works on the other group.
+const GROUPS: usize = 2;
+
+/// Sphere-traces `rays[i]` into `hits[i]`, four rays at a time in vector lanes. `sdf` takes
+/// the X, Y and Z coordinates of four points. The hits have the bits of [sphere_trace] if
+/// each lane of the result depends only on the point in that lane.
+///
+/// `sdf` also gets a cache for work that nearby points share, such as
+/// [crate::math::Fbm2Batch]. Consecutive calls with the same cache follow the same rays or
+/// their neighbors. Pass `|p, _: &mut ()|` without one.
+///
+/// A ray that is done waits for the others, so this pays off for rays that take about as
+/// many steps, such as neighbors in an image.
+pub(crate) fn sphere_trace_batch<C, F>(
+    rays: &[Ray],
+    hits: &mut [Option<Hit>],
+    t_min: f32,
+    t_max: f32,
+    max_steps: u32,
+    epsilon: f32,
+    sdf: F,
+) where
+    C: Default,
+    F: Fn([Vec4; 3], &mut C) -> SdfBatch,
+{
+    assert_eq!(rays.len(), hits.len(), "one hit per ray");
+    hits.fill(None);
+    if !is_valid_march(t_min, t_max, epsilon) {
+        return;
+    }
+    let end = Vec4::splat(t_max);
+    let mut caches: [C; GROUPS] = std::array::from_fn(|_| C::default());
+    for (rays, hits) in rays.chunks(4 * GROUPS).zip(hits.chunks_mut(4 * GROUPS)) {
+        // Unused lanes repeat the last ray.
+        let ray = |i: usize| rays[i.min(rays.len() - 1)];
+        let group = |g: usize| [0, 1, 2, 3].map(|lane| ray(4 * g + lane));
+        let origin: [_; GROUPS] = std::array::from_fn(|g| lanes_of(group(g).map(|r| r.origin)));
+        let dir: [_; GROUPS] = std::array::from_fn(|g| lanes_of(group(g).map(|r| r.dir)));
+        let mut t = [Vec4::splat(t_min); GROUPS];
+        let mut marching = t.map(|t| t.cmpeq(t));
+        let mut found = [[None; 4]; GROUPS];
+        let mut active: [bool; GROUPS] = std::array::from_fn(|g| 4 * g < rays.len());
+        for _ in 0..max_steps {
+            for g in 0..GROUPS {
+                if !active[g] {
+                    continue;
+                }
+                let p = [0, 1, 2].map(|axis| origin[g][axis] + dir[g][axis] * t[g]);
+                let sample = sdf(p, &mut caches[g]);
+                let tol = epsilon * (1.0 + 0.015 * t[g]);
+                marching[g] &= p[0].is_finite_mask()
+                    & p[1].is_finite_mask()
+                    & p[2].is_finite_mask()
+                    & sample.dist.is_finite_mask()
+                    & tol.is_finite_mask();
+                let near = sample.dist.cmplt(tol);
+                for lane in lanes_in((marching[g] & near).bitmask()) {
+                    found[g][lane] = Some(sample.surface_id[lane]);
+                }
+                let next = t[g] + sample.dist.max(tol * 0.5);
+                marching[g] &= !near & next.cmple(end);
+                active[g] = marching[g].any();
+                t[g] = Vec4::select(marching[g], next, t[g]);
+            }
+            if active == [false; GROUPS] {
+                break;
+            }
+        }
+        for (i, hit) in hits.iter_mut().enumerate() {
+            let (g, lane) = (i / 4, i % 4);
+            let t = t[g][lane];
+            let position = rays[i].at(t);
+            let offset = normal_offset(position, epsilon * (1.0 + 0.015 * t));
+            *hit = found[g][lane].map(|surface_id| Hit {
+                t,
+                position,
+                normal: estimate_normal_batch(position, offset, &sdf, &mut caches[g]),
+                surface_id,
+            });
+        }
+    }
+}
+
+/// The X, Y and Z coordinates of four points, each in one vector.
+#[inline]
+pub(crate) fn lanes_of(points: [Vec3; 4]) -> [Vec4; 3] {
+    [0, 1, 2].map(|axis| Vec4::from_array(points.map(|p| p[axis])))
 }
 
 /// Tetrahedral central-difference normal estimation (4 SDF evaluations).
@@ -415,14 +514,23 @@ pub(crate) fn checked_normal<F>(p: Vec3, eps: f32, sdf: &F) -> Option<Vec3>
 where
     F: Fn(Vec3) -> SdfSample,
 {
-    let k0 = Vec3::new(1.0, -1.0, -1.0);
-    let k1 = Vec3::new(-1.0, -1.0, 1.0);
-    let k2 = Vec3::new(-1.0, 1.0, -1.0);
-    let k3 = Vec3::new(1.0, 1.0, 1.0);
-    let n = k0 * sdf(p + k0 * eps).dist
-        + k1 * sdf(p + k1 * eps).dist
-        + k2 * sdf(p + k2 * eps).dist
-        + k3 * sdf(p + k3 * eps).dist;
+    unit_gradient(TETRAHEDRON.map(|k| sdf(p + k * eps).dist))
+}
+
+/// Offsets of the four samples for a gradient.
+const TETRAHEDRON: [Vec3; 4] = [
+    Vec3::new(1.0, -1.0, -1.0),
+    Vec3::new(-1.0, -1.0, 1.0),
+    Vec3::new(-1.0, 1.0, -1.0),
+    Vec3::new(1.0, 1.0, 1.0),
+];
+
+/// Direction of the gradient from the distances at the corners of [TETRAHEDRON].
+#[inline]
+fn unit_gradient(dist: [f32; 4]) -> Option<Vec3> {
+    let [a, b, c, d] = dist;
+    let [k0, k1, k2, k3] = TETRAHEDRON;
+    let n = k0 * a + k1 * b + k2 * c + k3 * d;
     let len = n.length();
     if !len.is_finite() {
         None
@@ -431,6 +539,15 @@ where
     } else {
         Some(Vec3::Y)
     }
+}
+
+/// [estimate_normal] with all four samples in one evaluation.
+fn estimate_normal_batch<C, F>(p: Vec3, eps: f32, sdf: &F, cache: &mut C) -> Vec3
+where
+    F: Fn([Vec4; 3], &mut C) -> SdfBatch,
+{
+    let corners = lanes_of(TETRAHEDRON.map(|k| p + k * eps));
+    unit_gradient(sdf(corners, cache).dist.to_array()).unwrap_or(Vec3::Y)
 }
 
 /// Unit normal and mean curvature at `p` from five SDF evaluations. The curvature is `1/r`
@@ -697,11 +814,20 @@ mod tests {
         assert!(op_smooth_union(0.3, f32::NAN, 0.1).is_nan());
         assert_eq!(sd_tapered_cylinder_y(Vec3::ZERO, 1.0, 0.5, 0.0), 0.0);
         let ray = Ray::new(Vec3::ZERO, Vec3::Z);
-        let inside = |_| SdfSample::new(-1.0, 3);
-        assert!(sphere_trace(&ray, 3.0, 1.0, 8, 0.001, inside).is_none());
-        assert!(sphere_trace(&ray, 0.0, 1.0, 8, 0.0, inside).is_none());
+        let misses = |range, epsilon, d| {
+            trace(&[ray; 5], range, 8, epsilon, |_| SdfSample::new(d, 3))
+                .iter()
+                .all(Option::is_none)
+        };
+        assert!(!misses((0.0, 1.0), 0.001, -1.0));
+        assert!(misses((3.0, 1.0), 0.001, -1.0));
+        assert!(misses((0.0, 1.0), 0.0, -1.0));
+        // The distance equals the tolerance at first, and is a hit one step later.
+        assert!(!misses((0.0, 1.0), 0.001, 0.001));
+        // The tolerance overflows.
+        assert!(misses((100.0, 200.0), f32::MAX, -1.0));
         for d in [f32::NAN, f32::NEG_INFINITY, f32::INFINITY] {
-            assert!(sphere_trace(&ray, 0.0, 1.0, 8, 0.001, |_| SdfSample::new(d, 3)).is_none());
+            assert!(misses((0.0, 1.0), 0.001, d));
         }
     }
 
@@ -833,6 +959,46 @@ mod tests {
         }
     }
 
+    /// The hits of [sphere_trace], checked to be those of [sphere_trace_batch] bit for bit.
+    fn trace(
+        rays: &[Ray],
+        (t_min, t_max): (f32, f32),
+        max_steps: u32,
+        epsilon: f32,
+        sdf: impl Fn(Vec3) -> SdfSample,
+    ) -> Vec<Option<Hit>> {
+        let single = |ray| sphere_trace(ray, t_min, t_max, max_steps, epsilon, &sdf);
+        let hits: Vec<_> = rays.iter().map(single).collect();
+        let stale = Hit {
+            t: 0.0,
+            position: Vec3::ZERO,
+            normal: Vec3::Y,
+            surface_id: 99,
+        };
+        let mut batch = vec![Some(stale); rays.len()];
+        let lanes = |[x, y, z]: [Vec4; 3], _: &mut ()| {
+            let samples = [0, 1, 2, 3].map(|i| sdf(Vec3::new(x[i], y[i], z[i])));
+            SdfBatch {
+                dist: Vec4::from_array(samples.map(|s| s.dist)),
+                surface_id: samples.map(|s| s.surface_id),
+            }
+        };
+        sphere_trace_batch(rays, &mut batch, t_min, t_max, max_steps, epsilon, lanes);
+        for (i, (hit, expected)) in batch.iter().zip(&hits).enumerate() {
+            let bits = |hit: Hit| {
+                let vectors = [hit.position, hit.normal].map(|v| v.to_array().map(f32::to_bits));
+                (hit.t.to_bits(), vectors, hit.surface_id)
+            };
+            assert_eq!(
+                hit.map(bits),
+                expected.map(bits),
+                "ray {i} of {}",
+                rays.len()
+            );
+        }
+        hits
+    }
+
     #[test]
     fn soft_shadows_do_not_depend_on_the_unit_of_length() {
         let sun = Vec3::new(0.48, 0.64, 0.6);
@@ -904,10 +1070,10 @@ mod tests {
                 let direction = Vec3::from_array([0, 1, 2].map(|k| hash2(i, k) - 0.5));
                 let side = direction.cross(axis).normalize();
                 let ray = Ray::new(center + side * 9.0 * radius, -side);
-                let hit = sphere_trace(&ray, 0.0, 20.0 * radius, 64, 1e-2 * radius, |p| {
+                let hits = trace(&[ray], (0.0, 20.0 * radius), 64, 1e-2 * radius, |p| {
                     SdfSample::new(sd_capsule(p, center - end, center + end, radius), 1)
                 });
-                let normal = hit.expect("the ray crosses the axis").normal;
+                let normal = hits[0].expect("the ray crosses the axis").normal;
                 assert!(normal.dot(side) > limit, "{radius} m: {normal}, {side}");
             }
         }
@@ -916,12 +1082,57 @@ mod tests {
     #[test]
     fn sphere_trace_hits_unit_sphere() {
         let ray = Ray::new(Vec3::new(0.0, 0.0, -4.0), Vec3::Z);
-        let hit = sphere_trace(&ray, 0.0, 20.0, 96, 1e-4, |p| {
+        let hits = trace(&[ray], (0.0, 20.0), 96, 1e-4, |p| {
             SdfSample::new(sd_sphere(p, 1.0), 7)
         });
-        let hit = hit.expect("should hit sphere");
+        let hit = hits[0].expect("should hit sphere");
         assert_eq!(hit.surface_id, 7);
         assert!((hit.t - 3.0).abs() < 1e-2);
         assert!((hit.normal - Vec3::new(0.0, 0.0, -1.0)).length() < 1e-2);
+
+        // Neighbors hit the sphere or the wall after different numbers of steps, graze the
+        // sphere, start at an invalid point or meet an invalid distance. Every number of
+        // rays leaves other lanes unused.
+        let sdf = |p: Vec3| {
+            let (sphere, wall) = (sd_sphere(p, 1.0), 4.0 - p.z);
+            let dist = if p.y > 1.3 {
+                f32::NAN
+            } else {
+                sphere.min(wall)
+            };
+            SdfSample::new(dist, if sphere < wall { 7 } else { 8 })
+        };
+        let rays: Vec<_> = (0..21)
+            .map(|i| match i {
+                9 => Ray::new(Vec3::new(f32::INFINITY, 0.0, -4.0), Vec3::Z),
+                _ => Ray::new(
+                    Vec3::new(0.0, i as f32 * 0.1 - 0.3, -4.0),
+                    Vec3::new(0.0, (i % 3) as f32 * 0.05, 1.0),
+                ),
+            })
+            .collect();
+        for count in 0..=rays.len() {
+            // The wall is at the very end of the second range, and out of reach in the last two.
+            for (t_max, max_steps, epsilon, walls) in [
+                (20.0, 96, 1e-4, true),
+                (8.0, 96, 1e-3, true),
+                (7.9, 96, 1e-4, false),
+                (20.0, 6, 1e-4, false),
+            ] {
+                let hits = trace(&rays[..count], (0.0, t_max), max_steps, epsilon, sdf);
+                let ids: Vec<_> = hits
+                    .iter()
+                    .map(|hit| hit.map(|hit| hit.surface_id))
+                    .collect();
+                if count == rays.len() {
+                    assert_eq!(ids.contains(&Some(8)), walls, "{ids:?}");
+                    assert!(ids.contains(&Some(7)) && ids.contains(&None), "{ids:?}");
+                }
+            }
+            // Some rays arrive at the very last step.
+            for max_steps in 0..12 {
+                trace(&rays[..count], (0.0, 20.0), max_steps, 1e-4, sdf);
+            }
+        }
     }
 }

@@ -4,6 +4,8 @@
 //! cylindrical transformer, and wind-swaying power lines
 //! silhouetted against dramatic advected sunset cumulus clouds.
 
+use std::cell::RefCell;
+
 use glam::{Vec2, Vec3, Vec3Swizzles, Vec4};
 
 use crate::camera::{Camera, OrbitTrajectory};
@@ -437,6 +439,7 @@ impl SunsetPoleCloudsScene {
         }
 
         const STEPS: usize = 14;
+        const GROUPS: usize = STEPS.div_ceil(4);
         let dt = (t_top - t_base) / STEPS as f32;
         let mut trans = 1.0f32;
         let mut light_acc = Vec3::ZERO;
@@ -447,26 +450,43 @@ impl SunsetPoleCloudsScene {
         // ray and toward the sun. Corner values depend only on the cell, so each worker
         // can keep its memos across rays, frames and scenes.
         thread_local! {
-            static CELLS: [[CloudMemo; 2]; STEPS] =
-                const { [const { [const { CloudMemo::new() }; 2] }; STEPS] };
+            static CELLS: RefCell<[[CloudMemo; 2]; GROUPS]> =
+                const { RefCell::new([const { [const { CloudMemo::new() }; 2] }; GROUPS]) };
         }
-        CELLS.with(|cells| {
-            let density = |p, memo| self.clouds.density_near(p, &self.wind, time_sec, memo);
-            for (i, [on_ray, sunward]) in cells.iter().enumerate() {
-                let t = t_base + (i as f32 + 0.5) * dt;
-                let p = ray.at(t);
-                let d = density(p, on_ray);
-                if d > 0.002 {
-                    let d_sun = density(p + self.lighting.sun_dir * 4.5, sunward);
-                    let beer = exp(-d_sun * 2.4);
-                    let warm_lit = self.lighting.sun_color * (0.55 * beer * phase);
-                    let cool_shadow = Vec3::new(0.11, 0.16, 0.34) * (1.0 - beer * 0.6);
-                    let attenuation = exp(-d * dt * 0.18);
-                    let scatter = (warm_lit + cool_shadow) * (1.0 - attenuation);
-                    light_acc += trans * scatter;
-                    trans *= attenuation;
-                    if trans < 0.04 {
-                        break;
+        CELLS.with_borrow_mut(|cells| {
+            let density = |p, memo: &mut _| self.clouds.density_near(p, &self.wind, time_sec, memo);
+            let point = |group: usize| {
+                let i = (4 * group) as f32;
+                let t = t_base + (Vec4::new(i, i + 1.0, i + 2.0, i + 3.0) + 0.5) * dt;
+                [0, 1, 2].map(|axis| ray.origin[axis] + ray.dir[axis] * t)
+            };
+            // Four steps at a time. Computing all of them before the first branch on a density
+            // is faster, although the march may end early.
+            let mut on_ray = [[0.0; 4]; GROUPS];
+            for (group, [memo, _]) in cells.iter_mut().enumerate() {
+                on_ray[group] = density(point(group), memo).to_array();
+            }
+            let sunward = self.lighting.sun_dir * 4.5;
+            'march: for (group, [_, memo]) in cells.iter_mut().enumerate() {
+                let steps = STEPS - 4 * group;
+                let mut toward_sun = None;
+                for (lane, d) in on_ray[group].into_iter().enumerate().take(steps) {
+                    if d > 0.002 {
+                        let d_sun = toward_sun.get_or_insert_with(|| {
+                            let p = point(group);
+                            let p = [0, 1, 2].map(|axis| p[axis] + sunward[axis]);
+                            density(p, memo).to_array()
+                        })[lane];
+                        let beer = exp(-d_sun * 2.4);
+                        let warm_lit = self.lighting.sun_color * (0.55 * beer * phase);
+                        let cool_shadow = Vec3::new(0.11, 0.16, 0.34) * (1.0 - beer * 0.6);
+                        let attenuation = exp(-d * dt * 0.18);
+                        let scatter = (warm_lit + cool_shadow) * (1.0 - attenuation);
+                        light_acc += trans * scatter;
+                        trans *= attenuation;
+                        if trans < 0.04 {
+                            break 'march;
+                        }
                     }
                 }
             }
@@ -851,6 +871,54 @@ mod tests {
             }
             assert!(skipped * 5 > inside * 4, "{skipped} of {inside}");
         }
+    }
+
+    #[test]
+    fn grouped_cloud_steps_match_a_march_of_single_steps() {
+        let mut scene = SunsetPoleCloudsScene::new();
+        let march = |scene: &SunsetPoleCloudsScene, ray: &Ray, time: f32| {
+            let (clouds, lighting) = (&scene.clouds, &scene.lighting);
+            let density = |p| clouds.density(p, &scene.wind, time);
+            let reach = |altitude: f32| (altitude - ray.origin.y) / ray.dir.y;
+            let start = reach(clouds.base_altitude).max(2.0);
+            let end = reach(clouds.top_altitude).min(240.0);
+            let (mut light, mut trans) = (Vec3::ZERO, 1.0);
+            if ray.dir.y <= 0.02 || end <= start {
+                return (light, trans);
+            }
+            let dt = (end - start) / 14.0;
+            let sun_dot = ray.dir.dot(lighting.sun_dir).clamp(-1.0, 1.0);
+            let phase = lerp(0.55, 1.75, smoothstep(-0.3, 0.95, sun_dot));
+            for i in 0..14 {
+                let p = ray.at(start + (i as f32 + 0.5) * dt);
+                let d = density(p);
+                if d > 0.002 && trans >= 0.04 {
+                    let beer = exp(-density(p + lighting.sun_dir * 4.5) * 2.4);
+                    let lit = lighting.sun_color * (0.55 * beer * phase);
+                    let shadow = Vec3::new(0.11, 0.16, 0.34) * (1.0 - beer * 0.6);
+                    let attenuation = exp(-d * dt * 0.18);
+                    light += trans * ((lit + shadow) * (1.0 - attenuation));
+                    trans *= attenuation;
+                }
+            }
+            (light, trans)
+        };
+        let bits = |(light, trans): (Vec3, f32)| light.extend(trans).to_array().map(f32::to_bits);
+        let (mut hazy, mut opaque) = (0, 0);
+        // Only the last clouds are thick enough to end a march early.
+        for (time, density_scale) in [(0.0, 0.32), (14.0, 0.32), (5.0, 4.0)] {
+            scene.clouds.density_scale = density_scale;
+            let camera = scene.camera(time);
+            for i in 0..64 * 36 {
+                let ray = camera.ray(i % 64, i / 64, 64, 36, (0.5, 0.5));
+                let clouds = scene.march_clouds(&ray, time);
+                let expected = march(&scene, &ray, time);
+                assert_eq!(bits(clouds), bits(expected), "{ray:?} at {time} s");
+                hazy += usize::from(clouds.1 < 1.0);
+                opaque += usize::from(clouds.1 < 0.04);
+            }
+        }
+        assert!(hazy > 1000 && opaque > 200, "{hazy} hazy, {opaque} opaque");
     }
 
     #[test]

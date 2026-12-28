@@ -1,0 +1,107 @@
+name: Checks
+"on":
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+# A new push to a pull request stops its older run. Every commit on main keeps its own run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+env:
+  # Empty on main. Pull requests check out a merge of this commit into the base branch.
+  PR_HEAD: ${{ github.event.pull_request.head.sha }}
+  RUSTDOCFLAGS: "-D warnings"
+jobs:
+  rust:
+    name: Rust ${{ matrix.toolchain }} / Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # The first entry is rust-version in Cargo.toml.
+        toolchain: ["1.85.0", "stable"]
+    env:
+      RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust and show versions
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt --component clippy --no-self-update
+          echo "Tested commit: $(git rev-parse HEAD), pull request head: ${PR_HEAD:-none}"
+          rustc -Vv
+          cargo -V
+          cargo fmt --version
+          cargo clippy -V
+      - name: Format
+        run: cargo fmt --check
+      - name: Test (default features)
+        run: cargo test --locked
+      - name: Document (default features)
+        run: cargo doc --locked --no-deps
+      # Clippy steps also run after a failure, so one run shows every lint.
+      - name: Lint (default features)
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked --all-targets -- -D warnings
+      # The runner has no GPU. These steps compile the kernels but do not run them.
+      - name: Compile only, no GPU run (wgpu)
+        run: cargo check --locked --all-targets --features wgpu
+      - name: Document (wgpu)
+        run: cargo doc --locked --features wgpu --no-deps
+      - name: Lint (wgpu)
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked --all-targets --features wgpu -- -D warnings
+
+  platforms:
+    name: Rust stable / ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            os: macos-26
+          - name: Windows
+            os: windows-2025
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust and show versions
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          echo "Tested commit: $(git rev-parse HEAD), pull request head: ${PR_HEAD:-none}"
+          rustc -Vv
+          cargo -V
+      - name: Test (default features)
+        run: cargo test --locked
+
+  python:
+    name: Python scripts / Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.10"
+      - name: Install OpenCV and NumPy and show versions
+        run: |
+          python -m pip install --only-binary :all: opencv-python-headless==5.1.0.95 numpy==2.2.6
+          echo "Tested commit: $(git rev-parse HEAD), pull request head: ${PR_HEAD:-none}"
+          python -V
+          python -m pip list
+      - name: Test
+        run: python -m unittest -v scripts/test_qa_diagnostics.py scripts/test_bench.py

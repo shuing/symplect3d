@@ -243,12 +243,23 @@ fn interleaved_builtin_frames_match_direct_queries_before_quantization() {
             (t, scene.camera(t), scene.prepare_frame(cfg).unwrap())
         });
         for y in 0..18 {
+            let rays = |camera: &Camera| {
+                std::array::from_fn::<_, 32, _>(|x| camera.ray(x as u32, y, 32, 18, (0.5, 0.5)))
+            };
+            let batches = frames.each_ref().map(|(_, camera, frame)| {
+                let mut hits = [None; 32];
+                for (rays, hits) in rays(camera).chunks(13).zip(hits.chunks_mut(13)) {
+                    frame.trace_batch(rays, hits);
+                }
+                hits
+            });
             for x in 0..32 {
-                for (t, camera, frame) in &frames {
+                for ((t, camera, frame), batch) in frames.iter().zip(&batches) {
                     let ray = camera.ray(x, y, 32, 18, (0.5, 0.5));
                     let hit = frame.trace_primary(&ray);
                     let direct = scene.trace_primary(&ray, *t);
                     assert_eq!(hit.map(hit_bits), direct.map(hit_bits));
+                    assert_eq!(batch[x as usize].map(hit_bits), direct.map(hit_bits));
                     let (rgb, luma) = frame.shade_pair(&ray, hit.as_ref());
                     let beauty = scene.shade_beauty(&ray, direct.as_ref(), *t);
                     let clay = scene.shade_clay(&ray, direct.as_ref(), *t);

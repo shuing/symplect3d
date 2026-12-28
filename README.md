@@ -24,7 +24,7 @@ Rust and Cargo **1.85+** (Edition 2021) build the library and CLI. Optional tool
 | Rust / Cargo | `rustc 1.85.1` / `cargo 1.85.1` |
 | FFmpeg / FFprobe | `ffmpeg 7.1.6` / `ffprobe 7.1.6` |
 | Python / OpenCV / NumPy | `Python 3.13.5` / `OpenCV 5.1.0` (`opencv-python-headless 5.1.0.95`) / `NumPy 2.5.5` |
-| `CARGO_BUILD_JOBS=2 cargo test` | **186 passed, 0 failed** · 136 library + 29 integration + 1 example + 20 documentation · 0 compiler warnings |
+| `CARGO_BUILD_JOBS=2 cargo test` | **189 passed, 0 failed** · 137 library + 31 integration + 1 example + 20 documentation · 0 compiler warnings |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` (Clippy, rustdoc) |
 | `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py` | **11 passed, 0 failed** |
 | `cargo test --features wgpu --test gpu` | **11 passed, 0 failed** · lavapipe and llvmpipe, no hardware GPU |
@@ -50,7 +50,9 @@ The checks ran at `508a33c` and the timings at its parent `b95e091`, which rende
 
 The smoke renders used the settings below. Every value in the QA rows of that table was the same on this Mac, including both `geometry_hash` values. The four PNG files are byte-identical to those from Linux. Other jobs were running on the Mac during the measurements.
 
-Linux ARM64, Intel Macs and Windows remain untested.
+Later changes made both scenes faster. With v0.1.2 and the four-ray march of the shore, the same smoke renders took `78.7 ms` of render time and `160.0 ms` of CPU time for `sunset_pole_clouds`, and `150.8 ms` and `270.0 ms` for `snow_shore_macro` (medians of 10 runs with 2 threads, other jobs running).
+
+Windows (x86-64) has only run the automated tests on GitHub Actions. Linux ARM64 and Intel Macs remain untested.
 
 On any platform, `cargo test --lib portable` checks that sines, exponentials and powers return the bits of this host.
 
@@ -322,7 +324,7 @@ Implement `render::Scene` to draw your own geometry, or pass a closure to `Parti
 
 `ComputeBackend::try_for_each_mut` dispatches host kernels over disjoint image rows or blocks of particle data. If several items fail, it returns the error with the lowest index at any thread count. `ParticleField::step_with` accepts a custom acceleration function, updates velocity before position and preserves the previous state if any update is non-finite. These closures run only on the CPU. GPU kernels are written in WGSL and start through `gpu::Gpu`.
 
-Override `Scene::prepare_frame` to build a `render::SceneFrame` once per validated render. Carry state for `cfg.time_sec()` in the frame so concurrent renders can use different times. The default calls the existing scene methods. The pole scene uses `sdf::CapsuleBatch` to test four wire segments of equal radius together. The shore uses `WaveField::at_time` to share swell directions and phase offsets across height and foam queries.
+Override `Scene::prepare_frame` to build a `render::SceneFrame` once per validated render. Carry state for `cfg.time_sec()` in the frame so concurrent renders can use different times. The default calls the existing scene methods. The pole scene uses `sdf::CapsuleBatch` to test four wire segments of equal radius together. The shore uses `WaveField::at_time` to share swell directions and phase offsets across height and foam queries. Override `SceneFrame::trace_batch` to trace neighboring rays together. The shore uses it to march four rays at a time in vector lanes.
 
 Use `sdf::SdfSample::union_bounded` to skip an expensive field when its lower bound is at least the current distance. Include motion and procedural displacement in the bound. If the bound can overestimate the distance, use `union`.
 
@@ -405,7 +407,7 @@ Use `angle()`, `water_level()` and `outflow()` for drawing. `poured()` counts th
 
 ### Core invariants
 
-1. **C1 · Geometry.** Call `SceneFrame::trace_primary` once per sample. `SceneFrame::shade_pair` shares the hit or miss. One sample uses the pixel center, four use a 2×2 grid, and all other counts use deterministic Halton offsets in bases 2 and 3.
+1. **C1 · Geometry.** Trace every sample once. `SceneFrame::trace_batch` takes consecutive samples of a row and by default calls `SceneFrame::trace_primary` for each. `SceneFrame::shade_pair` shares the hit or miss. One sample uses the pixel center, four use a 2×2 grid, and all other counts use deterministic Halton offsets in bases 2 and 3.
 2. **C2 · Clay.** `clay_to_u8` writes `[v, v, v]` after quantization and dithering. Every pixel must satisfy `R == G == B`.
 3. **C3 · Timeline.** `TimelineSchedule::is_clay_frame` selects one complete pass on each frame with no blending.
 4. **C4 · Highlights.** `tonemap_agx` applies a soft shoulder before sRGB encoding. `triangular_dither` reduces banding in gradients.
