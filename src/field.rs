@@ -1,6 +1,8 @@
 //! Composable physical field kernels inspired by NVIDIA Warp's modular design,
 //! implemented in strictly CUDA-independent Rust with SoA layouts.
 
+use std::ops::{Mul, Sub};
+
 use glam::{Vec2, Vec3};
 
 use crate::backend::{ComputeBackend, CpuRayonBackend};
@@ -123,32 +125,6 @@ impl Swell {
     }
 }
 
-/// The swell is cheap to evaluate. Defer the three octaves of ripple noise
-/// until we know that the water can affect the surface at this point.
-pub(crate) struct WaveHeight {
-    swell: f32,
-    amplitude: f32,
-    max_ripple: f32,
-    ripple_coord: Vec2,
-}
-
-impl WaveHeight {
-    const RIPPLE_SCALE: f32 = 0.35;
-    pub(crate) const RIPPLE_OCTAVES: usize = 3;
-
-    #[inline]
-    pub(crate) fn upper_bound(&self) -> f32 {
-        self.swell + self.max_ripple
-    }
-
-    /// Pass [fbm2] or an equivalent memo with [Self::RIPPLE_OCTAVES] octaves.
-    #[inline]
-    pub(crate) fn evaluate(&self, fbm: impl FnOnce(Vec2) -> f32) -> f32 {
-        let ripple = (fbm(self.ripple_coord) - 0.5) * self.amplitude * Self::RIPPLE_SCALE;
-        self.swell + ripple
-    }
-}
-
 impl WaveField {
     /// Prepare the swells and texture offsets once for many queries at `t` seconds.
     #[inline]
@@ -158,7 +134,7 @@ impl WaveField {
         let phase = t * self.speed * k;
         // Centered fBM lies in [-0.5, 0.5]. Allow for roundoff and multiply
         // in evaluation order, even when the amplitude is subnormal.
-        let max_ripple = 0.51 * self.amplitude.abs() * WaveHeight::RIPPLE_SCALE;
+        let max_ripple = 0.51 * self.amplitude.abs() * WaveFrame::RIPPLE_SCALE;
         WaveFrame {
             amplitude: self.amplitude,
             max_ripple,
@@ -198,11 +174,14 @@ impl WaveField {
 }
 
 impl WaveFrame {
+    const RIPPLE_SCALE: f32 = 0.35;
+    pub(crate) const RIPPLE_OCTAVES: usize = 3;
+
     /// Surface elevation at the frame time, with the same bits as [WaveField::height].
     #[inline]
     pub fn height(&self, xz: Vec2) -> f32 {
-        self.height_sample(xz)
-            .evaluate(|p| fbm2(p, WaveHeight::RIPPLE_OCTAVES as u32))
+        let coord = Vec2::from_array(self.ripple_coord(xz.to_array()));
+        self.swell(xz) + self.ripple(fbm2(coord, Self::RIPPLE_OCTAVES as u32))
     }
 
     /// No crest rises above this height at any point or time.
@@ -211,16 +190,37 @@ impl WaveFrame {
         self.max_height
     }
 
+    /// Elevation without ripples, which are far more expensive.
     #[inline]
-    pub(crate) fn height_sample(&self, xz: Vec2) -> WaveHeight {
-        let swell =
-            self.amplitude * (0.65 * self.primary.sine(xz) + 0.25 * self.secondary.sine(xz));
-        WaveHeight {
-            swell,
-            amplitude: self.amplitude,
-            max_ripple: self.max_ripple,
-            ripple_coord: xz * 1.4 - self.ripple_offset,
-        }
+    pub(crate) fn swell(&self, xz: Vec2) -> f32 {
+        self.amplitude * (0.65 * self.primary.sine(xz) + 0.25 * self.secondary.sine(xz))
+    }
+
+    /// Ripples never exceed this height above or below the swell.
+    #[inline]
+    pub(crate) fn max_ripple(&self) -> f32 {
+        self.max_ripple
+    }
+
+    /// Where to sample the noise of the ripples, for one point or four in lanes.
+    #[inline]
+    pub(crate) fn ripple_coord<V>(&self, [x, z]: [V; 2]) -> [V; 2]
+    where
+        V: Mul<f32, Output = V> + Sub<f32, Output = V>,
+    {
+        [
+            x * 1.4 - self.ripple_offset.x,
+            z * 1.4 - self.ripple_offset.y,
+        ]
+    }
+
+    /// Ripple height from [fbm2] with [Self::RIPPLE_OCTAVES] octaves at [Self::ripple_coord].
+    #[inline]
+    pub(crate) fn ripple<V>(&self, noise: V) -> V
+    where
+        V: Mul<f32, Output = V> + Sub<f32, Output = V>,
+    {
+        (noise - 0.5) * self.amplitude * Self::RIPPLE_SCALE
     }
 
     /// Foam intensity at the frame time, with the same bits as [WaveField::foam].
@@ -650,7 +650,7 @@ mod tests {
                     let foam = (crest * smoothstep(0.42, 0.78, noise)).clamp(0.0, 1.0);
                     assert_eq!(waves.height(xz).to_bits(), (swell + ripple).to_bits());
                     assert_eq!(waves.foam(xz).to_bits(), foam.to_bits());
-                    assert!(swell + ripple <= waves.height_sample(xz).upper_bound());
+                    assert!(swell + ripple <= waves.swell(xz) + waves.max_ripple());
                     assert!((swell + ripple).abs() <= waves.max_height());
                 }
             }

@@ -1,6 +1,7 @@
 //! Core math, ray, bounding-box, deterministic hashing, and procedural noise primitives.
 
 use std::cell::Cell;
+use std::ops::{Add, AddAssign, Div, Mul, Sub};
 
 use glam::{Vec2, Vec3, Vec4};
 
@@ -27,6 +28,11 @@ impl Ray {
     pub fn at(&self, t: f32) -> Vec3 {
         self.origin + self.dir * t
     }
+
+    #[inline]
+    pub(crate) fn is_finite(&self) -> bool {
+        self.origin.is_finite() && self.dir.is_finite()
+    }
 }
 
 /// Axis-aligned bounding box for fast spatial culling.
@@ -45,8 +51,7 @@ impl Aabb {
     /// Slab ray-AABB intersection returning Some((t_near, t_far)).
     #[inline]
     pub fn intersect(&self, ray: &Ray, t_min: f32, t_max: f32) -> Option<(f32, f32)> {
-        if !ray.origin.is_finite()
-            || !ray.dir.is_finite()
+        if !ray.is_finite()
             || ray.dir == Vec3::ZERO
             || !self.min.is_finite()
             || !self.max.is_finite()
@@ -188,7 +193,7 @@ const fn corners2([ix, iy]: [i32; 2]) -> [f32; 4] {
 }
 
 /// Smooth 2D value noise in [0.0, 1.0].
-// Fbm2Memo::sample repeats these operations in vector lanes. Change both.
+// Fbm2Memo::sample and LaneCells2::noise repeat these operations in vector lanes. Change all.
 #[inline]
 pub fn value_noise2(p: Vec2) -> f32 {
     if !p.is_finite() {
@@ -249,14 +254,14 @@ pub fn value_noise3(p: Vec3) -> f32 {
 }
 
 /// Sums octaves of noise with halving amplitudes and normalizes the result.
+/// The noise is one value or a [Vec4] of independent lanes.
 #[inline]
-fn fbm<P>(
-    mut p: P,
-    octaves: usize,
-    noise: impl Fn(usize, &P) -> f32,
-    next: impl Fn(P) -> P,
-) -> f32 {
-    let mut sum = 0.0;
+fn fbm<P, V>(mut p: P, octaves: usize, noise: impl Fn(usize, &P) -> V, next: impl Fn(P) -> P) -> V
+where
+    V: Default + AddAssign + Div<f32, Output = V>,
+    f32: Mul<V, Output = V>,
+{
+    let mut sum = V::default();
     let mut amp = 0.5;
     let mut norm = 0.0;
     for octave in 0..octaves {
@@ -271,13 +276,22 @@ fn fbm<P>(
     if norm > 0.0 {
         sum / norm
     } else {
-        0.0
+        V::default()
     }
 }
 
 #[inline]
 fn next_octave2(p: Vec2) -> Vec2 {
-    Vec2::new(p.x * 1.62 - p.y * 1.21, p.x * 1.21 + p.y * 1.62)
+    rotate_octave2(p.to_array()).into()
+}
+
+/// [next_octave2] for one point or for four points in lanes.
+#[inline]
+fn rotate_octave2<T>([x, y]: [T; 2]) -> [T; 2]
+where
+    T: Copy + Mul<f32, Output = T> + Add<Output = T> + Sub<Output = T>,
+{
+    [x * 1.62 - y * 1.21, x * 1.21 + y * 1.62]
 }
 
 #[inline]
@@ -293,6 +307,124 @@ pub fn fbm2(p: Vec2, octaves: u32) -> f32 {
 /// 3D fractional Brownian motion in approximately [0.0, 1.0].
 pub fn fbm3(p: Vec3, octaves: u32) -> f32 {
     fbm(p, octaves as usize, |_, p| value_noise3(*p), next_octave3)
+}
+
+/// The lattice cells last visited by four points in one octave. The values along the near and
+/// the far edge of a cell are kept as the value at the first corner and the difference to the
+/// second.
+#[derive(Clone, Copy)]
+struct LaneCells2 {
+    cell: [Vec4; 2],
+    edges: [[Vec4; 2]; 2],
+}
+
+impl LaneCells2 {
+    /// Hashes the corners of four cells.
+    #[inline]
+    fn at(cell: [Vec4; 2]) -> Self {
+        let [x, y] = cell.map(|axis| axis.to_array().map(|v| v as i32));
+        // One corner of all four cells at a time, so that the compiler can hash them together.
+        let corner = |dx: i32, dy: i32| {
+            let hash = |i: usize| hash2(x[i].wrapping_add(dx), y[i].wrapping_add(dy));
+            Vec4::new(hash(0), hash(1), hash(2), hash(3))
+        };
+        // Neighboring rays mostly share a cell.
+        let [a, b, c, d] = if x == [x[0]; 4] && y == [y[0]; 4] {
+            let [a, b, c, d] = corners2([x[0], y[0]]);
+            let all = |v: f32| Vec4::new(v, v, v, v);
+            [all(a), all(b), all(c), all(d)]
+        } else {
+            [corner(0, 0), corner(1, 0), corner(0, 1), corner(1, 1)]
+        };
+        let (b, d) = (b - a, d - c);
+        Self {
+            cell,
+            edges: [[a, b], [c, d]],
+        }
+    }
+
+    /// Moves `cells[i]` to the points in `octaves[i]`. Returns false if a point is not finite
+    /// in some octave. Taking slices keeps one copy of this out of line for every
+    /// [Fbm2Batch], which is faster.
+    fn enter(cells: &mut [Self], octaves: &[[Vec4; 2]]) -> bool {
+        // Each octave is farther from the origin than the one before.
+        let finite = |[x, y]: &[Vec4; 2]| x.is_finite() && y.is_finite();
+        if !octaves.last().is_some_and(finite) {
+            return false;
+        }
+        for (cells, point) in cells.iter_mut().zip(octaves) {
+            let cell = point.map(Vec4::floor);
+            let same = cell[0].cmpeq(cells.cell[0]) & cell[1].cmpeq(cells.cell[1]);
+            if !same.all() {
+                *cells = Self::at(cell);
+            }
+        }
+        true
+    }
+
+    /// The bits of [value_noise2] at four points in these cells.
+    #[inline]
+    fn noise(&self, &[x, y]: &[Vec4; 2]) -> Vec4 {
+        let fade = |f: Vec4| f * f * (3.0 - 2.0 * f);
+        let (ux, uy) = (fade(x - self.cell[0]), fade(y - self.cell[1]));
+        let [near, far] = self
+            .edges
+            .map(|[first, difference]| first + difference * ux);
+        near + (far - near) * uy
+    }
+}
+
+/// [fbm2] at four points together, such as the steps of four neighboring rays. It returns the
+/// bits of [fbm2] and hashes lattice cells only when a point leaves its cell. The lanes of
+/// [Fbm2Memo] are octaves, which leave their cells one at a time. Here all points mostly
+/// leave together and share the hashes of the next cell.
+pub(crate) struct Fbm2Batch<const OCTAVES: usize>([LaneCells2; OCTAVES]);
+
+impl<const OCTAVES: usize> Fbm2Batch<OCTAVES> {
+    /// Takes the X and Y coordinates of the points.
+    #[inline]
+    pub(crate) fn sample(&mut self, points: [Vec4; 2]) -> Vec4 {
+        let mut octaves = [points; OCTAVES];
+        for i in 1..OCTAVES {
+            octaves[i] = rotate_octave2(octaves[i - 1]);
+        }
+        // On Apple targets, splat is a library call unless it is evaluated at compile time.
+        const HALF: Vec4 = Vec4::splat(0.5);
+        // The offset from a cell lies in [0, 1) only inside that cell. Each step of a ray
+        // waits for the last one, and this test is faster than waiting for floor. It rejects
+        // NaN and, needlessly but safely, offsets that are zero or tiny.
+        let mut inside = HALF.cmpeq(HALF);
+        for (cells, point) in self.0.iter().zip(&octaves) {
+            for (&v, &cell) in point.iter().zip(&cells.cell) {
+                inside &= (v - cell - 0.5).abs().cmplt(HALF);
+            }
+        }
+        if !inside.all() && !LaneCells2::enter(&mut self.0, &octaves) {
+            let [x, y] = points.map(|axis| axis.to_array());
+            let sample = |i| fbm2(Vec2::new(x[i], y[i]), OCTAVES as u32);
+            return Vec4::from_array(std::array::from_fn(sample));
+        }
+        let noise = |octave: usize, p: &[Vec4; 2]| self.0[octave].noise(p);
+        fbm(points, OCTAVES, noise, rotate_octave2)
+    }
+}
+
+impl<const OCTAVES: usize> Default for Fbm2Batch<OCTAVES> {
+    #[inline]
+    fn default() -> Self {
+        // No point lies in a cell at NaN, so the first sample enters its cells.
+        let nowhere = LaneCells2 {
+            cell: [Vec4::NAN; 2],
+            edges: [[Vec4::NAN; 2]; 2],
+        };
+        Self([nowhere; OCTAVES])
+    }
+}
+
+/// The lanes whose bits are set in the bitmask of a [Vec4] comparison.
+#[inline]
+pub(crate) fn lanes_in(mask: u32) -> impl Iterator<Item = usize> {
+    (0..4).filter(move |i| (mask >> i) & 1 == 1)
 }
 
 /// The lattice cell last visited in each of four octaves and the values at its
@@ -745,6 +877,11 @@ mod tests {
 
     #[test]
     fn memo_matches_plain_noise_bits_for_any_query_order() {
+        let batches = std::cell::RefCell::new((
+            Fbm2Batch::<0>::default(),
+            Fbm2Batch::<4>::default(),
+            Fbm2Batch::<7>::default(),
+        ));
         let memo = Fbm2Memo::<4>::new();
         let (none, single, long) = (
             Fbm2Memo::<0>::new(),
@@ -757,6 +894,25 @@ mod tests {
             assert_eq!(none.sample(p).to_bits(), fbm2(p, 0).to_bits(), "{p}");
             assert_eq!(single.sample(p).to_bits(), fbm2(p, 1).to_bits(), "{p}");
             assert_eq!(long.sample(p).to_bits(), fbm2(p, 7).to_bits(), "{p}");
+            // Lanes in one cell, in neighboring cells and apart.
+            for lanes in [
+                [p; 4],
+                [p, p, p + Vec2::X, p],
+                [p + Vec2::Y, p, p, p],
+                [p, Vec2::new(p.y, p.x), p * 0.999, -p],
+            ] {
+                let points = [0, 1].map(|axis| Vec4::from_array(lanes.map(|p| p[axis])));
+                let (none, some, long) = &mut *batches.borrow_mut();
+                let noise = [
+                    (0, none.sample(points)),
+                    (4, some.sample(points)),
+                    (7, long.sample(points)),
+                ];
+                for (octaves, noise) in noise {
+                    let expected = lanes.map(|p| fbm2(p, octaves).to_bits());
+                    assert_eq!(noise.to_array().map(f32::to_bits), expected, "{lanes:?}");
+                }
+            }
         };
         let check3 = |p: Vec3| {
             assert_eq!(body.sample(p).to_bits(), fbm3(p, 4).to_bits(), "{p}");

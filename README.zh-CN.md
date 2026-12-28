@@ -50,6 +50,8 @@
 
 冒烟渲染的设置与下一节相同。下一节表中的各项 QA 数值在这台 Mac 上全部相同，包括两个场景的 `geometry_hash`。四个 PNG 文件与 Linux 上生成的文件逐字节一致。测量期间，这台 Mac 上还有其他任务在运行。
 
+此后的改动让两个场景都变快了。在 v0.1.2 的基础上加入海岸场景每次同时追踪四条光线的改动后，同样的冒烟渲染中，`sunset_pole_clouds` 的渲染耗时为 `78.7 ms`、CPU 时间为 `160.0 ms`，`snow_shore_macro` 的渲染耗时为 `150.8 ms`、CPU 时间为 `270.0 ms`（2 个线程，10 次的中位数，期间有其他任务运行）。
+
 尚未在 Linux ARM64、Intel Mac 或 Windows 上验证。
 
 在任一平台运行 `cargo test --lib portable`，即可检查正弦、指数和幂函数返回的比特是否与本机相同。
@@ -322,7 +324,7 @@ fn main() -> std::io::Result<()> {
 
 `ComputeBackend::try_for_each_mut` 在互不重叠的图像行或粒子数据块上调度 CPU 内核。如果有多项失败，无论线程数是多少，都会返回索引最小的错误。`ParticleField::step_with` 接受自定义加速度函数，先更新速度再更新位置。任何更新出现非有限值时都会保留原状态。这些闭包只在 CPU 上运行。GPU 内核用 WGSL 编写，并通过 `gpu::Gpu` 启动。
 
-重写 `Scene::prepare_frame` 后，每次渲染在配置验证通过后只构建一次 `render::SceneFrame`。将 `cfg.time_sec()` 对应的状态保存在帧中，即可并发渲染同一场景的不同时间点。默认实现调用原有的场景方法。电线杆场景用 `sdf::CapsuleBatch` 同时计算四段半径相同的电线的距离。海岸场景通过 `WaveField::at_time` 预先计算涌浪方向和相位偏移，在查询波高和泡沫时复用。
+重写 `Scene::prepare_frame` 后，每次渲染在配置验证通过后只构建一次 `render::SceneFrame`。将 `cfg.time_sec()` 对应的状态保存在帧中，即可并发渲染同一场景的不同时间点。默认实现调用原有的场景方法。电线杆场景用 `sdf::CapsuleBatch` 同时计算四段半径相同的电线的距离。海岸场景通过 `WaveField::at_time` 预先计算涌浪方向和相位偏移，在查询波高和泡沫时复用。重写 `SceneFrame::trace_batch` 可一并追踪相邻光线。海岸场景用它以向量运算每次同时追踪四条光线。
 
 使用 `sdf::SdfSample::union_bounded` 时，如果距离下界大于或等于当前距离，就会跳过开销较大的场求值。计算下界时要考虑运动和程序化位移。如果下界可能超过实际距离，请使用 `union`。
 
@@ -405,7 +407,7 @@ fn main() -> std::io::Result<()> {
 
 ### 核心不变量
 
-1. **C1 · 几何**　每个采样点只调用一次 `SceneFrame::trace_primary`，由 `SceneFrame::shade_pair` 共享求交结果。单次采样使用像素中心，4 次采样使用 2×2 网格，其余采样数使用以 2 和 3 为底的确定性 Halton 序列。
+1. **C1 · 几何**　每个采样点只求交一次。`SceneFrame::trace_batch` 接收同一行中连续的采样点，默认对每个采样点调用 `SceneFrame::trace_primary`。求交结果由 `SceneFrame::shade_pair` 共享。单次采样使用像素中心，4 次采样使用 2×2 网格，其余采样数使用以 2 和 3 为底的确定性 Halton 序列。
 2. **C2 · Clay**　`clay_to_u8` 在抖动和量化后写入 `[v, v, v]`，确保每个像素都满足 `R == G == B`。
 3. **C3 · 时间轴**　`TimelineSchedule::is_clay_frame` 每帧选择一个完整通道，切换时不混合。
 4. **C4 · 高光**　`tonemap_agx` 在 sRGB 编码前平滑压缩高光，`triangular_dither` 减少渐变色带。
