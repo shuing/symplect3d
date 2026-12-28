@@ -210,6 +210,11 @@ impl Scene for SnowShoreMacroScene {
     fn shade_clay(&self, ray: &Ray, hit: Option<&Hit>, time_sec: f32) -> f32 {
         self.frame(time_sec).shade_clay(ray, hit)
     }
+
+    /// Snow, sand and boulders stand still. Water has ripples and foam but no fixed points.
+    fn position_at(&self, hit: &Hit, _from: f32, _to: f32) -> Option<Vec3> {
+        matches!(hit.surface_id, SURF_SNOW | SURF_WET_SAND | SURF_ROCK).then_some(hit.position)
+    }
 }
 
 impl SceneFrame for ShoreFrame<'_> {

@@ -24,6 +24,7 @@ pub use glam;
 
 pub mod audio;
 pub mod backend;
+pub mod bvh;
 pub mod camera;
 pub mod caustics;
 pub mod cloth;
@@ -32,16 +33,20 @@ mod device;
 pub mod field;
 pub mod film;
 pub mod fluid;
+pub mod foam;
 #[cfg(feature = "wgpu")]
 pub mod gpu;
 pub mod heightmap;
 pub mod leaf;
 pub mod material;
 pub mod math;
+pub mod medium;
+pub mod motion;
 mod output;
 pub mod qa;
 pub mod refraction;
 pub mod render;
+pub mod rigid;
 pub mod rope;
 pub mod scenes;
 pub mod sdf;
