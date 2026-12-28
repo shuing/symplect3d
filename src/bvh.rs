@@ -446,7 +446,7 @@ pub fn ray_triangle(ray: &Ray, t_max: f32, a: Vec3, b: Vec3, c: Vec3) -> Option<
     }
     let along = u * f64::from(a[kz]) + v * f64::from(b[kz]) + w * f64::from(c[kz]);
     let t = (along / (det * f64::from(d[kz]))) as f32;
-    (t > 0.0 && t < t_max).then(|| (t, (v / det) as f32, (w / det) as f32))
+    (t > 0.0 && t < t_max).then_some((t, (v / det) as f32, (w / det) as f32))
 }
 
 #[cfg(test)]

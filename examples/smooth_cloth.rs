@@ -87,7 +87,7 @@ impl Sheet {
 /// The floor and the ball, seen from outside.
 fn solids(ray: &Ray) -> Option<Hit> {
     let floor = (ray.dir.y < 0.0)
-        .then(|| -ray.origin.y / ray.dir.y)
+        .then_some(-ray.origin.y / ray.dir.y)
         .filter(|&t| t > 0.0 && t < 50.0)
         .map(|t| Hit {
             t,
