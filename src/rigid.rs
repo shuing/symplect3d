@@ -511,7 +511,8 @@ impl RigidBody {
     /// A body at rest with its centre of mass at `position` and the mesh axes along the
     /// world axes. `density` is in kg/m³.
     pub fn new(shape: &RigidShape, density: f32, position: Vec3) -> Result<Self, &'static str> {
-        if !(density > 0.0 && density <= 1e6) || !position.is_finite() {
+        let sound = density > 0.0 && density <= 1e6;
+        if !sound || !position.is_finite() {
             return Err("body needs a density up to 10^6 and a finite position");
         }
         let density = f64::from(density);
@@ -1219,9 +1220,8 @@ impl RigidWorld {
             let spin = turned(body.inverse, half) * s.momentum;
             s.orientation = spun(s.orientation, spin, dt);
             let fits = |v: DVec3| v.is_finite() && v.abs().max_element() <= f64::from(f32::MAX);
-            if !(fits(s.position) && fits(s.velocity) && fits(s.momentum))
-                || !s.orientation.is_finite()
-            {
+            let finite = [s.position, s.velocity, s.momentum].into_iter().all(fits);
+            if !finite || !s.orientation.is_finite() {
                 return Err("state left the finite range of f32");
             }
             next.push(s);
