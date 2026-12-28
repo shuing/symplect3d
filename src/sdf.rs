@@ -379,7 +379,11 @@ where
             return None;
         }
         if sample.dist < tol {
-            let normal = estimate_normal(p, tol.max(1e-4), &sdf);
+            // Offsets near the rounding of the coordinates would turn the normal into noise.
+            // Far from the origin, a wider minimum than 0.1 mm would blur thin shapes instead.
+            let rounding = f32::EPSILON * p.abs().max_element();
+            let offset = tol.max((64.0 * rounding).min(1e-4));
+            let normal = estimate_normal(p, offset, &sdf);
             return Some(Hit {
                 t,
                 position: p,
@@ -478,6 +482,9 @@ where
 }
 
 /// Soft shadow visibility factor in [0, 1] using cone-marching against an SDF.
+///
+/// The steps follow the distance to the scene, but never exceed 3/10 of `t_max`. The shortest
+/// step is `t_max / 250`, at most 0.02, so thinner occluders can be missed.
 pub fn soft_shadow<F>(
     origin: Vec3,
     dir: Vec3,
@@ -495,16 +502,20 @@ where
     if t > t_max {
         return res;
     }
+    // Fixed lengths would jump over small scenes and never reach the far end of large ones.
+    let contact = (t_max / 50_000.0).min(1e-4);
+    let shortest = (t_max / 250.0).min(0.02);
+    let longest = (t_max * 3.0 / 10.0).max(shortest);
     for _ in 0..max_steps {
         let h = sdf(origin + dir * t).dist;
         if !h.is_finite() {
             break;
         }
-        if h < 1e-4 {
+        if h < contact {
             return 0.0;
         }
         res = res.min(k * h / t);
-        t += h.clamp(0.02, 1.5);
+        t += h.clamp(shortest, longest);
         if t > t_max {
             break;
         }
@@ -778,6 +789,86 @@ mod tests {
                 assert_eq!(path_inside(top, -inward, limit, 0.02 * radius, ball), 0.0);
                 let capped = path_inside(top, inward, 0.1 * radius, 0.02 * radius, ball);
                 assert_eq!(capped, 0.1 * radius);
+            }
+        }
+    }
+
+    #[test]
+    fn soft_shadows_do_not_depend_on_the_unit_of_length() {
+        let sun = Vec3::new(0.48, 0.64, 0.6);
+        let ball = |p: Vec3, r: f32| sd_sphere(p - Vec3::Y * r, r);
+        // The shadow of a ball with the radius `scale` on the floor.
+        let shadow = |floor: Vec3, scale: f32| {
+            let (near, far) = (0.03 * scale, 5.0 * scale);
+            soft_shadow(floor * scale, sun, near, far, 10.0, 96, |p| {
+                SdfSample::new(ball(p, scale), 1)
+            })
+        };
+        // The step lengths of v0.1.0, in m, which fit a range of 5 m.
+        let plain = |floor: Vec3| {
+            let (mut res, mut t) = (1.0_f32, 0.03);
+            for _ in 0..96 {
+                let h = ball(floor + sun * t, 1.0);
+                if h < 1e-4 {
+                    return 0.0;
+                }
+                res = res.min(10.0 * h / t);
+                t += h.clamp(0.02, 1.5);
+                if t > 5.0 {
+                    break;
+                }
+            }
+            res.clamp(0.0, 1.0)
+        };
+        let (mut dark, mut lit) = (0, 0);
+        for (i, j) in (0..32).flat_map(|i| (0..32).map(move |j| (i, j))) {
+            let floor = Vec3::new(i as f32 * 0.15 - 3.1, 1e-3, j as f32 * 0.15 - 3.1);
+            let expected = plain(floor);
+            dark += u32::from(expected == 0.0);
+            lit += u32::from(expected == 1.0);
+            // Powers of two scale every length without rounding.
+            for exponent in 0..=14 {
+                let actual = shadow(floor, 0.5_f32.powi(exponent));
+                assert_eq!(
+                    actual.to_bits(),
+                    expected.to_bits(),
+                    "{floor} 2^-{exponent}"
+                );
+            }
+            for scale in [30.0, 1000.0] {
+                let actual = shadow(floor, scale);
+                assert!(
+                    (actual - expected).abs() < 0.05,
+                    "{floor} {scale}: {actual}"
+                );
+            }
+        }
+        assert!(dark > 100 && lit > 100, "{dark} {lit}");
+    }
+
+    #[test]
+    fn traced_normals_fit_thin_fibers() {
+        use crate::math::hash2;
+
+        let axis = Vec3::new(0.48, 0.6, 0.64);
+        // The last two are a hair, and a thread 170 m from the origin.
+        for (center, radius, limit) in [
+            (Vec3::ZERO, 1.0, 0.9999),
+            (Vec3::ZERO, 1e-2, 0.9999),
+            (Vec3::ZERO, 1e-3, 0.9999),
+            (Vec3::ZERO, 35e-6, 0.9999),
+            (Vec3::splat(100.0), 35e-5, 0.98),
+        ] {
+            let end = axis * 100.0 * radius;
+            for i in 0..64 {
+                let direction = Vec3::from_array([0, 1, 2].map(|k| hash2(i, k) - 0.5));
+                let side = direction.cross(axis).normalize();
+                let ray = Ray::new(center + side * 9.0 * radius, -side);
+                let hit = sphere_trace(&ray, 0.0, 20.0 * radius, 64, 1e-2 * radius, |p| {
+                    SdfSample::new(sd_capsule(p, center - end, center + end, radius), 1)
+                });
+                let normal = hit.expect("the ray crosses the axis").normal;
+                assert!(normal.dot(side) > limit, "{radius} m: {normal}, {side}");
             }
         }
     }

@@ -78,12 +78,9 @@ impl Strips {
     }
 
     fn shadow(&self, p: Vec3, normal: Vec3) -> f32 {
-        // The shortest step of soft_shadow is 0.02, so measure in cm.
-        let start = (p + normal * 1e-4) * 100.0;
-        soft_shadow(start, self.lighting.sun_dir, 0.02, 2.5, 12.0, 64, |q| {
-            let near = self.sdf(q * 0.01);
-            SdfSample::new(near.dist * 100.0, near.surface_id)
-        })
+        let start = p + normal * 1e-4;
+        let sun = self.lighting.sun_dir;
+        soft_shadow(start, sun, 2e-4, 0.025, 12.0, 64, |q| self.sdf(q))
     }
 }
 
