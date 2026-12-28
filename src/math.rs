@@ -482,17 +482,15 @@ impl<const OCTAVES: usize> Default for Fbm2Batch<OCTAVES> {
     }
 }
 
-/// Cells in an [Fbm2Table]. With a power of two, a remainder bounds every index.
-const TABLE_CELLS: usize = 1 << 16;
-
 /// [fbm2] at four points together, for points in a box that is known in advance. It returns the
 /// bits of [fbm2] and looks up every lattice cell, so it neither hashes nor waits for a branch
-/// where points enter other cells, as [Fbm2Batch] does.
-pub(crate) struct Fbm2Table<const OCTAVES: usize> {
+/// where points enter other cells, as [Fbm2Batch] does. The cells of all octaves share `CELLS`
+/// places. With a power of two, a remainder bounds every index.
+pub(crate) struct Fbm2Table<const OCTAVES: usize, const CELLS: usize> {
     octaves: [TableOctave; OCTAVES],
     /// The values at the first and the third corner of each cell and the differences to the
     /// second and the fourth, all times the weight of the octave.
-    cells: Box<[Vec4; TABLE_CELLS]>,
+    cells: Box<[Vec4; CELLS]>,
 }
 
 /// The cells of one octave in an [Fbm2Table], row by row.
@@ -504,11 +502,12 @@ struct TableOctave {
     width: f32,
 }
 
-impl<const OCTAVES: usize> Fbm2Table<OCTAVES> {
+impl<const OCTAVES: usize, const CELLS: usize> Fbm2Table<OCTAVES, CELLS> {
     /// Covers a box and at least one more cell on every side in every octave. Panics if the
     /// table is too small for the box.
     pub(crate) fn new(min: Vec2, max: Vec2) -> Self {
-        let mut cells = Vec::with_capacity(TABLE_CELLS);
+        const { assert!(CELLS.is_power_of_two()) };
+        let mut cells = Vec::with_capacity(CELLS);
         let mut corners = [min, max, Vec2::new(min.x, max.y), Vec2::new(max.x, min.y)];
         let mut weight = 0.5;
         let octaves = std::array::from_fn(|_| {
@@ -535,8 +534,8 @@ impl<const OCTAVES: usize> Fbm2Table<OCTAVES> {
                 width: width as f32,
             }
         });
-        assert!(cells.len() <= TABLE_CELLS, "{} cells", cells.len());
-        cells.resize(TABLE_CELLS, Vec4::NAN);
+        assert!(cells.len() <= CELLS, "{} cells", cells.len());
+        cells.resize(CELLS, Vec4::NAN);
         Self {
             octaves,
             cells: cells.try_into().expect("the table has its length"),
@@ -563,7 +562,7 @@ impl<const OCTAVES: usize> Fbm2Table<OCTAVES> {
         let fade = |f: Vec4| f * f * (3.0 - 2.0 * f);
         let (ux, uy) = (fade(x - cx), fade(y - cy));
         let index = (cy * octave.width + cx + octave.origin).to_array();
-        let [p, q, r, s] = index.map(|i| self.cells[i.to_bits() as usize % TABLE_CELLS]);
+        let [p, q, r, s] = index.map(|i| self.cells[i.to_bits() as usize % CELLS]);
         // The near and the far edge of two cells at a time.
         const FIRST: BVec4A = BVec4A::new(true, true, false, false);
         let edges = |p: Vec4, q: Vec4, u: Vec4| {
@@ -587,12 +586,6 @@ pub(crate) fn any(mask: BVec4A) -> bool {
     } else {
         mask.any()
     }
-}
-
-/// The lanes whose bits are set in the bitmask of a [Vec4] comparison.
-#[inline]
-pub(crate) fn lanes_in(mask: u32) -> impl Iterator<Item = usize> {
-    (0..4).filter(move |i| (mask >> i) & 1 == 1)
 }
 
 /// The lattice cell last visited in each of four octaves and the values at its
@@ -1230,8 +1223,8 @@ mod tests {
 
     #[test]
     fn table_has_the_bits_of_plain_noise_in_its_box() {
-        fn check<const OCTAVES: usize>(min: Vec2, max: Vec2) {
-            let table = Fbm2Table::<OCTAVES>::new(min, max);
+        fn check<const OCTAVES: usize, const CELLS: usize>(min: Vec2, max: Vec2) {
+            let table = Fbm2Table::<OCTAVES, CELLS>::new(min, max);
             let mut points = vec![min, max, Vec2::new(min.x, max.y), Vec2::new(max.x, min.y)];
             // The samples for a normal lie a little outside.
             points.extend([min - 0.01, max + 0.01]);
@@ -1261,10 +1254,10 @@ mod tests {
                 }
             }
         }
-        check::<1>(Vec2::new(-3.0, 5.0), Vec2::new(4.0, 9.5));
-        check::<3>(Vec2::new(-25.2, -1.12), Vec2::new(24.08, 28.0));
-        check::<4>(Vec2::new(0.15, -1.88), Vec2::new(8.07, 2.8));
-        check::<4>(Vec2::new(-900.0, 700.0), Vec2::new(-890.0, 707.0));
+        check::<1, 128>(Vec2::new(-3.0, 5.0), Vec2::new(4.0, 9.5));
+        check::<3, 65536>(Vec2::new(-25.2, -1.12), Vec2::new(24.08, 28.0));
+        check::<4, 8192>(Vec2::new(0.15, -1.88), Vec2::new(8.07, 2.8));
+        check::<4, 16384>(Vec2::new(-900.0, 700.0), Vec2::new(-890.0, 707.0));
     }
 
     #[test]

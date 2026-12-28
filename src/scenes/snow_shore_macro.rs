@@ -10,11 +10,9 @@ use glam::{BVec4A, Vec2, Vec3, Vec4};
 use crate::camera::Camera;
 use crate::field::{WaveField, WaveFrame};
 use crate::material::{snow_material, wet_sand_material, LightingRig, Material};
-use crate::math::{
-    any, fbm2, lanes_in, lerp, min, portable::exp, sin4, smoothstep, Fbm2Batch, Fbm2Table, Ray,
-};
+use crate::math::{any, lerp, portable::exp, sin4, smoothstep, Fbm2Batch, Fbm2Table, Ray};
 use crate::render::{RenderConfig, Scene, SceneFrame};
-use crate::sdf::{op_smooth_union, sd_sphere, sphere_trace_batch, Hit, SdfBatch, SdfLanes};
+use crate::sdf::{smooth_union4, sphere_trace_batch, Hit, SdfBatch, SdfLanes};
 
 const SURF_SNOW: u16 = 10;
 const SURF_WET_SAND: u16 = 11;
@@ -32,6 +30,9 @@ const ROCK_2_RADIUS: f32 = 0.52;
 // Use the full scale as a conservative margin.
 const ROCK_1_NOISE: f32 = 0.12;
 const ROCK_2_NOISE: f32 = 0.09;
+/// Noise cells per unit of length on the boulders.
+const ROCK_1_GRAIN: f32 = 2.5;
+const ROCK_2_GRAIN: f32 = 3.1;
 /// No boulder extends farther than this from its center.
 const ROCK_REACH: f32 = ROCK_1_RADIUS + ROCK_1_NOISE;
 
@@ -44,19 +45,24 @@ const UNDULATION: f32 = 0.28;
 const RIDGE: f32 = 0.045;
 const RIDGE_OFFSET: Vec2 = Vec2::new(4.2, -1.7);
 
-/// The noise of the ground from one corner to the other. It does not change with time.
+/// The noise of the ground from one corner to the other, and that of the boulders around them.
+/// It does not change with time.
 struct GroundTable {
-    undulation: Fbm2Table<3>,
-    ridge: Fbm2Table<4>,
+    undulation: Fbm2Table<3, 65536>,
+    ridge: Fbm2Table<4, 8192>,
+    rock_1: Fbm2Table<2, 2048>,
+    rock_2: Fbm2Table<2, 2048>,
 }
 
 static GROUND: LazyLock<GroundTable> = LazyLock::new(|| {
-    let corners = [GroundTable::MIN, GroundTable::MAX];
-    let undulation = corners.map(|xz| xz * UNDULATION);
-    let ridge = corners.map(|xz| xz * RIDGE + RIDGE_OFFSET);
+    let (min, max) = (GroundTable::MIN, GroundTable::MAX);
+    let ridge = |xz: Vec2| xz * RIDGE + RIDGE_OFFSET;
+    let (rocks_min, rocks_max) = (GroundTable::ROCKS_MIN, GroundTable::ROCKS_MAX);
     GroundTable {
-        undulation: Fbm2Table::new(undulation[0], undulation[1]),
-        ridge: Fbm2Table::new(ridge[0], ridge[1]),
+        undulation: Fbm2Table::new(min * UNDULATION, max * UNDULATION),
+        ridge: Fbm2Table::new(ridge(min), ridge(max)),
+        rock_1: Fbm2Table::new(rocks_min * ROCK_1_GRAIN, rocks_max * ROCK_1_GRAIN),
+        rock_2: Fbm2Table::new(rocks_min * ROCK_2_GRAIN, rocks_max * ROCK_2_GRAIN),
     }
 });
 
@@ -65,6 +71,12 @@ impl GroundTable {
     // pictures of 21:9.
     const MIN: Vec2 = Vec2::new(-90.0, -4.0);
     const MAX: Vec2 = Vec2::new(86.0, 100.0);
+    // Boulders need their noise only where they are less than BLEND farther away than the
+    // ground. For a point `up` above and `h` beside the center of a boulder, the distance to
+    // the center minus 0.65 * up is at least sqrt(1 - 0.65 * 0.65) * h. This keeps h below
+    // 1.445 for the first boulder and below 1.083 for the second.
+    const ROCKS_MIN: Vec2 = Vec2::new(-3.3, 3.7);
+    const ROCKS_MAX: Vec2 = Vec2::new(0.4, 8.7);
 
     #[inline]
     fn height(&self, xz: [Vec4; 2]) -> Vec4 {
@@ -102,47 +114,6 @@ fn ground_profile(
         Vec4::ZERO
     };
     slope + undul + distant_peaks
-}
-
-/// Distance to the boulders on ground of height `gh`, or a lower bound without noise
-/// where they are too far from the ground surface to blend with it.
-#[inline]
-fn rock_distance(p: Vec3, gh: f32, d_ground: f32) -> f32 {
-    let on_ground = |rock: Vec3| Vec3::new(rock.x, gh + rock.y, rock.z);
-    let r1 = sd_sphere(p - on_ground(ROCK_1), ROCK_1_RADIUS);
-    let r2 = sd_sphere(p - on_ground(ROCK_2), ROCK_2_RADIUS);
-    let bound = min(r1 - ROCK_1_NOISE, r2 - ROCK_2_NOISE);
-    // Test the gap exactly as op_smooth_union does, so it never blends with a bound.
-    if bound - d_ground >= BLEND {
-        return bound;
-    }
-    let xz = Vec2::new(p.x, p.z);
-    let a = r1 + (fbm2(xz * 2.5, 2) - 0.5) * ROCK_1_NOISE;
-    let b = r2 + (fbm2(xz * 3.1, 2) - 0.5) * ROCK_2_NOISE;
-    min(a, b)
-}
-
-/// The distance and the surface after a smooth union of the boulders with the ground in the
-/// lanes of `near`.
-// Not inlined, to leave the registers to the steps that are far from the boulders.
-#[inline(never)]
-fn add_rocks(
-    [x, y, z]: [Vec4; 3],
-    gh: Vec4,
-    near: BVec4A,
-    d_ground: Vec4,
-    surface_id: Vec4,
-) -> (Vec4, Vec4) {
-    let [x, y, z, gh] = [x, y, z, gh].map(|v| v.to_array());
-    let (mut land, mut surface_id) = (d_ground.to_array(), surface_id.to_array());
-    for i in lanes_in(near.bitmask()) {
-        let d_rocks = rock_distance(Vec3::new(x[i], y[i], z[i]), gh[i], land[i]);
-        if d_rocks < land[i] + 0.06 {
-            surface_id[i] = f32::from(SURF_ROCK);
-        }
-        land[i] = op_smooth_union(land[i], d_rocks, BLEND);
-    }
-    (Vec4::from_array(land), Vec4::from_array(surface_id))
 }
 
 /// Noise cells shared by the steps of neighboring rays that leave the [GroundTable]. Most
@@ -221,6 +192,7 @@ pub struct SnowShoreMacroScene {
 struct ShoreFrame<'a> {
     waves: WaveFrame,
     swell: SwellLanes,
+    ground: &'a GroundTable,
     lighting: &'a LightingRig,
 }
 
@@ -255,13 +227,14 @@ impl SnowShoreMacroScene {
         ShoreFrame {
             waves: self.waves.at_time(time_sec),
             swell: SwellLanes::new(&self.waves, time_sec),
+            ground: &GROUND,
             lighting: &self.lighting,
         }
     }
 }
 
 /// The shore for rays that stay on the [GroundTable].
-struct OnTable<'a>(&'a ShoreFrame<'a>, &'a GroundTable);
+struct OnTable<'a>(&'a ShoreFrame<'a>);
 
 /// The shore for other rays.
 struct OffTable<'a>(&'a ShoreFrame<'a>);
@@ -271,8 +244,8 @@ impl SdfLanes for OnTable<'_> {
 
     #[inline(always)]
     fn sample(&self, p: [Vec4; 3], ripple: &mut RippleNoise) -> SdfBatch {
-        let Self(frame, ground) = self;
-        frame.eval_sdf(p, ground.height([p[0], p[2]]), ripple)
+        self.0
+            .eval_sdf(p, self.0.ground.height([p[0], p[2]]), ripple)
     }
 }
 
@@ -294,17 +267,13 @@ impl ShoreFrame<'_> {
         const WET_SAND: Vec4 = SdfBatch::id(SURF_WET_SAND);
         const WATER: Vec4 = SdfBatch::id(SURF_WATER);
         const SNOW_LINE: Vec4 = Vec4::splat(0.22);
-        let d_ground = (y - gh) * 0.65;
-        let mut dist = d_ground;
+        let mut dist = (y - gh) * 0.65;
         let mut surface_id = Vec4::select(y.cmpgt(SNOW_LINE), SNOW, WET_SAND);
 
-        // Beyond the blend the smooth union is exactly ground, and the rock ID cannot
-        // win either. Most steps are so far away in Z that they need no square root.
+        // Most steps are so far away from the boulders in Z that they need no square root.
         let rock_row = (z - ROCK_1.z).abs().min((z - ROCK_2.z).abs()) - ROCK_REACH;
-        const BLEND_GAP: Vec4 = Vec4::splat(BLEND);
-        let near_rocks = !(rock_row - d_ground).cmpge(BLEND_GAP);
-        if any(near_rocks) {
-            (dist, surface_id) = add_rocks([x, y, z], gh, near_rocks, d_ground, surface_id);
+        if any(reaches(rock_row, dist)) {
+            (dist, surface_id) = self.add_rocks([x, y, z], gh, dist, surface_id);
         }
 
         // Add the swell and then the ripples only where the water can be nearer than the land.
@@ -322,6 +291,50 @@ impl ShoreFrame<'_> {
         }
         SdfBatch { dist, surface_id }
     }
+
+    /// The distance and the surface after a smooth union of the boulders with the ground.
+    // Not inlined, to leave the registers to the steps that are far from the boulders.
+    #[inline(never)]
+    fn add_rocks(
+        &self,
+        [x, y, z]: [Vec4; 3],
+        gh: Vec4,
+        d_ground: Vec4,
+        surface_id: Vec4,
+    ) -> (Vec4, Vec4) {
+        const ROCK: Vec4 = SdfBatch::id(SURF_ROCK);
+        // The lanes of sd_sphere.
+        let sphere = |center: Vec3, radius: f32| {
+            let (x, y, z) = (x - center.x, y - (gh + center.y), z - center.z);
+            let square = x * x + y * y + z * z;
+            Vec4::from_array(square.to_array().map(f32::sqrt)) - radius
+        };
+        let r1 = sphere(ROCK_1, ROCK_1_RADIUS);
+        let r2 = sphere(ROCK_2, ROCK_2_RADIUS);
+        let near = reaches((r1 - ROCK_1_NOISE).min(r2 - ROCK_2_NOISE), d_ground);
+        if !any(near) {
+            return (d_ground, surface_id);
+        }
+        let grain = |table: &Fbm2Table<2, 2048>, scale: f32| table.sample([x * scale, z * scale]);
+        let a = r1 + (grain(&self.ground.rock_1, ROCK_1_GRAIN) - 0.5) * ROCK_1_NOISE;
+        let b = r2 + (grain(&self.ground.rock_2, ROCK_2_GRAIN) - 0.5) * ROCK_2_NOISE;
+        let rocks = a.min(b);
+        // The table is wrong in the other lanes, which may lie anywhere.
+        let is_rock = near & rocks.cmplt(d_ground + 0.06);
+        (
+            Vec4::select(near, smooth_union4(d_ground, rocks, BLEND), d_ground),
+            Vec4::select(is_rock, ROCK, surface_id),
+        )
+    }
+}
+
+/// Where boulders can change the ground if they are at least `bound` away. Farther away the
+/// smooth union is exactly ground, and the rock ID cannot win either.
+#[inline(always)]
+fn reaches(bound: Vec4, d_ground: Vec4) -> BVec4A {
+    // Test the gap exactly as op_smooth_union does.
+    const GAP: Vec4 = Vec4::splat(BLEND);
+    !(bound - d_ground).cmpge(GAP)
 }
 
 impl Scene for SnowShoreMacroScene {
@@ -370,11 +383,9 @@ impl SceneFrame for ShoreFrame<'_> {
         const STEPS: u32 = 1024;
         const EPSILON: f32 = 1.5e-3;
         if rays.iter().all(GroundTable::covers) {
-            let shore = OnTable(self, &GROUND);
-            sphere_trace_batch(rays, hits, NEAR, FAR, STEPS, EPSILON, &shore);
+            sphere_trace_batch(rays, hits, NEAR, FAR, STEPS, EPSILON, &OnTable(self));
         } else {
-            let shore = OffTable(self);
-            sphere_trace_batch(rays, hits, NEAR, FAR, STEPS, EPSILON, &shore);
+            sphere_trace_batch(rays, hits, NEAR, FAR, STEPS, EPSILON, &OffTable(self));
         }
     }
 
@@ -440,7 +451,8 @@ impl ShoreFrame<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sdf::{lanes_of, sphere_trace, SdfSample};
+    use crate::math::fbm2;
+    use crate::sdf::{lanes_of, op_smooth_union, sd_sphere, sphere_trace, SdfSample};
 
     fn ground_height(xz: Vec2) -> f32 {
         let peaks = if xz.y > 16.0 {
@@ -513,6 +525,47 @@ mod tests {
                             assert_eq!(dist.to_bits(), expected.dist.to_bits(), "{p} at {t}");
                         }
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn boulders_have_the_same_bits_wherever_they_reach_the_ground() {
+        let scene = SnowShoreMacroScene::new();
+        let frame = scene.frame(0.0);
+        let mut points = Vec::new();
+        for (rock, extent) in [
+            (ROCK_1, ROCK_1_RADIUS + ROCK_1_NOISE),
+            (ROCK_2, ROCK_2_RADIUS + ROCK_2_NOISE),
+        ] {
+            let slope = (1.0_f32 - 0.65 * 0.65).sqrt();
+            let reach = (BLEND + extent + 0.65 * rock.y) / slope;
+            let center = Vec2::new(rock.x, rock.z);
+            assert!(GroundTable::ROCKS_MIN.cmplt(center - reach).all());
+            assert!(GroundTable::ROCKS_MAX.cmpgt(center + reach).all());
+            for i in 0..64 {
+                let beside = Vec2::from_angle(i as f32 * std::f32::consts::TAU / 64.0);
+                for h in [0.3, 0.6, 0.8, 0.85, 0.9, 0.95, 0.999, 1.001].map(|h| h * reach) {
+                    let xz = center + beside * h;
+                    // The height where the boulder reaches farthest, and some below.
+                    for up in [1.0, 0.9, 0.5, 0.0].map(|share| share * h * 0.65 / slope) {
+                        points.push(Vec3::new(xz.x, ground_height(xz) + rock.y + up, xz.y));
+                    }
+                }
+            }
+        }
+        for stride in [1, 37] {
+            for i in 0..points.len() {
+                let lanes = [0, 1, 2, 3].map(|lane| points[(i + lane * stride) % points.len()]);
+                let p = lanes_of(lanes);
+                let gh = GROUND.height([p[0], p[2]]);
+                let actual = frame.eval_sdf(p, gh, &mut RippleNoise::default());
+                for (lane, p) in lanes.into_iter().enumerate() {
+                    let expected = unculled(&scene, p, 0.0);
+                    let (dist, id) = (actual.dist[lane], actual.surface_id[lane]);
+                    assert_eq!(id, f32::from(expected.surface_id), "{p}");
+                    assert_eq!(dist.to_bits(), expected.dist.to_bits(), "{p}");
                 }
             }
         }

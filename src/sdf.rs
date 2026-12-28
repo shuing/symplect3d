@@ -371,8 +371,18 @@ pub fn op_smooth_union(d1: f32, d2: f32, k: f32) -> f32 {
             f32::NAN
         };
     }
+    // smooth_union4 repeats this formula in vector lanes. Change both.
     let h = 0.5 + 0.5 * gap / k;
     d2 * (1.0 - h) + d1 * h - k * h * (1.0 - h)
+}
+
+/// [op_smooth_union] in four lanes, for a finite `k` and distances that are not NaN.
+#[inline]
+pub(crate) fn smooth_union4(d1: Vec4, d2: Vec4, k: f32) -> Vec4 {
+    let gap = d2 - d1;
+    let h = 0.5 + 0.5 * gap / k;
+    let blend = d2 * (1.0 - h) + d1 * h - k * h * (1.0 - h);
+    Vec4::select(gap.abs().cmplt(Vec4::from_array([k; 4])), blend, d1.min(d2))
 }
 
 fn is_valid_march(t_min: f32, t_max: f32, epsilon: f32) -> bool {
@@ -848,6 +858,24 @@ mod tests {
                 let actual = first.union_bounded(bound, || other);
                 assert_eq!(actual.surface_id, expected.surface_id);
                 assert_eq!(actual.dist.to_bits(), expected.dist.to_bits());
+            }
+        }
+    }
+
+    #[test]
+    fn smooth_union_lanes_have_the_bits_of_the_single_union() {
+        for k in [0.18, 0.1, 2.5] {
+            // Gaps on both sides of k, far beyond it and in between.
+            let edge = [1.0 - f32::EPSILON, 1.0, 1.0 + f32::EPSILON].map(|x| x * k);
+            let near = [0.0, 0.01 * k, 0.3 * k, 0.9 * k, 7.0, f32::INFINITY];
+            let gaps: Vec<_> = near.into_iter().chain(edge).flat_map(|x| [x, -x]).collect();
+            for d1 in [-3.0, -0.07, 0.0, 0.3, 11.0, f32::INFINITY] {
+                for gaps in gaps.windows(4) {
+                    let d2 = [0, 1, 2, 3].map(|i| d1 + gaps[i]).map(|d2| max(d2, -9.0));
+                    let actual = smooth_union4(Vec4::from_array([d1; 4]), Vec4::from_array(d2), k);
+                    let expected = d2.map(|d2| op_smooth_union(d1, d2, k).to_bits());
+                    assert_eq!(actual.to_array().map(f32::to_bits), expected, "{d1} {d2:?}");
+                }
             }
         }
     }
