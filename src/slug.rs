@@ -105,7 +105,7 @@ impl SlugParams {
         if !(8..=100_000).contains(&self.segments) {
             return Err("slug needs 8 to 100,000 segments");
         }
-        if !(0.0..0.9).contains(&self.contraction) || !(self.duty > 0.0 && self.duty < 0.5) {
+        if !((0.0..0.9).contains(&self.contraction) && self.duty > 0.0 && self.duty < 0.5) {
             return Err("contraction must lie in [0, 0.9) and duty in (0, 0.5)");
         }
         if !(1e-4..=10.0).contains(&self.length) || self.width > self.length {
