@@ -2,6 +2,7 @@
 
 use glam::Vec3;
 
+use crate::math::portable::{cos, sin, tan};
 use crate::math::Ray;
 
 /// Camera with orthonormal basis and vertical field-of-view.
@@ -33,7 +34,7 @@ impl Camera {
         } else {
             45.0
         };
-        let tan_half_fov = (0.5 * fov.to_radians()).tan();
+        let tan_half_fov = tan(0.5 * fov.to_radians());
         Self {
             position,
             forward,
@@ -77,9 +78,9 @@ impl OrbitTrajectory {
         let angle = (self.start_angle_deg + self.angular_speed_deg_per_sec * time_sec).to_radians();
         let pos = self.target
             + Vec3::new(
-                self.radius * angle.cos(),
+                self.radius * cos(angle),
                 self.height,
-                self.radius * angle.sin(),
+                self.radius * sin(angle),
             );
         Camera::look_at(pos, self.target, Vec3::Y, self.vfov_deg)
     }

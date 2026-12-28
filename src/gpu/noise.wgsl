@@ -1,4 +1,5 @@
-// The value noise and fBM of src/math.rs, bit for bit. Needs exact.wgsl.
+// The value noise and fBM of src/math.rs, bit for bit. Needs real.wgsl with exact.wgsl or
+// native.wgsl.
 
 fn hash_u32(seed: u32) -> u32 {
     let x = seed * 747796405u + 2891336453u;

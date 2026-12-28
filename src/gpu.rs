@@ -3,8 +3,13 @@
 //! GPU kernels return the bits of their CPU counterparts. WGSL lets a driver flush
 //! subnormals, fuse a product with a sum and choose the rounding direction, so `f32`
 //! results differ between GPUs. Its `u32` operations have exactly one result. The
-//! [EXACT] module builds IEEE 754 arithmetic from them, and [NOISE] and the particle
-//! kernel use nothing else. This costs tens of integer operations per `f32` operation.
+//! [EXACT] module builds IEEE 754 arithmetic from them, at tens of integer operations
+//! per `f32` operation.
+//!
+//! The [NATIVE] module is faster. It computes with `f32`, keeps the driver from fusing or
+//! reordering operations and notices results that flushing or overflow could affect. Only
+//! those items run again with [EXACT]. [NOISE] and the particle kernel use it on every
+//! device whose rounding passes a check, and [EXACT] on all others.
 //!
 //! [Gpu::open] picks a hardware GPU and compares its noise with the CPU before any use.
 //! Without a suitable GPU it returns an error, so the caller can stay on the CPU:
@@ -34,16 +39,32 @@ use glam::Vec3;
 use pollster::block_on;
 
 use crate::field::{ParticleField, WindField};
-use crate::math::{fbm3, hash3};
+use crate::math::{fbm3, hash3, hash_u32};
 
 /// WGSL module with exactly rounded `f32` arithmetic on raw bits: `add`, `sub`, `mul`,
 /// `div`, `square_root`, `neg`, `from_u32` and the vector forms `add3`, `sub3`, `mul3` and `scale3`.
 /// `from_u32(n, scale)` rounds `n * 2^scale` once for any `u32` and `i32` scale.
 /// A NaN result is always `0x7fc00000`.
-pub const EXACT: &str = include_str!("gpu/exact.wgsl");
+pub const EXACT: &str = concat!(
+    include_str!("gpu/real.wgsl"),
+    include_str!("gpu/exact.wgsl")
+);
+
+/// The functions of [EXACT] with the same bits, but `add`, `sub` and `mul` use native `f32`.
+///
+/// After its last arithmetic a kernel must call `if retry(item) { return; }`. It must not
+/// write to `data` or call `fail` before that. Items with a doubtful result then run again
+/// with [EXACT] in the same pass. A kernel that computes a doubtful result without calling
+/// `retry` afterwards is rejected.
+///
+/// On a device whose rounding differs from the CPU, [Gpu::kernel] uses [EXACT] instead.
+pub const NATIVE: &str = concat!(
+    include_str!("gpu/real.wgsl"),
+    include_str!("gpu/native.wgsl")
+);
 
 /// WGSL module with the bits of [value_noise3](crate::math::value_noise3) and
-/// [fbm3]. Requires [EXACT].
+/// [fbm3]. Requires [EXACT] or [NATIVE].
 pub const NOISE: &str = include_str!("gpu/noise.wgsl");
 
 const FRAME: &str = include_str!("gpu/frame.wgsl");
@@ -51,12 +72,64 @@ const PARTICLES: &str = include_str!("gpu/particles.wgsl");
 const PARTICLE_WORDS: usize = 6;
 const STEP_WORDS: usize = 13;
 const FBM3: &str = "fn kernel(item: u32) {
-    data[3u * item] = fbm3(load3(3u * item), param(0u));
+    let value = fbm3(load3(3u * item), param(0u));
+    if retry(item) { return; }
+    data[3u * item] = value;
 }";
+/// The last result shows whether the driver fuses a product with a sum.
+const PROBE: &str = "fn kernel(item: u32) {
+    let a = data[3u * item];
+    let b = data[3u * item + 1u];
+    let product = mul(a, b);
+    let results = vec3(add(a, b), product, add(product, a));
+    if retry(item) { return; }
+    store3(3u * item, results);
+}";
+
+/// Operand pairs that expose other rounding modes, fusion, flushing and overflow.
+fn probe_operands() -> Vec<[u32; 2]> {
+    let special = [
+        0,
+        1,
+        0x007f_ffff,
+        0x0080_0000,
+        0x3f7f_ffff,
+        0x3f80_0000,
+        0x3f80_0001,
+        0x7f7f_ffff,
+        0x7f80_0000,
+        0x7fc0_0000,
+    ];
+    let special = special.map(|m| [m, m | (1 << 31)]).concat();
+    let mut pairs: Vec<[u32; 2]> = special
+        .iter()
+        .flat_map(|&a| special.iter().map(move |&b| [a, b]))
+        .collect();
+    for i in 0..4096 {
+        let (a, b) = (hash_u32(2 * i), hash_u32(2 * i + 1));
+        // Any two operands, then sums that round, tie or cancel, then products of two odd
+        // integers. Those with 25 bits lie halfway between two values.
+        pairs.push([a, b]);
+        pairs.push([a, (a & 0x7f80_0000) ^ (b & 0x81ff_ffff)]);
+        let odd = [2049 + (a & 2046), 4097 + (b & 4094)];
+        pairs.push(odd.map(|n| (n as f32).to_bits()));
+    }
+    pairs
+}
+
+/// The results of [PROBE] on the CPU.
+fn probe_results(pair: [u32; 2]) -> [u32; 3] {
+    let [a, b] = pair.map(f32::from_bits);
+    [a + b, a * b, a * b + a].map(|x| if x.is_nan() { 0x7fc0_0000 } else { x.to_bits() })
+}
 
 /// Items per workgroup in `frame.wgsl` and the portable limit on groups per dimension.
 const GROUP: u32 = 64;
 const ROW: u32 = 65_535;
+/// Pass, item count and a zero precede the parameters of each pass.
+const HEADER: usize = 3;
+/// An empty list of items to run again: a dispatch of no groups, then the item count.
+const NO_RETRIES: [u32; 4] = [0, 1, 1, 0];
 
 fn dispatch_size(items: u32) -> [u32; 2] {
     let groups = items.div_ceil(GROUP);
@@ -90,7 +163,7 @@ fn pass_stride(limits: &wgpu::Limits, passes: usize, params: usize) -> Result<us
         .min(isize::MAX as u64);
     let error = GpuError::Input("the pass parameters exceed the GPU buffer limit");
     let Some(stride) = params
-        .checked_add(2)
+        .checked_add(HEADER)
         .and_then(|n| n.checked_next_multiple_of(alignment))
     else {
         return Err(error);
@@ -165,6 +238,8 @@ impl fmt::Display for GpuInfo {
 pub struct Kernel {
     device: Arc<wgpu::Device>,
     pipeline: wgpu::ComputePipeline,
+    /// Runs the doubtful items of a native pipeline again.
+    exact: Option<wgpu::ComputePipeline>,
 }
 
 /// An open GPU that passed the bit check.
@@ -176,6 +251,9 @@ pub struct Gpu {
     layout: wgpu::BindGroupLayout,
     /// Error scopes belong to the device, so only one thread may use them at a time.
     scope: Mutex<()>,
+    /// The device rounds `f32` like the CPU, and whether kernels make use of that.
+    rounds_alike: bool,
+    native: bool,
     fbm3: OnceLock<Kernel>,
     particles: OnceLock<Kernel>,
 }
@@ -267,19 +345,43 @@ impl Gpu {
         };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
-            entries: &[entry(0, true), entry(1, false), entry(2, false)],
+            entries: &[
+                entry(0, true),
+                entry(1, false),
+                entry(2, false),
+                entry(3, false),
+            ],
         });
-        let gpu = Self {
+        let flags = adapter.get_downlevel_capabilities().flags;
+        let mut gpu = Self {
             info,
             device: Arc::new(device),
             queue,
             layout,
             scope: Mutex::new(()),
+            rounds_alike: false,
+            native: flags.contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION),
             fbm3: OnceLock::new(),
             particles: OnceLock::new(),
         };
-        gpu.check_bits()?;
+        // Any failure here only costs speed. A lost device also fails the check below.
+        gpu.rounds_alike =
+            gpu.native && gpu.check_rounding().unwrap_or(false) && gpu.check_bits().is_ok();
+        if !gpu.rounds_alike {
+            gpu.set_native(false);
+            gpu.check_bits()?;
+        }
         Ok(gpu)
+    }
+
+    /// Compares native arithmetic with the CPU on [probe_operands].
+    fn check_rounding(&self) -> Result<bool, GpuError> {
+        let pairs = probe_operands();
+        let data: Vec<u32> = pairs.iter().flat_map(|&[a, b]| [a, b, 0]).collect();
+        let kernel = self.kernel(&[NATIVE, PROBE])?;
+        let results = self.launch(&kernel, pairs.len() as u32, &[[]], &data)?;
+        let mut results = pairs.iter().zip(results.chunks_exact(3));
+        Ok(results.all(|(&pair, bits)| probe_results(pair) == bits))
     }
 
     /// Compares noise with the CPU at points from the origin out to saturated cells.
@@ -287,7 +389,7 @@ impl Gpu {
         let points: Vec<Vec3> = (0..1024)
             .map(|i| {
                 let direction = Vec3::from_array([0, 1, 2].map(|k| hash3(i, k, 7) - 0.5));
-                direction * 2.0_f32.powi(i % 48 - 12)
+                direction * f32::from_bits(((i % 48 - 12 + 127) as u32) << 23)
             })
             .collect();
         let values = self.fbm3(&points, 5)?;
@@ -305,6 +407,20 @@ impl Gpu {
     /// The adapter in use.
     pub fn info(&self) -> &GpuInfo {
         &self.info
+    }
+
+    /// Whether kernels built on [NATIVE] use native `f32`. It is false on devices whose
+    /// rounding differs from the CPU. They use [EXACT], which gives the same bits.
+    pub fn native(&self) -> bool {
+        self.native
+    }
+
+    /// Turns native `f32` off or on for kernels compiled from now on, for example to
+    /// compare speeds. It stays off on devices that failed the check.
+    pub fn set_native(&mut self, on: bool) {
+        self.native = on && self.rounds_alike;
+        self.fbm3 = OnceLock::new();
+        self.particles = OnceLock::new();
     }
 
     /// Runs GPU calls and turns the errors they raise into a result.
@@ -338,48 +454,57 @@ impl Gpu {
     ///
     /// - `data`, the `array<u32>` passed to [Self::launch], with `load3` and `store3`
     /// - `param(k)` and `param3(k)`, the parameter words of the current pass
+    /// - `retry(item)`, which a kernel built on [NATIVE] calls before its first write. With
+    ///   other modules it returns false.
     /// - `fail(item)`, which rejects the launch
     ///
     /// Items run in no fixed order. For reproducible output an item may write only
     /// words of `data` that no other item reads or writes.
     ///
     /// ```no_run
-    /// use symplect3d::gpu::{Gpu, EXACT};
+    /// use symplect3d::gpu::{Gpu, NATIVE};
     ///
     /// let gpu = Gpu::open()?;
-    /// let double = "fn kernel(item: u32) { data[item] = add(data[item], data[item]); }";
-    /// let kernel = gpu.kernel(&[EXACT, double])?;
+    /// let double = "fn kernel(item: u32) {
+    ///     let sum = add(data[item], data[item]);
+    ///     if retry(item) { return; }
+    ///     data[item] = sum;
+    /// }";
+    /// let kernel = gpu.kernel(&[NATIVE, double])?;
     /// let bits = gpu.launch(&kernel, 2, &[[]], &[1.5_f32.to_bits(), 0.1_f32.to_bits()])?;
     /// assert_eq!(bits, [3.0_f32.to_bits(), 0.2_f32.to_bits()]);
     /// # Ok::<(), symplect3d::gpu::GpuError>(())
     /// ```
     pub fn kernel(&self, modules: &[&str]) -> Result<Kernel, GpuError> {
-        let source = [&[FRAME], modules].concat().join("\n");
-        self.checked(GpuError::Kernel, || {
-            let module = self
-                .device
-                .create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: None,
-                    source: wgpu::ShaderSource::Wgsl(source.into()),
-                });
-            let layout = self
-                .device
-                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: None,
-                    bind_group_layouts: &[&self.layout],
-                    push_constant_ranges: &[],
-                });
-            let pipeline = wgpu::ComputePipelineDescriptor {
+        let device = &self.device;
+        let compile = |arithmetic, entry| {
+            let modules = modules.iter().copied();
+            let modules = modules.map(|m| if m == NATIVE { arithmetic } else { m });
+            let source: Vec<&str> = [FRAME].into_iter().chain(modules).collect();
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: None,
+                source: wgpu::ShaderSource::Wgsl(source.join("\n").into()),
+            });
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: None,
+                bind_group_layouts: &[&self.layout],
+                push_constant_ranges: &[],
+            });
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: None,
                 layout: Some(&layout),
                 module: &module,
-                entry_point: Some("main"),
+                entry_point: Some(entry),
                 compilation_options: Default::default(),
                 cache: None,
-            };
+            })
+        };
+        let native = self.native && modules.contains(&NATIVE);
+        self.checked(GpuError::Kernel, || {
             Ok(Kernel {
                 device: Arc::clone(&self.device),
-                pipeline: self.device.create_compute_pipeline(&pipeline),
+                pipeline: compile(if native { NATIVE } else { EXACT }, "main"),
+                exact: native.then(|| compile(EXACT, "again")),
             })
         })
     }
@@ -410,9 +535,12 @@ impl Gpu {
         item_count(&limits, data.len(), 1)?;
         // One failure word per pass. Check before iterating even for zero-sized P.
         let count = item_count(&limits, passes.len(), 1)?;
+        if kernel.exact.is_some() {
+            item_count(&limits, NO_RETRIES.len().saturating_add(items as usize), 1)?;
+        }
         let size = dispatch_size(items);
 
-        // Every pass has its own aligned block: pass, item count, then the parameters.
+        // Every pass has its own aligned block: the header, then the parameters.
         let words = passes.iter().map(|p| p.as_ref().len()).max().unwrap_or(0);
         let stride = pass_stride(&limits, passes.len(), words)?;
         let mut params = vec![0; stride * passes.len()];
@@ -420,7 +548,7 @@ impl Gpu {
             let values = values.as_ref();
             block[0] = pass as u32;
             block[1] = items;
-            block[2..]
+            block[HEADER..]
                 .get_mut(..values.len())
                 .ok_or(GpuError::Input("pass parameters changed size"))?
                 .copy_from_slice(values);
@@ -430,6 +558,15 @@ impl Gpu {
             let params = self.upload(&params)?;
             let data = self.upload(data)?;
             let failures = self.upload(&vec![u32::MAX; passes.len()])?;
+            let empty = self.upload(&NO_RETRIES)?;
+            let usage = wgpu::BufferUsages::COPY_DST;
+            let groups = self.buffer(12, usage | wgpu::BufferUsages::INDIRECT);
+            let retries = if kernel.exact.is_some() {
+                let usage = usage | wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC;
+                self.buffer(empty.size() + 4 * u64::from(items), usage)
+            } else {
+                empty.clone()
+            };
             let block = (stride * 4) as u32;
             let bindings = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
@@ -451,17 +588,32 @@ impl Gpu {
                         binding: 2,
                         resource: failures.as_entire_binding(),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: retries.as_entire_binding(),
+                    },
                 ],
             });
             for pass in 0..count {
                 // Submit each pass alone, because systems reset a GPU that works on
                 // one submission for more than a few seconds.
                 let mut encoder = self.device.create_command_encoder(&Default::default());
+                if kernel.exact.is_some() {
+                    encoder.copy_buffer_to_buffer(&empty, 0, &retries, 0, empty.size());
+                }
                 let mut compute = encoder.begin_compute_pass(&Default::default());
                 compute.set_pipeline(&kernel.pipeline);
                 compute.set_bind_group(0, &bindings, &[pass * block]);
                 compute.dispatch_workgroups(size[0], size[1], 1);
                 drop(compute);
+                if let Some(exact) = &kernel.exact {
+                    // Usually no item is on the list, and this dispatch is empty.
+                    encoder.copy_buffer_to_buffer(&retries, 0, &groups, 0, groups.size());
+                    let mut compute = encoder.begin_compute_pass(&Default::default());
+                    compute.set_pipeline(exact);
+                    compute.set_bind_group(0, &bindings, &[pass * block]);
+                    compute.dispatch_workgroups_indirect(&groups, 0);
+                }
                 self.queue.submit([encoder.finish()]);
             }
             let failures = self.download(&failures)?;
@@ -475,18 +627,22 @@ impl Gpu {
         })
     }
 
-    fn upload(&self, words: &[u32]) -> Result<wgpu::Buffer, GpuError> {
+    fn buffer(&self, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
         // Mapping a new buffer would panic if the device is out of memory.
-        let size = size_of_val(words) as u64;
-        let usage = wgpu::BufferUsages::STORAGE
-            | wgpu::BufferUsages::COPY_SRC
-            | wgpu::BufferUsages::COPY_DST;
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+        self.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size,
             usage,
             mapped_at_creation: false,
-        });
+        })
+    }
+
+    fn upload(&self, words: &[u32]) -> Result<wgpu::Buffer, GpuError> {
+        let size = size_of_val(words) as u64;
+        let usage = wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_SRC
+            | wgpu::BufferUsages::COPY_DST;
+        let buffer = self.buffer(size, usage);
         // Write directly into staging memory instead of building a second host copy.
         let mut bytes = self
             .queue
@@ -500,12 +656,8 @@ impl Gpu {
     }
 
     fn download(&self, buffer: &wgpu::Buffer) -> Result<Vec<u32>, GpuError> {
-        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: buffer.size(),
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let usage = wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST;
+        let staging = self.buffer(buffer.size(), usage);
         let mut encoder = self.device.create_command_encoder(&Default::default());
         encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, buffer.size());
         self.queue.submit([encoder.finish()]);
@@ -549,7 +701,7 @@ impl Gpu {
             return Ok(Vec::new());
         }
         let items = item_count(&self.device.limits(), points.len(), 3)?;
-        let kernel = self.cached(&self.fbm3, &[EXACT, NOISE, FBM3])?;
+        let kernel = self.cached(&self.fbm3, &[NATIVE, NOISE, FBM3])?;
         let data: Vec<u32> = points
             .iter()
             .flat_map(|p| p.to_array().map(f32::to_bits))
@@ -591,7 +743,7 @@ impl Gpu {
             return Ok(());
         }
         self.check_particle_batch(particles.len(), times.len())?;
-        let kernel = self.cached(&self.particles, &[EXACT, NOISE, PARTICLES])?;
+        let kernel = self.cached(&self.particles, &[NATIVE, NOISE, PARTICLES])?;
         let passes: Vec<[u32; STEP_WORDS]> = times
             .iter()
             .map(|&t| {
@@ -673,14 +825,51 @@ mod tests {
         assert_eq!(item_count(&limits, 21, 6), Ok(21));
         assert!(item_count(&limits, 22, 6).is_err());
         assert!(item_count(&limits, usize::MAX, 3).is_err());
-        // Two header words precede the parameters in every block.
-        assert_eq!(pass_stride(&limits, 4, 62), Ok(64));
-        assert_eq!(pass_stride(&limits, 2, 63), Ok(128));
-        for (passes, words) in [(3, 63), (1, 127), (usize::MAX, 0), (1, usize::MAX)] {
+        // Three header words precede the parameters in every block.
+        assert_eq!(pass_stride(&limits, 4, 61), Ok(64));
+        assert_eq!(pass_stride(&limits, 2, 62), Ok(128));
+        for (passes, words) in [(3, 62), (1, 126), (usize::MAX, 0), (1, usize::MAX)] {
             assert!(matches!(
                 pass_stride(&limits, passes, words),
                 Err(GpuError::Input(_))
             ));
         }
+    }
+
+    #[test]
+    fn the_probe_exposes_devices_that_fuse_or_round_differently() {
+        // f64 holds every product of two f32 values, and the sum of two that are close.
+        let toward_zero = |x: f64| {
+            let near = x as f32;
+            let beyond = f64::from(near).abs() > x.abs();
+            f32::from_bits(near.to_bits() - u32::from(beyond))
+        };
+        let ties_away = |x: f64| {
+            let near = x as f32;
+            let next = f32::from_bits(near.to_bits() + 1);
+            if f64::from(near) + f64::from(next) == 2.0 * x {
+                next
+            } else {
+                near
+            }
+        };
+        // Other results are doubtful, so they never reach the comparison.
+        let trusted = |x: f32| (2.0_f32.powi(-100)..2.0_f32.powi(127)).contains(&x.abs());
+        let mut caught = [[0; 2]; 3];
+        for pair in probe_operands() {
+            let [a, b] = pair.map(f32::from_bits);
+            let [sum, product, chain] = probe_results(pair).map(f32::from_bits);
+            let (x, y) = (f64::from(a), f64::from(b));
+            for (k, (exact, result)) in [(x + y, sum), (x * y, product)].into_iter().enumerate() {
+                if trusted(result) {
+                    caught[0][k] += u32::from(toward_zero(exact) != result);
+                    caught[1][k] += u32::from(ties_away(exact) != result);
+                }
+            }
+            if trusted(product) && trusted(chain) {
+                caught[2] = caught[2].map(|n| n + u32::from(a.mul_add(b, a) != chain));
+            }
+        }
+        assert!(caught.iter().flatten().all(|&n| n > 100), "{caught:?}");
     }
 }

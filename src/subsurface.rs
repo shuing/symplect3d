@@ -15,6 +15,8 @@
 use glam::Vec3;
 
 use crate::material::{LightingRig, Material};
+use crate::math::portable::{exp_f64, exp_m1_f64, ln_f64};
+use crate::math::pow5;
 
 /// Fluence over outward flux below the surface, `2 (1 + r) / (1 - r)`. Here `r` = 0.4935 is
 /// the internal reflection of diffuse light at a refractive index of 1.4.
@@ -64,13 +66,13 @@ fn exitance(layers: &[Layer], k: f64, backlit: bool) -> f64 {
         let q = (3.0 * layer.absorption * mu + k * k).sqrt().max(1e-6 * mu);
         let g = q / (3.0 * mu);
         let echo = (g - admittance) / (g + admittance);
-        let decay = (-q * h).exp();
-        let fade = (-mu * h).exp();
+        let decay = exp_f64(-q * h);
+        let fade = exp_f64(-mu * h);
         // Beam light scattered at a depth z reaches the face where the beam entered with
         // the weight exp(-q z), and the opposite face with exp(-q (h - z)).
         let gap = (mu - q).abs().max(1e-9 * mu);
-        let near = -(-(mu + q) * h).exp_m1() / (mu + q);
-        let far = (-mu.min(q) * h).exp() * -(-gap * h).exp_m1() / gap;
+        let near = -exp_m1_f64(-(mu + q) * h) / (mu + q);
+        let far = exp_f64(-mu.min(q) * h) * -exp_m1_f64(-gap * h) / gap;
         let norm = 1.0 / (1.0 + echo * decay * decay);
         let carried = decay * (1.0 + echo) * source;
         source = norm
@@ -309,7 +311,7 @@ impl Subsurface {
         // The far side of a slab or a ball faces the opposite way.
         let through = self.transmitted(point.thickness) * (-cosine).max(0.0);
         let leaving = (self.diffuse(cosine, point.curvature) + through) * point.shadow;
-        let grazing = (1.0 - n.dot(v).clamp(0.0, 1.0)).powi(5);
+        let grazing = pow5(1.0 - n.dot(v).clamp(0.0, 1.0));
         let escape = 1.0 - (point.specular + (1.0 - point.specular) * grazing);
         reflected
             + leaving * rig.sun_color * (escape / std::f32::consts::PI)
@@ -419,10 +421,11 @@ impl Skin {
         // Molar mass of hemoglobin 64500 g/mol, 150 g per liter of blood.
         let extinction = deoxygenated + (oxygenated - deoxygenated) * f64::from(self.oxygenation);
         let blood = std::f64::consts::LN_10 * extinction * 150.0 / 64500.0;
-        let melanosome = 6.6e11 * nm.powf(-3.33);
-        let bloodless = 0.244 + 85.3 * (-(nm - 154.0) / 66.2).exp();
+        let melanosome = 6.6e11 * exp_f64(-3.33 * ln_f64(nm));
+        let bloodless = 0.244 + 85.3 * exp_f64(-(nm - 154.0) / 66.2);
         // Collagen fibers, plus structures far smaller than the wavelength.
-        let scattering = 2e5 * nm.powf(-1.5) + 2e12 * nm.powi(-4);
+        let square = nm * nm;
+        let scattering = 2e5 / (nm * nm.sqrt()) + 2e12 / (square * square);
         let layer = |thickness: f32, share: f32, pigment: f64| Layer {
             thickness: f64::from(thickness),
             absorption: (bloodless + (pigment - bloodless) * f64::from(share)) * PER_CM,

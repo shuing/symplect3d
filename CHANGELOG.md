@@ -12,6 +12,20 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 - `snow_shore_macro` marches neighboring rays in vector lanes, two groups of four in turns, and shares their hashed noise cells. Compared with v0.1.1, median CPU time fell about 65% at 640×360 with 1, 2 and 4 Rayon workers on an Apple M3 Pro. Rendered output is unchanged from v0.1.0.
 
+## [0.1.2] - 2026-12-28
+
+Syncs the verified local sprint commits 560bfee, 4eb3ca2, a4df976, df98e10, 1f55880, 395f854 and a9afe8b onto v0.1.1, which merged pull requests #6, #7, #9, #10, #11, #12, #15, #17 and #18. Both built-in scenes still match v0.1.1 byte for byte.
+
+### Added
+
+- GPU kernels can run on native f32 with the bits of the CPU (`gpu::NATIVE`), falling back to `gpu::EXACT` where a device rounds differently.
+- `math::portable` computes sines, cosines, exponentials and powers without the C math library, so the output bits no longer depend on it.
+- `CloudField::at_time` fixes the time for many points along neighbouring rays and reuses hashed lattice corners. The pole scene keeps the per-step cell memos of #10.
+
+### Changed
+
+- The shishi-odoshi, its impact sound and release builds (one codegen unit, fat LTO) follow the local sprint. Minima and maxima use one comparison, which also fixes the sign of a zero.
+
 ## [0.1.1] - 2026-12-28
 
 ### Added
@@ -27,6 +41,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Tests compare the added mass with closed forms, terminal speed, sliding friction and free flight with theory, and mean speeds with three plates measured in water. They check that light discs flutter and heavy ones tumble, that steady wind never adds energy to the motion relative to it, and that the raw bits match between a serial backend and 1, 2 and 4 Rayon workers.
 - `sdf::sd_leaf_y` is the distance to a thin leaf with two pointed ends.
 - `examples/typhoon_leaves.rs` blows three kinds of leaves past a post, prints timings and state hashes, and renders Beauty and Clay.
+- `shishi_odoshi::ShishiOdoshi` couples a hinged tube to a pool of water. Supply the inflow in m³/s and read back the tilt, water level, outflow and timed impacts. `Tube::BAMBOO` provides representative dimensions and material properties.
+- `Strike::blow` derives contact duration and impulse from an impact. `audio::ring` excites the resonances of `Tube::modes` or another body and returns 48 kHz mono samples. `audio::save_wav` normalizes stereo samples and writes 24-bit PCM.
+- `examples/shishi_odoshi.rs` renders Beauty and Clay at the strongest outflow and writes the knocks to WAV. Tests cover water balance, energy, tipping, rebounds, resonance decay and identical motion and samples with 1, 2 and 4 Rayon workers.
 - `strand::Strands` simulates threads, hair and wires with pins, bending, wind, contact and friction. `strand::Fiber` has presets for hair, silk, cotton, wool and nylon in SI units, and `Fiber::solid` derives a round filament from its material. The drag depends on the Reynolds number, so fine fibers follow the wind more closely. Air velocity and colliders are closures, as for cloth.
 - Tests compare hanging stretch, cantilever sag, the catenary, the swing period of a heavy chain, terminal speed, the lean in steady wind and the slip of a thread over a rod with theory. They check that a storm does not stretch the threads, that strands do not affect each other, and that the raw bits match between a serial backend and 1, 2 and 4 Rayon workers.
 - `sdf::CapsuleTree` finds the nearest of thousands of capsules with a common radius. It returns the bits of a search through all of them. `Strands::segments` supplies the capsules.
@@ -34,22 +51,29 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - `film::Film` simulates thin layers of liquid that run, drain and level on walls, floors and ceilings. `film::Liquid` has presets for water, saliva, mucus and shampoo in SI units, and shear thins the last three after the model of Ellis. The surface can have bumps, edges can drain, and the liquid that lands comes from a closure. `Film::sample` returns a smooth thickness and slope for drawing.
 - Tests compare films with the theories of Nusselt, Ellis, Jeffreys and Huppert, the levelling of ripples on floors, their growth under ceilings and the period of shallow waves. They check that violent splashes conserve volume and never go negative, and that the raw bits match between a serial backend and 1, 2 and 4 Rayon workers.
 - `examples/shower_film.rs` pours water, mucus and shampoo down skin, prints timings and state hashes, and renders Beauty and Clay.
-- `shishi_odoshi::ShishiOdoshi` simulates a hinged bamboo tube that fills with water, tips, empties and knocks on a stone. `shishi_odoshi::Tube` holds its shape and material in SI units. `audio::ring` turns the blows into sound, and `audio::save_wav` writes any stereo samples as a 24-bit WAV.
-- `examples/shishi_odoshi.rs` prints the blows, timings and hashes, writes the knocks as a WAV and renders Beauty and Clay.
 - `gpu::Gpu` runs WGSL kernels on Vulkan, Metal, DirectX 12 and OpenGL ES. It needs the new cargo feature `wgpu`, which is off by default. `Gpu::step_particles` and `Gpu::fbm3` return the bits of `ParticleField::step` and `math::fbm3`. `Gpu::kernel` and `Gpu::launch` run custom kernels.
 - `gpu::EXACT` computes IEEE 754 addition, subtraction, multiplication, division and square roots in WGSL from `u32` operations, because native `f32` results may differ between GPUs. Every device must reproduce CPU noise before `Gpu::open` returns it.
-- Tests compare the arithmetic, noise and particle steps with the CPU bit for bit on every adapter. They ran on two software drivers, lavapipe (Vulkan) and llvmpipe (OpenGL), and on the GPU of an Apple M3 Pro (Metal).
-- `examples/gpu_particles.rs` times particles on the CPU and the GPU and compares every position and velocity bit. `Gpu::check_particle_batch` checks device limits before allocation. In a build with the feature, `symplect3d info` lists the GPU adapters.
+- `gpu::NATIVE` offers the functions of `gpu::EXACT` with the same bits, but adds and multiplies with native `f32`. It keeps drivers from fusing or reordering operations. Items whose results flushing or overflow could change run again with exact arithmetic in the same pass. A device whose rounding differs from the CPU falls back to `gpu::EXACT`. `Gpu::native` and `Gpu::set_native` report and control the choice. `Gpu::step_particles` and `Gpu::fbm3` use it. This cut the median time of a particle step by 67–74% on lavapipe and llvmpipe with 1, 2 and 4 threads.
+- Tests compare the arithmetic, noise and particle steps with the CPU bit for bit on every adapter. They ran on two software drivers, lavapipe (Vulkan) and llvmpipe (OpenGL). They also cover fused and reordered operations, items that run again in several passes and kernels that skip `retry`. Neither driver fuses operations. The native path has not run on a hardware GPU yet; the earlier exact kernels also ran on the GPU of an Apple M3 Pro (Metal).
+- `examples/gpu_particles.rs` times particles on the CPU and on the GPU, there with native `f32` and with integers only, and compares every position and velocity bit. `Gpu::check_particle_batch` checks device limits before allocation. In a build with the feature, `symplect3d info` lists the GPU adapters.
 - `SdfSample::union_bounded` accepts a conservative distance bound and a closure for an expensive field. Equal distances keep the first surface.
 - `Scene::prepare_frame` builds a `SceneFrame` once per render. All rows share its geometry and shading state. The default delegates to the existing scene methods.
 - `sdf::CapsuleBatch` evaluates four equal-radius capsules together. A segment without a finite squared length makes every distance NaN, so it cannot hide its neighbors. `WaveField::at_time` prepares a `WaveFrame` for repeated height and foam queries.
 - `math::Fbm2Memo` returns the bits of `fbm2` for nearby points, such as the steps of one ray. It reuses hashed lattice corners and evaluates up to four octaves together.
+- `math::portable` provides `sin`, `cos`, `tan`, `exp` and `powf` for `f32` from IEEE 754 additions, multiplications and divisions alone. The bits no longer depend on the C math library, which rounds differently between systems, releases and processors. Checksums in the tests let any machine confirm them. So far they ran on Linux x86-64, with baseline and native code generation.
+- `CloudField::at_time` fixes the time for many points along neighbouring rays. It returns the bits of `CloudField::density` and reuses hashed lattice corners.
+- `clippy.toml` rejects the sine, exponential, power and logarithm methods of the standard library outside tests. It also rejects the methods of glam that call the C math library, such as `Quat::from_rotation_z`, or that sum four products in an order that differs between SSE2 and NEON, such as `Quat::normalize`. No kernel or example used them, only the documentation example of `Leaves`.
 - `scripts/bench.py` times both scenes and fails if any PNG or QA report differs between runs, thread counts or two builds.
 - A fixed noise checksum and references without culling guard the output bits of v0.1.0.
 - Regression tests compare serial execution with 1, 2 and 4 Rayon workers. They cover both RGB buffers, surface IDs, unrounded depth bits and the raw state of particles after 40 turbulent steps.
 
 ### Changed
 
+- The shishi-odoshi skips equilibrium solves while the tail must stay down and the water cannot spill. Its renderer skips distant objects and ground noise. The impact synthesizer stores impulses only near blows and skips silent blocks.
+- `sunset_pole_clouds` keeps the noise cells that a worker visited last, so rays reuse those of their neighbours. The SDF primitives, the sphere tracer and both scenes take minima and maxima with one comparison instead of `f32::min` and `f32::max`, which need extra instructions to skip NaN.
+- Release builds use one codegen unit and fat LTO. With four units, an edit anywhere could change which kernels were inlined, which moved the CPU time of an unrelated scene by up to 10%. Together with the entry above, median CPU time fell 19–22% for the pole and 7–9% for the shore compared with `a4df976`, at 640×360 with 1, 2 and 4 Rayon workers on Linux x86-64. The output is unchanged.
+- Camera, wind, waves, materials, sRGB encoding, skin, both scenes, ambience and all examples use `math::portable`. On Linux x86-64 with glibc 2.41 every compared image, report, state and sound kept its bytes, and CPU time stayed the same.
+- The unreleased `ShishiOdoshi::state_hash` now includes outflow and the corrected spill total. This changes both reference state hashes. The two reference sound hashes and the example PNGs and WAV are unchanged.
 - `sunset_pole_clouds` prepares wire sway and segments once for primary rays and shadows. `snow_shore_macro` shares wave directions, phase offsets and tighter height bounds across rays. It also evaluates ground noise octaves together and rules out distant boulders by depth alone. Compared with `4c081eb`, median CPU time fell about 15% for the pole and 17–18% for the shore at 640×360 with 1, 2 and 4 Rayon workers on Linux x86-64. Both scenes matched v0.1.0 bit for bit on the tested frames.
 - `sunset_pole_clouds` rules out rays that pass every shape before it marches them, which settles most of the sky. Compared with `508a33c`, median CPU time fell 30–32% at 640×360 with 1, 2 and 4 Rayon workers on an Apple M3 Pro. Rendered output is unchanged from v0.1.0.
 - Both built-in scenes skip distance evaluations that cannot affect the nearest surface. The shoreline defers rock, wave and ripple evaluations. The pole scene skips distant wires, crossarms and the transformer.
@@ -63,6 +87,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ### Fixed
 
+- A substep with more than four impacts could skip time and lose water. The solver now finishes the substep or rejects the entire step if 64 intervals are insufficient. Resetting the tube clears stale outflow, and roundoff can no longer make the spill negative.
+- `audio::ring` rejects overflowing samples. WAV normalization now handles very quiet input and uses fixed gain targets to avoid platform-dependent rounding.
 - `scripts/bench.py` now rejects a directory passed to `--json` before rendering and reports write errors without a Python traceback.
 - `CpuRayonBackend` could return a different error on each run if several items failed. It now returns the one with the lowest index, like the serial default.
 - `sdf::path_inside` never returned if a step was too short to change the distance in `f32`, for example with a `max_length` of 1e4 and a `min_step` of 2e-4. It now returns the distance reached, which is the far side to within rounding.

@@ -94,7 +94,8 @@ impl Tube {
     };
 
     /// Volume of water in m³ at which the resting tube starts to tip under gravity of any
-    /// strength, for a hinge without friction. `None` if it overflows first.
+    /// strength, for a hinge without friction. `None` if it overflows first. As in
+    /// [ShishiOdoshi::new], the empty tube must be heavier behind the hinge.
     pub fn tipping_volume(&self) -> Result<Option<f64>, &'static str> {
         let body = Body::new(self, 1.0)?;
         let (sin, cos) = sin_cos(body.rest);
@@ -139,14 +140,18 @@ impl Tube {
         let air = [1.0, 3.0, 5.0].map(|odd| (odd * 343.0 / (4.0 * chamber), 30.0, 0.5));
         let audible = |&(frequency, ..): &(f64, f64, f64)| frequency < 20_000.0;
         let modes = wall.into_iter().chain(air).filter(audible);
-        Ok(modes
+        let modes: Vec<_> = modes
             .map(|(frequency, quality, gain): (f64, f64, f64)| Mode {
                 frequency: frequency as f32,
                 // Time to lose 60 dB, ln(1000) / π periods per unit of quality.
                 decay: (2.198_806 * quality / frequency) as f32,
                 gain: gain as f32,
             })
-            .collect())
+            .collect();
+        if modes.iter().any(|m| !m.decay.is_finite()) {
+            return Err("tube resonance is too low to represent its decay");
+        }
+        Ok(modes)
     }
 
     fn validate(&self) -> Result<(), &'static str> {
@@ -258,7 +263,7 @@ fn fifth_root(x: f64) -> f64 {
 ///     let spout = |_, angle| if angle > 0.2 { 1e-4 } else { 0.0 };
 ///     shishi.step_with(TubeStep::default(), spout)?;
 /// }
-/// // It tips once 0.54 l have gathered after 5.4 s, empties, and knocks on its way back.
+/// // With friction it tips after about 5.5 s, empties and knocks on its way back.
 /// let knock = shishi.strikes().iter().find(|s| s.tail).unwrap();
 /// assert!(knock.time > 7.0 && knock.time < 7.7, "{knock:?}");
 ///
@@ -291,9 +296,6 @@ impl ShishiOdoshi {
     /// An empty tube with its tail on the stone. The tail must be the heavier end.
     pub fn new(tube: Tube) -> Result<Self, &'static str> {
         let body = Body::new(&tube, 1.0)?;
-        if body.moment <= 0.0 {
-            return Err("the empty tube must be heavier behind the hinge");
-        }
         let (sin, cos) = sin_cos(body.rest);
         Ok(Self {
             tube,
@@ -344,7 +346,8 @@ impl ShishiOdoshi {
         self.poured
     }
 
-    /// Rate in m³/s at which water left over the lip at the end of the last step.
+    /// Rate in m³/s at which water left over the lip at the end of the last step,
+    /// including excess inflow when full. Zero before stepping or just after [Self::set].
     pub fn outflow(&self) -> f32 {
         self.outflow as f32
     }
@@ -355,6 +358,7 @@ impl ShishiOdoshi {
     }
 
     /// Turns the tube to `angle` and fills it with `volume` m³ of water, all at rest.
+    /// Clears the instantaneous outflow and keeps the time, total poured and strikes.
     pub fn set(&mut self, angle: f32, volume: f64) -> Result<(), &'static str> {
         let body = Body::new(&self.tube, 1.0)?;
         let angle = f64::from(angle);
@@ -368,6 +372,7 @@ impl ShishiOdoshi {
             volume,
             level: body.settle(sin, cos, volume, 0.0).level,
         };
+        self.outflow = 0.0;
         Ok(())
     }
 
@@ -383,7 +388,15 @@ impl ShishiOdoshi {
             let kind = f64::from(u8::from(s.tail));
             [s.time, kind, f64::from(s.speed), f64::from(s.mass)]
         });
-        let words = [angle, spin, volume, level, self.time, self.poured];
+        let words = [
+            angle,
+            spin,
+            volume,
+            level,
+            self.time,
+            self.poured,
+            self.outflow,
+        ];
         words
             .into_iter()
             .chain(blows)
@@ -399,7 +412,8 @@ impl ShishiOdoshi {
     /// the mouth in m³/s. It is called once per substep. The stream should miss a mouth that
     /// has dipped. It enters gently, so its own push on the tube is ignored.
     ///
-    /// The state stays unchanged if the input is invalid.
+    /// The state stays unchanged on invalid input, non-finite output or too many impacts
+    /// to resolve in 64 intervals per substep. Increase `substeps` for fast motion.
     pub fn step_with<F>(&mut self, step: TubeStep, inflow: F) -> Result<(), &'static str>
     where
         F: Fn(f64, f32) -> f32,
@@ -416,17 +430,26 @@ impl ShishiOdoshi {
         let body = Body::new(&self.tube, f64::from(step.gravity))?;
         let (mut state, mut poured, mut strikes) = (self.state, self.poured, Vec::new());
         let substep = f64::from(step.dt) / f64::from(step.substeps);
+        let mut held = body.held_volume(state);
+        let mut flow = 0.0;
         for i in 0..step.substeps {
             let begin = self.time + substep * f64::from(i);
-            let flow = f64::from(inflow(begin, state.angle as f32));
+            flow = f64::from(inflow(begin, state.angle as f32));
             if !flow.is_finite() || flow < 0.0 {
                 return Err("inflow must be finite and nonnegative");
             }
-            let before = state.volume;
+            // Still sample the spout and add the water in exactly the same order.
+            let filled = state.volume + flow * substep;
+            if filled < held {
+                state.volume = filled;
+                continue;
+            }
+            held = 0.0;
             let mut left = substep;
-            // Bounces shorter than a substep count as rest, so a few parts are enough.
-            for _ in 0..4 {
+            for _ in 0..64 {
                 let (end, used, hit) = body.advance(state, flow, left, substep);
+                // Use the same rounding as the volume update when nothing spills.
+                poured += (state.volume + flow * used - end.volume).max(0.0);
                 state = end;
                 strikes.extend(hit.map(|hit| Strike {
                     time: begin + (substep - left) + used,
@@ -437,20 +460,31 @@ impl ShishiOdoshi {
                     break;
                 }
             }
-            poured += (before - state.volume) + flow * (substep - left.max(0.0));
+            if left > 0.0 {
+                return Err("too many impacts in one substep, increase substeps");
+            }
         }
         let (sin, cos) = sin_cos(state.angle);
         state.level = body.settle(sin, cos, state.volume, state.level).level;
-        if ![state.angle, state.spin, state.volume, state.level]
-            .iter()
-            .all(|v| v.is_finite())
+        let mut outflow = body.spill(sin, cos, state.level);
+        if state.volume == body.capacity {
+            outflow = outflow.max(flow);
+        }
+        if !state.volume.is_finite()
+            || !poured.is_finite()
+            || ![state.angle, state.spin, state.level, outflow]
+                .iter()
+                .all(|&v| (v as f32).is_finite())
+            || strikes
+                .iter()
+                .any(|s| !s.speed.is_finite() || !s.mass.is_finite())
         {
             return Err("non-finite tube update");
         }
         self.state = state;
         self.time += f64::from(step.dt);
         self.poured = poured;
-        self.outflow = body.spill(sin, cos, state.level);
+        self.outflow = outflow;
         self.strikes.append(&mut strikes);
         Ok(())
     }
@@ -515,11 +549,15 @@ impl Body {
         ]
         .map(f64::from);
         let wall = f64::from(tube.density) * PI * (outer * outer - radius * radius);
+        let moment = wall * (tail * tail - mouth * mouth) / 2.0 + extra * tail;
+        if moment <= 0.0 {
+            return Err("the empty tube must be heavier behind the hinge");
+        }
         let cubes = mouth * mouth * mouth + tail * tail * tail;
         let across = (mouth + tail) * (outer * outer + radius * radius) / 4.0;
         Ok(Self {
             inertia: wall * (cubes / 3.0 + across) + extra * tail * tail,
-            moment: wall * (tail * tail - mouth * mouth) / 2.0 + extra * tail,
+            moment,
             gravity,
             node,
             mouth,
@@ -541,6 +579,26 @@ impl Body {
     /// Height of the lower lip above the hinge.
     fn lip(&self, sin: f64, cos: f64) -> f64 {
         self.mouth * sin - self.radius * cos
+    }
+
+    /// A conservative volume below which the tube can neither tip nor spill during filling.
+    /// The surface at the start of a step has already been solved for the current volume.
+    fn held_volume(&self, y: State) -> f64 {
+        if y.angle != self.rest || y.spin != 0.0 || self.rest <= 0.0 {
+            return 0.0;
+        }
+        let (sin, cos) = sin_cos(self.rest);
+        let lip = self.lip(sin, cos);
+        if y.level >= lip {
+            return 0.0;
+        }
+        // Even if every added drop acted at the lower lip (the longest forward arm),
+        // the tail would stay down until the new water used up this much moment.
+        let pool = self.pool(sin, cos, y.level);
+        let margin = self.moment * cos - pool.pull(sin, cos);
+        let arm = self.mouth * cos + self.radius * sin;
+        let held = y.volume.min(pool.volume) + margin / (WATER * arm);
+        held.min(self.pool(sin, cos, lip).volume)
     }
 
     /// Integrates the water below `level`. Sections that are full or dry are exact.
@@ -580,8 +638,9 @@ impl Body {
             let u = ((top - slope * s) / r).clamp(-1.0, 1.0);
             let half = (1.0 - u * u).sqrt();
             let turn = arcsin(u, half);
-            let wet = r * r * (turn + u * half + PI / 2.0);
-            let second = (turn - u * half * (1.0 - 2.0 * u * u)) / 4.0 + PI / 8.0;
+            // Close to the bottom, cancellation can leave a negative last bit.
+            let wet = r * r * (turn + u * half + PI / 2.0).max(0.0);
+            let second = ((turn - u * half * (1.0 - 2.0 * u * u)) / 4.0 + PI / 8.0).max(0.0);
             pool.volume += w * wet;
             pool.along += w * wet * s;
             pool.across -= w * r * r * r * half * half * half * (2.0 / 3.0);
@@ -641,7 +700,7 @@ impl Body {
         }
         let u = (head / (self.radius * cos) - 1.0).min(1.0);
         let half = (1.0 - u * u).sqrt();
-        let area = self.radius * self.radius * (arcsin(u, half) + u * half + PI / 2.0);
+        let area = self.radius * self.radius * (arcsin(u, half) + u * half + PI / 2.0).max(0.0);
         LIP_FLOW * area * (self.gravity * head).sqrt()
     }
 
@@ -835,6 +894,21 @@ mod tests {
             let u = f64::from(i) * 1e-3;
             let actual = arcsin(u, (1.0 - u * u).sqrt());
             assert!((actual - u.asin()).abs() < 1e-15, "{u}");
+        }
+    }
+
+    #[test]
+    fn barely_wet_sections_cannot_pull_water_back_over_the_lip() {
+        let body = body(&Tube {
+            inner_radius: 1.0,
+            outer_radius: 1.1,
+            ..Tube::BAMBOO
+        });
+        for k in 30..=52 {
+            let level = -1.0 + 2.0_f64.powi(-k);
+            let pool = body.pool(0.0, 1.0, level);
+            assert!(pool.volume >= 0.0 && pool.spread >= 0.0, "{pool:?}");
+            assert!(body.spill(0.0, 1.0, level) >= 0.0);
         }
     }
 
@@ -1048,6 +1122,73 @@ mod tests {
     }
 
     #[test]
+    fn a_busy_substep_accounts_for_every_drop_or_rolls_back() {
+        let tube = Tube {
+            restitution: 1.0,
+            friction: 0.0,
+            ..Tube::BAMBOO
+        };
+        let mut shishi = ShishiOdoshi::new(tube).unwrap();
+        shishi.set(tube.dip, 0.0).unwrap();
+        for _ in 0..9 {
+            shishi.step_with(TubeStep::default(), |_, _| 0.0).unwrap();
+        }
+        // Keep the speed of the falling tail but reduce gravity. The tube now crosses
+        // between the stops many times without being pressed against either of them.
+        let step = TubeStep {
+            dt: 2.0,
+            substeps: 1,
+            gravity: 0.01,
+        };
+        let before = shishi.state_hash();
+        assert!(shishi
+            .step_with(TubeStep { dt: 100.0, ..step }, |_, _| 0.0)
+            .is_err());
+        assert_eq!(shishi.state_hash(), before);
+        let flow = 1e-5;
+        shishi.step_with(step, |_, _| flow).unwrap();
+        assert!(shishi.strikes().len() > 4);
+        assert!(shishi.strikes().windows(2).all(|s| s[0].time < s[1].time));
+        assert!(shishi.strikes().last().unwrap().time <= shishi.time());
+        let landed = f64::from(flow) * f64::from(step.dt);
+        assert!((shishi.volume() + shishi.poured() - landed).abs() < 1e-18);
+    }
+
+    #[test]
+    fn a_filling_tube_stays_dry_outside_until_the_lip_is_reached() {
+        let step = TubeStep::default();
+        let mut shishi = ShishiOdoshi::new(Tube::BAMBOO).unwrap();
+        let calls = std::cell::Cell::new(0);
+        let mut expected = 0.0;
+        for _ in 0..150 {
+            shishi
+                .step_with(step, |_, _| {
+                    calls.set(calls.get() + 1);
+                    if calls.get() % 2 == 0 {
+                        2e-4
+                    } else {
+                        0.0
+                    }
+                })
+                .unwrap();
+            for _ in 0..step.substeps / 2 {
+                expected += f64::from(2e-4_f32) * (f64::from(step.dt) / f64::from(step.substeps));
+            }
+            assert_eq!(shishi.volume(), expected);
+            assert_eq!(shishi.angle(), Tube::BAMBOO.rest);
+            assert_eq!((shishi.outflow(), shishi.poured()), (0.0, 0.0));
+        }
+        assert_eq!(calls.get(), 150 * step.substeps);
+        // A saturated chamber must pass on the excess. Resetting it must clear the jet.
+        shishi.step_with(step, |_, _| 1.0).unwrap();
+        assert_eq!(shishi.outflow(), 1.0);
+        let poured = shishi.poured();
+        assert!((poured + shishi.volume() - expected - f64::from(step.dt)).abs() < 1e-15);
+        shishi.set(Tube::BAMBOO.rest, 0.0).unwrap();
+        assert_eq!((shishi.outflow(), shishi.poured()), (0.0, poured));
+    }
+
+    #[test]
     fn a_heavy_tail_overflows_for_ever_and_friction_holds_the_tube_back() {
         let heavy = Tube {
             counterweight: 1.0,
@@ -1140,6 +1281,12 @@ mod tests {
     #[test]
     fn invalid_input_is_rejected_and_leaves_the_state_unchanged() {
         let tube = Tube::BAMBOO;
+        let slow = Tube {
+            young: f32::MIN_POSITIVE,
+            density: f32::MAX,
+            ..tube
+        };
+        assert!(slow.modes().is_err());
         for bad in [
             Tube { mouth: 0.0, ..tube },
             Tube {
@@ -1165,6 +1312,7 @@ mod tests {
             },
         ] {
             assert!(ShishiOdoshi::new(bad).is_err(), "{bad:?}");
+            assert!(bad.tipping_volume().is_err(), "{bad:?}");
         }
         let mut shishi = run(tube, 0.1e-3, 5, 32);
         let before = shishi.state_hash();

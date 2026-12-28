@@ -2,7 +2,7 @@
 
 use glam::{Vec3, Vec4};
 
-use crate::math::{lanes_in, Ray};
+use crate::math::{lanes_in, max, min, Ray};
 
 /// Evaluation of an SDF at a 3D point: signed distance plus material/surface identifier.
 #[derive(Debug, Clone, Copy)]
@@ -64,7 +64,7 @@ pub fn sd_sphere(p: Vec3, r: f32) -> f32 {
 #[inline]
 pub fn sd_box(p: Vec3, b: Vec3) -> f32 {
     let q = p.abs() - b;
-    q.max(Vec3::ZERO).length() + q.x.max(q.y.max(q.z)).min(0.0)
+    q.max(Vec3::ZERO).length() + min(max(q.x, max(q.y, q.z)), 0.0)
 }
 
 /// Distance to a vertical cylinder of radius r and half-height h along Y.
@@ -72,7 +72,7 @@ pub fn sd_box(p: Vec3, b: Vec3) -> f32 {
 pub fn sd_cylinder_y(p: Vec3, r: f32, h: f32) -> f32 {
     let dx = (p.x * p.x + p.z * p.z).sqrt() - r;
     let dy = p.y.abs() - h;
-    dx.max(dy).min(0.0) + Vec3::new(dx.max(0.0), dy.max(0.0), 0.0).length()
+    min(max(dx, dy), 0.0) + Vec3::new(max(dx, 0.0), max(dy, 0.0), 0.0).length()
 }
 
 /// Distance to a tapered vertical pole (frustum) from y = 0 to y = height.
@@ -88,7 +88,7 @@ pub fn sd_tapered_cylinder_y(p: Vec3, r_bottom: f32, r_top: f32, height: f32) ->
     let cos_slope = height / (height * height + taper * taper).sqrt();
     let radial = ((p.x * p.x + p.z * p.z).sqrt() - (r_bottom + taper * t)) * cos_slope;
     let vert = (p.y - 0.5 * height).abs() - 0.5 * height;
-    radial.max(vert).min(0.0) + Vec3::new(radial.max(0.0), vert.max(0.0), 0.0).length()
+    min(max(radial, vert), 0.0) + Vec3::new(max(radial, 0.0), max(vert, 0.0), 0.0).length()
 }
 
 // Keep both the scalar and batched projections defined on zero-length segments.
@@ -328,8 +328,8 @@ pub fn sd_leaf_y(p: Vec3, half_length: f32, half_width: f32, half_thickness: f32
         (x * x + across * across).sqrt() - (behind + half_width)
     };
     let side = p.y.abs() - half_thickness;
-    let (out, up) = (outline.max(0.0), side.max(0.0));
-    outline.max(side).min(0.0) + (out * out + up * up).sqrt()
+    let (out, up) = (max(outline, 0.0), max(side, 0.0));
+    min(max(outline, side), 0.0) + (out * out + up * up).sqrt()
 }
 
 /// Polynomial smooth minimum for organic blends (snow drifts, rock seams).
@@ -391,7 +391,7 @@ where
                 surface_id: sample.surface_id,
             });
         }
-        t += sample.dist.max(tol * 0.5);
+        t += max(sample.dist, tol * 0.5);
         if t > t_max {
             break;
         }
@@ -594,7 +594,7 @@ where
             return start + (t - start) * share;
         }
         (start, depth) = (t, -dist);
-        t += depth.max(min_step);
+        t += max(depth, min_step);
         if t <= start {
             // The surface is nearer than the rounding of `t`, so this is the far side.
             return start;
@@ -638,7 +638,7 @@ where
         if h < contact {
             return 0.0;
         }
-        res = res.min(k * h / t);
+        res = min(k * h / t, res);
         t += h.clamp(shortest, longest);
         if t > t_max {
             break;
@@ -652,6 +652,27 @@ mod tests {
     use glam::Vec2;
 
     use super::*;
+
+    #[test]
+    fn primitives_keep_the_bits_of_the_standard_minimum_and_maximum() {
+        use crate::math::hash2;
+
+        let rim = |a: f32, b: f32| a.max(b).min(0.0);
+        for i in 0..20_000 {
+            // Halves land on faces and edges, where one side of a comparison is zero.
+            let axis = |k| ((hash2(i, k) - 0.5) * 9.0 * 32.0).round() / 32.0;
+            let p = Vec3::new(axis(0), axis(1), axis(2));
+            let q = p.abs() - Vec3::new(1.0, 0.5, 2.0);
+            let expected = q.max(Vec3::ZERO).length() + q.x.max(q.y.max(q.z)).min(0.0);
+            let actual = sd_box(p, Vec3::new(1.0, 0.5, 2.0));
+            assert_eq!(actual.to_bits(), expected.to_bits(), "box {p}");
+
+            let (dx, dy) = ((p.x * p.x + p.z * p.z).sqrt() - 1.5, p.y.abs() - 2.0);
+            let expected = rim(dx, dy) + Vec3::new(dx.max(0.0), dy.max(0.0), 0.0).length();
+            let actual = sd_cylinder_y(p, 1.5, 2.0);
+            assert_eq!(actual.to_bits(), expected.to_bits(), "cylinder {p}");
+        }
+    }
 
     #[test]
     fn capsule_batch_matches_four_scalar_distances_bit_for_bit() {

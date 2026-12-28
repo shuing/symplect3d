@@ -1,6 +1,6 @@
 [English](README.md) | [日本語](README.ja.md) | [简体中文](README.zh-CN.md)
 
-# symplect3d (v0.1.1)
+# symplect3d (v0.1.2)
 
 > **Mathematics as Truth. Motion as Art.**
 > **symplect3d** 是一套独立于 CUDA 的 Rust 库和命令行工具，用于构建程序化 3D 场景、同步渲染 Beauty 与 Clay，并合成自然环境音。
@@ -24,10 +24,10 @@
 | Rust / Cargo | `rustc 1.85.1` / `cargo 1.85.1` |
 | FFmpeg / FFprobe | `ffmpeg 7.1.6` / `ffprobe 7.1.6` |
 | Python / OpenCV / NumPy | `Python 3.13.5` / `OpenCV 5.1.0` (`opencv-python-headless 5.1.0.95`) / `NumPy 2.5.5` |
-| `CARGO_BUILD_JOBS=2 cargo test` | **173 passed, 0 failed** · 125 项库测试 + 29 项集成测试 + 19 项文档测试 · 0 编译警告 |
+| `CARGO_BUILD_JOBS=2 cargo test` | **186 passed, 0 failed** · 136 项库测试 + 29 项集成测试 + 1 项示例测试 + 20 项文档测试 · 编译警告 0 项 |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` (Clippy, rustdoc) |
 | `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py` | **11 passed, 0 failed** |
-| `cargo test --features wgpu --test gpu` | **8 passed, 0 failed** · 在 lavapipe 和 llvmpipe 上运行，未测试真实 GPU |
+| `cargo test --features wgpu --test gpu` | **11 passed, 0 failed** · 在 lavapipe 和 llvmpipe 上运行，未测试真实 GPU |
 | 风声 · `sunset_pole_clouds` · 3.00 s | `16.0 ms` · 48 kHz / 24-bit / stereo PCM WAV · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
 
 ### 在 macOS · Apple Silicon 上的验证 · 2026-12-28 JST
@@ -54,6 +54,8 @@
 
 尚未在 Linux ARM64、Intel Mac 或 Windows 上验证。
 
+在任一平台运行 `cargo test --lib portable`，即可检查正弦、指数和幂函数返回的比特是否与本机相同。
+
 ### 冒烟渲染 · 640×360 · 2 个 Rayon 线程
 
 使用发布构建，设置 `--pass both --frame 0 --frames 1 --fps 30 --samples 1` 和 `RAYON_NUM_THREADS=2`，取每个场景 10 次渲染耗时的中位数。`scripts/bench.py` 将当前构建与 v0.1.0 交替运行。渲染耗时包括光线追踪、着色和几何哈希计算。CPU 时间是整个进程中所有线程使用的 CPU 时间之和，包括 QA 和 PNG 写入。共享主机的负载会影响耗时。
@@ -62,10 +64,10 @@
 
 | 指标 | `sunset_pole_clouds` | `snow_shore_macro` |
 | --- | --- | --- |
-| 渲染耗时 | `431.4 ms` | `644.6 ms` |
-| 同次测量的 v0.1.0 渲染耗时 | `675.4 ms` | `1527.8 ms` |
-| CPU 时间 | `750.0 ms` | `1190.0 ms` |
-| 同次测量的 v0.1.0 CPU 时间 | `1225.0 ms` | `2920.0 ms` |
+| 渲染耗时 | `288.4 ms` | `550.1 ms` |
+| 同次测量的 v0.1.0 渲染耗时 | `614.9 ms` | `1469.7 ms` |
+| CPU 时间 | `580.0 ms` | `1100.0 ms` |
+| 同次测量的 v0.1.0 CPU 时间 | `1230.0 ms` | `2940.0 ms` |
 | `total_pixels` | `230,400` | `230,400` |
 | `geometry_parity_mismatch_px` | `0 px` | `0 px` |
 | `clay_max_chroma_diff` | `0` | `0` |
@@ -149,7 +151,7 @@ python3 scripts/bench.py --baseline ../older/target/release/symplect3d --json ./
 
 脚本渲染两个场景，并在所有运行次数和线程数之间比较两张 PNG 与 QA JSON 的 SHA-256。指定 `--baseline` 时会交替运行两个构建，并检查两者的输出是否一致。脚本会输出渲染耗时的中位数和最小值，以及在共享主机上波动较小的 CPU 时间。`--json` 需要指定文件名。退出码 `0` 表示输出全部一致，`1` 表示输出不一致、渲染失败或报告写入失败，`2` 表示参数无效。
 
-在本机上，使用 `RUSTFLAGS="-C target-cpu=native"` 的构建与默认构建输出的文件完全一致。在 640×360 分辨率下使用 2 个线程，交替运行两种构建各 5 次，海岸场景的 CPU 时间中位数减少了 11.8%，电线杆场景没有变化。分发二进制文件时建议使用可移植的默认构建。
+在本机上，使用 `RUSTFLAGS="-C target-cpu=native"` 的构建与默认构建输出的文件完全一致。在 640×360 分辨率下使用 2 个线程，交替运行两种构建各 5 次，海岸场景的 CPU 时间中位数减少了 10.5%，电线杆场景减少了 8.2%。分发二进制文件时建议使用可移植的默认构建。
 
 ### 预览单帧硬切
 
@@ -214,6 +216,16 @@ RAYON_NUM_THREADS=2 cargo run --release --example typhoon_leaves -- 600 30 ./out
 
 在这台共享主机上，10,000 片叶子推进一帧，无论线程数多少都消耗约 27 ms 的 CPU 时间（64 个子步，包含风场噪声计算）。默认的 16 个子步约为 9 ms。最快的一帧在单线程下为 12.7 ms，2 线程为 12.3 ms，4 线程为 3.5 ms。其他任务使 8 个 vCPU 的平均负载保持在 11 左右，因此每种线程数各 9 次运行的中位数波动很大，单线程为 21～35 ms，2 线程为 24～36 ms，4 线程为 7～25 ms。各线程数的状态哈希、PNG 和 QA JSON 完全一致。
 
+### 模拟惊鹿并听取敲击声
+
+```bash
+RAYON_NUM_THREADS=2 cargo run --release --example shishi_odoshi -- 20 640 360 1 ./out/garden
+```
+
+水以每秒 0.1 L 的流量注入竹筒。竹筒绕支点倾斜，将水倒入石盆，随后回摆并敲击石头。参数依次为整秒数、宽度、高度、每像素采样数和可选的输出目录。首次碰撞需要至少 7 秒，要听到回摆的敲击声请指定至少 8 秒。示例渲染出水流量最大的时刻，写入 `beauty.png`、`clay.png`、`qa.json` 和 `knock.wav`。如果没有发生碰撞、画面中缺少某种材质或 QA 未通过，程序会报错。
+
+运行上述命令得到的状态哈希为 `e96d8358d1f493f5`，单声道采样哈希为 `b30837ca51bfc773`。使用 1、2、4 个线程时，四个文件均逐字节一致。在这台主机上，每种线程数各运行三次，耗时中位数为模拟 20 秒运动 22.4–22.5 ms，合成音频并计算哈希 14.2–14.6 ms，渲染按线程数依次为 1544.3、791.9、392.1 ms。
+
 ### 在 GPU 上运行内核
 
 ```bash
@@ -221,7 +233,7 @@ cargo run --release --features wgpu -- info
 RAYON_NUM_THREADS=2 cargo run --release --features wgpu --example gpu_particles -- 100000 30
 ```
 
-启用 cargo 特性 `wgpu` 后，可通过 Vulkan、Metal、DirectX 12 或 OpenGL ES 进行 GPU 计算。该特性默认关闭，因此普通构建依然小巧，也不需要图形驱动。示例先在 CPU 上推进阵风中的雪花，再在 GPU 上做同样的计算。它会输出两者每步的耗时和原始状态哈希，只要有一位不同就会失败。参数依次为粒子数和步数。图像仍在 CPU 上渲染。
+启用 cargo 特性 `wgpu` 后，可通过 Vulkan、Metal、DirectX 12 或 OpenGL ES 进行 GPU 计算。该特性默认关闭，因此普通构建依然小巧，也不需要图形驱动。示例先在 CPU 上推进阵风中的雪花，再在 GPU 上把同样的计算做两遍：第一遍使用原生 `f32`，第二遍只用整数运算。它会输出每次运行的每步耗时和原始状态哈希，只要有一位不同就会失败。参数依次为粒子数和步数。图像仍在 CPU 上渲染。
 
 如果没有 GPU，可以安装软件驱动（Debian 或 Ubuntu 上为 `mesa-vulkan-drivers`），并将第三个参数设为 `any`。运行以下命令可复现单线程 Vulkan 测试。
 
@@ -230,7 +242,14 @@ WGPU_BACKEND=vulkan LP_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
   cargo run --release --features wgpu --example gpu_particles -- 20000 20 any
 ```
 
-将 20,000 个粒子推进 20 步后，CPU 和 Mesa 25.0.7 的两种软件驱动在 1、2、4 个线程下都得到相同的状态哈希 `bc81b0a03c94d436`。示例逐位比较位置和速度，包括零的符号位。单线程下每步实际耗时的中位数为 Rust 3.48 ms（10 次）、lavapipe（Vulkan）14.01 ms 和 llvmpipe（OpenGL）13.65 ms（各 5 次，含数据传输）。两种驱动均在 CPU 上运行。Apple M3 Pro 通过 Metal 也得到相同的哈希。其每步耗时的中位数为 GPU 0.49 ms（含数据传输）、CPU 单线程 3.35 ms（各 10 次，期间有其他任务在运行）。
+将 20,000 个粒子推进 20 步后，CPU 和 Mesa 25.0.7 的两种软件驱动在 1、2、4 个线程下，无论采用哪种运算方式，都得到相同的状态哈希 `bc81b0a03c94d436`。示例逐位比较位置和速度，包括零的符号位。单线程下，Rust 每步实际耗时的中位数为 3.43 ms（10 次）。两种驱动的耗时如下（各 5 次，含数据传输）：
+
+| 驱动 | 原生 `f32` | 仅整数运算 |
+| --- | --- | --- |
+| lavapipe (Vulkan) | 3.79 ms | 13.43 ms |
+| llvmpipe (OpenGL) | 3.51 ms | 13.53 ms |
+
+两种驱动均在 CPU 上运行。它们本身都不会融合或重排运算，因此相应的防护措施尚未得到验证。真实 GPU 的性能也尚未验证。 使用先前仅整数运算的内核时，Apple M3 Pro 通过 Metal 也得到相同的哈希。其每步耗时的中位数为 GPU 0.49 ms（含数据传输）、CPU 单线程 3.35 ms（各 10 次，期间有其他任务在运行）。
 
 `ParticleField::step` 每步只计算一次随时间变化的阵风分量，供所有粒子共享。将 20,000 个粒子推进 40 步时，与逐粒子计算相比，1、2、4 个线程下的 CPU 时间中位数降低了 7.5%～8.9%（每种线程数交替运行两个版本，各 7 次）。实际耗时随主机负载波动。
 
@@ -276,6 +295,8 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 ```bash
 cargo add --git https://github.com/tuzuminami/symplect3d
 ```
+
+Cargo 会忽略依赖包的 release 配置。要达到上述速度，请在自己工作区的 `[profile.release]` 中设置 `codegen-units = 1` 和 `lto = "fat"`。输出不受这些设置影响。
 
 ```rust,no_run
 use symplect3d::backend::CpuRayonBackend;
@@ -329,7 +350,20 @@ fn main() -> std::io::Result<()> {
 
 用 `Gpu::kernel` 编译自定义 WGSL 模块，然后在**同一个 `Gpu` 实例**上调用 `Gpu::launch`。当元素数和轮数都大于零时，至少传入一个数据字，并确保所有读写都在数组范围内。每个元素只能写入其他元素既不读取也不写入的字。如果内核拒绝了某些元素，错误会给出首个失败轮次中编号最小的元素，输入保持不变。
 
-如果内核的结果需要逐位一致，请勿使用 WGSL 原生的 `f32` 运算。WGSL 允许驱动自行决定是否将次正规数清零、是否融合乘法与加法，以及向哪个方向舍入。`gpu::EXACT` 模块只用 `u32` 运算实现 IEEE 754 的加减乘除和平方根，而 `u32` 运算在任何 GPU 上都只有一个结果。代价是每次 `f32` 运算需要几十次整数运算。`gpu::NOISE` 也以它为基础。WGSL 文件按相同顺序重复 `math::fbm3`、`WindField` 和 `ParticleField::step` 的运算，修改时两边必须同步。
+如果内核的结果需要逐位一致，请勿直接书写 `f32` 运算。WGSL 允许驱动自行决定是否将次正规数清零、是否融合乘法与加法，以及向哪个方向舍入。请改为在内核中加入以下两个模块之一。两者提供相同的函数，并且都返回与 CPU 相同的位：
+
+- `gpu::EXACT` 只用 `u32` 运算实现 IEEE 754 的加减乘除和平方根，而 `u32` 运算在任何 GPU 上都只有一个结果。代价是每次 `f32` 运算需要几十次整数运算。
+- `gpu::NATIVE` 用原生 `f32` 做加法、减法和乘法，因此更快。它对编译器隐藏每个运算结果，使驱动无法融合或重排运算，并标记结果可能因次正规数清零或溢出而改变的元素。这些元素会在同一轮中用 `gpu::EXACT` 重新计算。
+
+使用 `gpu::NATIVE` 的内核必须在最后一次运算之后、首次写入或调用 `fail` 之前加入 `if retry(item) { return; }`。缺少这一行的内核一旦出现可疑结果就会被拒绝。`Gpu::open` 会用 12,688 对操作数核对设备与 CPU 的舍入结果。只要有一对不同，`Gpu::native` 就返回 false，并由 `gpu::EXACT` 代替该模块。比较速度时，可以用 `Gpu::set_native(false)` 切换到同样的状态。
+
+`gpu::NOISE` 可与任一模块搭配。`Gpu::fbm3` 和 `Gpu::step_particles` 使用 `gpu::NATIVE`。WGSL 文件按相同顺序重复 `math::fbm3`、`WindField` 和 `ParticleField::step` 的运算，修改时两边必须同步。
+
+### 水流、运动与声音的耦合
+
+用 `shishi_odoshi::ShishiOdoshi::new(Tube::BAMBOO)` 初始化。传给 `step_with` 的闭包在每个子步接收一次时间（秒）和倾角（弧度）。请返回进入筒口的流量（m³/s），水流偏离筒口时返回 0。`TubeStep::default()` 用 32 个子步推进 1/30 秒。求解器假设水面水平，忽略入射水流的动量。`Tube::tipping_volume` 假设支点没有摩擦。实际有摩擦时，竹筒会晚一些开始倾倒。步进失败时保留原状态。
+
+绘制时使用 `angle()`、`water_level()` 和 `outflow()`。`poured()` 返回累计流出的水量。用 `Strike::blow` 转换 `strikes()` 中的每次碰撞，与 `Tube::modes()` 一起传给 `audio::ring`。将返回的 48 kHz 单声道采样分配到左右声道，再用 `audio::save_wav` 保存。共振模型包括竹筒壁和空筒内的空气，阻尼采用估计值。运动求解与音频合成各使用一个 CPU 线程。
 
 ### 模块地图
 
@@ -338,6 +372,7 @@ fn main() -> std::io::Result<()> {
 | `src/main.rs` | CLI 命令、输入校验与输出文件命名 |
 | `src/backend.rs` | `ComputeBackend` Trait 与 `CpuRayonBackend`（CPU） |
 | `src/math.rs` | `Ray`、`Aabb`、确定性 PCG 哈希、2D/3D 噪声与 fBM、`Vec3SoA` |
+| `src/math/portable.rs` | 在所有平台上返回相同比特的 `sin`、`cos`、`tan`、`exp` 和 `powf` |
 | `src/camera.rs` | 物理针孔 `Camera` 与平滑 `OrbitTrajectory` 轨道轨迹 |
 | `src/sdf.rs` | 可组合 SDF 图元、胶囊体树、平滑布尔运算、球体追踪、四面体法线、曲率、厚度、软阴影 |
 | `src/field.rs` | 借鉴 Warp 设计的物理场 `WindField`、`WaveField`、`CloudField`、SoA `ParticleField` |
@@ -345,21 +380,23 @@ fn main() -> std::io::Result<()> {
 | `src/strand.rs` | 纤维预设 `Fiber` 与线绳和头发的求解器 `Strands`（固定点、风阻、SDF 接触与摩擦） |
 | `src/yarn.rs` | 每次求解 8 根纱线拉伸和弯曲的私有求解器，由布料和线绳共用 |
 | `src/leaf.rs` | 叶片预设 `Leaf` 与风中薄板的刚体求解器 `Leaves`（SDF 接触与摩擦） |
+| `src/shishi_odoshi.rs` | 竹筒 `Tube` 的几何形状、水量平衡、绕支点的运动、碰撞与共振 |
 | `src/film.rs` | 液体预设 `Liquid` 与薄层求解器 `Film`，用于在墙面、地面和天花板上流动、排液和变平的液膜 |
 | `src/shishi_odoshi.rs` | 形状预设 `Tube` 与求解器 `ShishiOdoshi`，模拟竹筒蓄水、倾倒、排空并敲击石头的过程 |
 | `src/subsurface.rs` | 皮肤色素 `Skin`、多层扩散求解器 `Subsurface` 与半透明物体着色 |
 | `src/gpu.rs` | 特性 `wgpu`：带逐位核对的 GPU 选择 `Gpu`、内核 `Kernel` 的运行、批量噪声和粒子更新 |
-| `src/gpu/*.wgsl` | 基于 `u32` 的精确 `f32` 运算、噪声、粒子更新，以及每个内核共用的框架 |
+| `src/gpu/*.wgsl` | 基于 `u32` 或原生 `f32` 的精确运算、噪声、粒子更新，以及每个内核共用的框架 |
 | `src/material.rs` | PBR 着色、程序化风化材质（混凝土、锈蚀钢、雪、湿沙）、`LightingRig` 与大气透视 |
 | `src/color.rs` | 线性 Rec.709 → sRGB 色彩管线、类 AgX 电影色调映射、零色偏 Clay 量化与三角抖动 |
 | `src/render.rs` | 锁步双通道 `try_render_dual` / `render_dual`、`TimelineSchedule`（1 帧 Beauty⇔Clay 硬切）、PNG 与分屏输出 |
-| `src/audio.rs` | 48 kHz 24-bit 立体声自然 ASMR 音频合成器与 WAV 写入器 |
+| `src/audio.rs` | 自然环境音合成、敲击声模态合成与 48 kHz 24-bit 立体声 WAV 输出 |
 | `src/qa.rs` | Rust 原生对齐/色偏/亮度校验器与 JSON 报告导出 |
 | `src/output.rs` | 非公开模块，在写入完成后将 PNG、报告与 WAV 重命名为指定的文件名 |
 | `src/scenes/` | 可直接运行的内置场景（`sunset_pole_clouds`、`snow_shore_macro`） |
 | `examples/cloth_drape.rs` | 让四种布料落到球上，输出耗时与状态哈希，并写出 OBJ 网格 |
 | `examples/thread_curtain.rs` | 把五种纤维吹向一个球，输出耗时与状态哈希，并渲染为 Beauty 和 Clay |
 | `examples/typhoon_leaves.rs` | 让三种叶子飞过柱子，输出耗时与状态哈希，并渲染为 Beauty 和 Clay |
+| `examples/shishi_odoshi.rs` | 用同一次模拟的结果渲染竹筒倒水的画面并合成敲击声 |
 | `examples/skin_fingers.rs` | 在侧光下将四根不同肤色的手指渲染为 Beauty 和 Clay |
 | `examples/shishi_odoshi.rs` | 向竹筒注水直到它倾倒并敲击石头，输出敲击、耗时与哈希，把敲击声写成 WAV，并渲染为 Beauty 和 Clay |
 | `examples/shower_film.rs` | 把水、黏液和洗发水浇到皮肤上，输出耗时与状态哈希，并渲染为 Beauty 和 Clay |
@@ -374,7 +411,8 @@ fn main() -> std::io::Result<()> {
 2. **C2 · Clay**　`clay_to_u8` 在抖动和量化后写入 `[v, v, v]`，确保每个像素都满足 `R == G == B`。
 3. **C3 · 时间轴**　`TimelineSchedule::is_clay_frame` 每帧选择一个完整通道，切换时不混合。
 4. **C4 · 高光**　`tonemap_agx` 在 sRGB 编码前平滑压缩高光，`triangular_dither` 减少渐变色带。
-5. **C5 · 音频**　通过两遍确定性计算，以恒定内存对 48 kHz 24-bit 立体声 PCM 进行归一化。RMS 目标为 `-17.0 dBFS`，峰值上限为 `-3.0 dBFS`。峰值上限优先，因此内置的 30 秒音频 RMS 约为 `-20 dBFS`。
+5. **C5 · 音频**　通过两遍确定性计算对 48 kHz 24-bit 立体声 PCM 进行归一化。CLI 使用恒定内存逐步生成环境音。`audio::ring` 返回完整的单声道缓冲区。RMS 目标为 `-17.0 dBFS`，峰值上限为 `-3.0 dBFS`。峰值上限优先，因此内置的 30 秒音频 RMS 约为 `-20 dBFS`。
+6. **C6 · 可移植的比特。** 正弦、指数和幂函数一律使用 `math::portable`，不要使用 `f32` 和 `f64` 的方法。这些方法会调用 C 数学库，其舍入因系统和处理器而异。仅就 glibc 2.41 而言，在支持 FMA 的处理器上，`sinf`、`cosf` 和 `expf` 就有共 36 个输入返回不同的比特。`cargo clippy` 会拒绝测试以外的此类调用，也会拒绝 glam 中调用同一数学库或在 ARM64 上舍入不同的方法，例如 `Quat::from_rotation_z` 和 `Quat::normalize`。对于 `0.0` 和 `-0.0`，`f32::min` 和 `f32::max` 可能返回其中任意一个。分别强制返回其中一种的两个测试构建通过了全部测试，图像和声音也完全一致。
 
 ## 5. AI 工作流与多智能体编排经验
 

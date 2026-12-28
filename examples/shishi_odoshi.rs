@@ -1,5 +1,5 @@
 //! Fills a shishi-odoshi from a spout until it tips, writes the knocks as a WAV file and
-//! renders the moment the water pours out as Beauty and Clay. Prints all blows, timings and
+//! renders the strongest outflow as Beauty and Clay. Prints the main blows, timings and
 //! hashes, which must not depend on RAYON_NUM_THREADS.
 //!
 //! ```bash
@@ -14,6 +14,7 @@ use symplect3d::backend::CpuRayonBackend;
 use symplect3d::camera::Camera;
 use symplect3d::glam::{Vec2, Vec3};
 use symplect3d::material::{weathered_concrete, LightingRig, Material};
+use symplect3d::math::portable::{cos, sin};
 use symplect3d::math::{fbm2, fbm3, smoothstep, Aabb, Ray};
 use symplect3d::qa::QaReport;
 use symplect3d::render::{try_render_dual, RenderConfig, Scene};
@@ -35,6 +36,14 @@ const STONE: u16 = 3;
 const WOOD: u16 = 4;
 const EARTH: u16 = 5;
 
+fn spout(_: f64, angle: f32) -> f32 {
+    if angle > 0.2 {
+        FLOW
+    } else {
+        0.0
+    }
+}
+
 /// Falling water that leaves `start` with the velocity `speed`.
 struct Stream {
     start: Vec2,
@@ -49,7 +58,8 @@ impl Stream {
         let fall = (self.start.y - p.y.clamp(self.end, self.start.y)).max(0.0);
         let vertical = (self.speed.y * self.speed.y + 2.0 * GRAVITY * fall).sqrt();
         let time = (vertical + self.speed.y) / GRAVITY;
-        let radius = (self.flow / (PI * vertical.hypot(self.speed.x).max(0.3))).sqrt();
+        let radius =
+            (self.flow / (PI * Vec2::new(vertical, self.speed.x).length().max(0.3))).sqrt();
         let center = Vec3::new(
             self.start.x + self.speed.x * time,
             p.y.clamp(self.end, self.start.y),
@@ -72,7 +82,7 @@ struct Garden {
 
 impl Garden {
     fn new(shishi: &ShishiOdoshi) -> Self {
-        let (sin, cos) = shishi.angle().sin_cos();
+        let (sin, cos) = (sin(shishi.angle()), cos(shishi.angle()));
         let at = |s: f32, n: f32| Vec2::new(s * cos - n * sin, s * sin + n * cos);
         let lip = at(TUBE.mouth, -TUBE.inner_radius);
         let flow = shishi.outflow();
@@ -83,7 +93,11 @@ impl Garden {
             end: -0.23,
         });
         // The spout feeds the raised mouth and misses the lowered one.
-        let end = if shishi.angle() > 0.2 { 0.06 } else { -0.23 };
+        let end = if spout(shishi.time(), shishi.angle()) > 0.0 {
+            0.06
+        } else {
+            -0.23
+        };
         Self {
             sin,
             cos,
@@ -117,9 +131,28 @@ impl Garden {
     }
 
     fn sdf(&self, p: Vec3) -> SdfSample {
+        let height = p.y - GROUND;
+        let earth = || {
+            let bump = 0.03 * fbm2(Vec2::new(p.x, p.z) * 9.0, 4);
+            SdfSample::new((height - bump) * 0.8, EARTH)
+        };
+        // All objects sit within 30 cm of z = 0. The farthest boulder reaches
+        // 0.04 + 0.23 m, plus at most 0.05/4 m of blending and 3 mm of noise.
+        // The streams have the smallest distance scale (0.6).
+        let gap = p.z.abs() - 0.30;
+        if gap > 0.0 && gap * 0.6 > height * 0.8 {
+            return earth();
+        }
+        // The ground rises by at most 3 cm. Allow for rounding of the noise.
+        self.objects(p)
+            .union_bounded((height - 0.03001) * 0.8, earth)
+    }
+
+    fn objects(&self, p: Vec3) -> SdfSample {
         let q = self.to_tube(p);
-        let around = q.y.hypot(q.z);
-        let ring = |s: f32| (1.0 - ((q.x - s) / 0.009).powi(2)).max(0.0).powi(2);
+        let around = Vec2::new(q.y, q.z).length();
+        let square = |x: f32| x * x;
+        let ring = |s: f32| square((1.0 - square((q.x - s) / 0.009)).max(0.0));
         let rings = ring(-0.30) + ring(TUBE.node) + ring(0.22);
         // The mouth is cut obliquely above its lower lip.
         let cut = ((q.x - TUBE.mouth) + (q.y + TUBE.outer_radius) * 0.9) * 0.743;
@@ -177,9 +210,7 @@ impl Garden {
         };
         near = near.union(SdfSample::new(stone * 0.9, STONE));
         let surface = sd_cylinder_y(q - Vec3::Y * 0.04, 0.132, 0.05);
-        near = near.union(SdfSample::new(surface, WATER));
-        let earth = p.y - GROUND - 0.03 * fbm2(Vec2::new(p.x, p.z) * 9.0, 4);
-        near.union(SdfSample::new(earth * 0.8, EARTH))
+        near.union(SdfSample::new(surface, WATER))
     }
 
     fn material(&self, hit: &Hit) -> Material {
@@ -190,7 +221,7 @@ impl Garden {
                 let fiber = fbm3(Vec3::new(q.x * 6.0, q.y * 160.0, q.z * 160.0), 3);
                 let green = Vec3::new(0.23, 0.33, 0.075).lerp(Vec3::new(0.50, 0.46, 0.17), fiber);
                 // The cut and the bore show pale wood.
-                let inside = q.y.hypot(q.z) < TUBE.outer_radius - 0.001;
+                let inside = Vec2::new(q.y, q.z).length() < TUBE.outer_radius - 0.001;
                 Material {
                     albedo: if inside {
                         Vec3::new(0.60, 0.50, 0.29) * (0.75 + 0.35 * fiber)
@@ -286,29 +317,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("usage: shishi_odoshi [SECONDS] [WIDTH] [HEIGHT] [SAMPLES] [DIR]".into());
     }
 
+    let cfg = RenderConfig {
+        width,
+        height,
+        frame: 0,
+        fps: 30,
+        samples,
+    };
+    cfg.validate()?;
+    // Check the RIFF limit before multiplying seconds by the simulation frame rate.
+    let audio_frames = audio_frame_count(seconds as f32)?;
     if let Some(volume) = TUBE.tipping_volume()? {
         let wait = volume / f64::from(FLOW);
-        println!("tips at {:.3} l, after {wait:.2} s", volume * 1e3);
+        println!(
+            "without friction, tips at {:.3} l after {wait:.2} s",
+            volume * 1e3
+        );
     }
     let start = Instant::now();
     let mut shishi = ShishiOdoshi::new(TUBE)?;
     let (mut widest, mut shown) = (0.0, shishi.clone());
-    for _ in 0..seconds * 30 {
-        shishi.step_with(
-            TubeStep::default(),
-            |_, angle| {
-                if angle > 0.2 {
-                    FLOW
-                } else {
-                    0.0
-                }
-            },
-        )?;
+    for _ in 0..seconds * cfg.fps {
+        shishi.step_with(TubeStep::default(), spout)?;
         if shishi.outflow() > widest {
             (widest, shown) = (shishi.outflow(), shishi.clone());
         }
     }
     let motion = start.elapsed().as_secs_f64() * 1e3;
+    if shishi.strikes().is_empty() {
+        return Err("no impacts yet, run for at least 7 seconds".into());
+    }
     for s in shishi.strikes().iter().filter(|s| s.speed > 0.05) {
         let (place, blow) = (if s.tail { "stone" } else { "basin" }, s.blow(&TUBE));
         println!(
@@ -327,7 +365,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let start = Instant::now();
     let blows: Vec<_> = shishi.strikes().iter().map(|s| s.blow(&TUBE)).collect();
-    let sound = ring(&TUBE.modes()?, &blows, audio_frame_count(seconds as f32)?)?;
+    let sound = ring(&TUBE.modes()?, &blows, audio_frames)?;
     let hash = sound
         .iter()
         .flat_map(|s| s.to_bits().to_le_bytes())
@@ -338,13 +376,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("{seconds} s of sound in {time:.1} ms  sample hash {hash:016x}");
 
     let scene = Garden::new(&shown);
-    let cfg = RenderConfig {
-        width,
-        height,
-        frame: 0,
-        fps: 30,
-        samples,
-    };
     let start = Instant::now();
     let pair = try_render_dual(&scene, &CpuRayonBackend::new(), cfg)?;
     let render = start.elapsed().as_secs_f64() * 1e3;
@@ -366,9 +397,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // Two empty images also agree at 0 px, so check that everything is there.
     let visible = (BAMBOO..=EARTH).all(|id| pair.geometry.iter().any(|g| g.surface_id == id));
-    if qa.pass && visible && !blows.is_empty() {
+    if qa.pass && visible {
         Ok(())
     } else {
-        Err("QA failed, a part is missing or the tube never tipped".into())
+        Err("QA failed or part of the scene is missing".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use symplect3d::math::hash_u32;
+
+    #[test]
+    fn bounds_preserve_surface_ids_and_distance_bits() {
+        let mut shishi = ShishiOdoshi::new(TUBE).unwrap();
+        for frame in 0..=198 {
+            if frame > 0 {
+                shishi.step_with(TubeStep::default(), spout).unwrap();
+            }
+            if !matches!(frame, 0 | 180 | 198) {
+                continue;
+            }
+            let garden = Garden::new(&shishi);
+            let coord = |i| hash_u32(i) as f32 / u32::MAX as f32;
+            for i in 0..10_000 {
+                let p = Vec3::new(
+                    2.0 * coord(i * 3) - 1.0,
+                    coord(i * 3 + 1) - 0.5,
+                    2.0 * coord(i * 3 + 2) - 1.0,
+                );
+                let earth = p.y - GROUND - 0.03 * fbm2(Vec2::new(p.x, p.z) * 9.0, 4);
+                let full = garden.objects(p).union(SdfSample::new(earth * 0.8, EARTH));
+                let fast = garden.sdf(p);
+                assert_eq!(fast.surface_id, full.surface_id, "{p}");
+                assert_eq!(fast.dist.to_bits(), full.dist.to_bits(), "{p}");
+            }
+        }
     }
 }

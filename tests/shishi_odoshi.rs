@@ -12,6 +12,10 @@ fn garden(tube: Tube) -> (u64, Vec<u64>, Vec<u32>) {
         path.extend([
             shishi.volume().to_bits(),
             u64::from(shishi.angle().to_bits()),
+            u64::from(shishi.spin().to_bits()),
+            u64::from(shishi.water_level().to_bits()),
+            u64::from(shishi.outflow().to_bits()),
+            shishi.poured().to_bits(),
         ]);
     }
     let blows: Vec<_> = shishi.strikes().iter().map(|s| s.blow(&tube)).collect();
@@ -56,8 +60,8 @@ fn motion_and_sound_bits_never_change() {
         [state, sound]
     });
     let expected = [
-        [0xac1c_361c_eba4_fe24, 0xd0da_2d73_818f_58fd],
-        [0xdf59_b9d4_fecd_7b54, 0x84f4_1962_bf58_5de6],
+        [0x0ee8_b0e3_75ab_08ba, 0xd0da_2d73_818f_58fd],
+        [0x8724_5c3c_b567_c6f1, 0x84f4_1962_bf58_5de6],
     ];
     assert_eq!(hashes, expected, "{hashes:#x?}");
 }

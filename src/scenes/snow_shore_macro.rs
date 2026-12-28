@@ -8,7 +8,7 @@ use glam::{Vec2, Vec3, Vec4};
 use crate::camera::Camera;
 use crate::field::{WaveField, WaveFrame};
 use crate::material::{snow_material, wet_sand_material, LightingRig, Material};
-use crate::math::{fbm2, lanes_in, lerp, smoothstep, Fbm2Batch, Ray};
+use crate::math::{fbm2, lanes_in, lerp, min, portable::exp, smoothstep, Fbm2Batch, Ray};
 use crate::render::{RenderConfig, Scene, SceneFrame};
 use crate::sdf::{op_smooth_union, sd_sphere, sphere_trace_batch, Hit, SdfBatch};
 
@@ -38,7 +38,7 @@ fn rock_distance(p: Vec3, gh: f32, d_ground: f32) -> f32 {
     let on_ground = |rock: Vec3| Vec3::new(rock.x, gh + rock.y, rock.z);
     let r1 = sd_sphere(p - on_ground(ROCK_1), ROCK_1_RADIUS);
     let r2 = sd_sphere(p - on_ground(ROCK_2), ROCK_2_RADIUS);
-    let bound = (r1 - ROCK_1_NOISE).min(r2 - ROCK_2_NOISE);
+    let bound = min(r1 - ROCK_1_NOISE, r2 - ROCK_2_NOISE);
     // Test the gap exactly as op_smooth_union does, so it never blends with a bound.
     if bound - d_ground >= BLEND {
         return bound;
@@ -46,7 +46,7 @@ fn rock_distance(p: Vec3, gh: f32, d_ground: f32) -> f32 {
     let xz = Vec2::new(p.x, p.z);
     let a = r1 + (fbm2(xz * 2.5, 2) - 0.5) * ROCK_1_NOISE;
     let b = r2 + (fbm2(xz * 3.1, 2) - 0.5) * ROCK_2_NOISE;
-    a.min(b)
+    min(a, b)
 }
 
 /// Noise cells shared by the steps of neighboring rays. Most steps are far shorter than
@@ -278,7 +278,7 @@ impl ShoreFrame<'_> {
         if let Some(h) = hit {
             let base = self.lighting.shade_clay(h.normal, -ray.dir, 1.0, 1.0);
             // Subtle neutral depth fog for clean distant mountain readability
-            let fog = 1.0 - (-h.t * self.lighting.fog_density).exp();
+            let fog = 1.0 - exp(-h.t * self.lighting.fog_density);
             lerp(base, 0.42, fog.clamp(0.0, 0.75))
         } else {
             lerp(0.42, 0.24, smoothstep(0.0, 0.55, ray.dir.y))

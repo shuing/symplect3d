@@ -9,6 +9,7 @@ use std::f64::consts::{FRAC_PI_2, PI};
 use std::io::{self, Write};
 use std::path::Path;
 
+use crate::math::portable::{log10_f64, powf, sin};
 use crate::math::{hash_u32, sin_cos};
 use crate::output::replace_file;
 
@@ -32,16 +33,21 @@ pub struct AudioMetrics {
 
 const SAMPLE_RATE: u32 = 48_000;
 const FRAME_BYTES: u32 = 6;
+const MAX_FRAMES: u32 = (u32::MAX - 36) / FRAME_BYTES;
 const PCM_MAX: f64 = 8_388_607.0;
+// Fix the normalization constants so that libm rounding cannot change a PCM byte.
+const TARGET_RMS: f64 = 0.141_253_754_462_275_45; // 10^(-17/20)
+const PEAK_LIMIT: f64 = 5_938_678.0; // floor(10^(-3/20) * PCM_MAX)
 
 /// Round to the nearest sample and check the 32-bit RIFF chunk size before writing.
 pub fn audio_frame_count(duration_sec: f32) -> io::Result<usize> {
     let frames = (f64::from(duration_sec) * f64::from(SAMPLE_RATE)).round();
-    let max = (u32::MAX - 36) / FRAME_BYTES;
-    if !(1.0..=f64::from(max)).contains(&frames) {
+    if !(1.0..=f64::from(MAX_FRAMES)).contains(&frames) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("duration must be finite, positive and round to 1..={max} stereo frames"),
+            format!(
+                "duration must be finite, positive and round to 1..={MAX_FRAMES} stereo frames"
+            ),
         ));
     }
     Ok(frames as usize)
@@ -77,8 +83,8 @@ fn stereo_samples(preset: AmbiencePreset, total_frames: usize) -> impl Iterator<
             AmbiencePreset::SunsetWind => {
                 // Rolling wind gust envelope + subtle high-tension wire aeolian hum
                 let gust = 0.55
-                    + 0.30 * (t * 0.42 * std::f32::consts::TAU).sin()
-                    + 0.15 * (t * 0.91 * std::f32::consts::TAU + 1.3).sin();
+                    + 0.30 * sin(t * 0.42 * std::f32::consts::TAU)
+                    + 0.15 * sin(t * 0.91 * std::f32::consts::TAU + 1.3);
                 let cutoff = (0.012 + 0.028 * gust).clamp(0.005, 0.12);
                 lp_l1 += cutoff * (wl - lp_l1);
                 lp_l2 += cutoff * 0.65 * (lp_l1 - lp_l2);
@@ -89,12 +95,12 @@ fn stereo_samples(preset: AmbiencePreset, total_frames: usize) -> impl Iterator<
                 if wire_phase >= std::f32::consts::TAU {
                     wire_phase -= std::f32::consts::TAU;
                 }
-                let hum = wire_phase.sin() * 0.006 * gust;
+                let hum = sin(wire_phase) * 0.006 * gust;
                 (lp_l2 * 1.65 * gust + hum, lp_r2 * 1.65 * gust - hum * 0.8)
             }
             AmbiencePreset::SnowShoreSurf => {
                 // Periodic shoreline wave surge + lacy foam hiss
-                let surge = (0.5 + 0.5 * (t * 0.22 * std::f32::consts::TAU).sin()).powf(1.8);
+                let surge = powf(0.5 + 0.5 * sin(t * 0.22 * std::f32::consts::TAU), 1.8);
                 let c_body = 0.009 + 0.018 * surge;
                 lp_l1 += c_body * (wl - lp_l1);
                 lp_l2 += c_body * 0.55 * (lp_l1 - lp_l2);
@@ -142,9 +148,8 @@ pub fn synthesize_wav<P: AsRef<Path>>(
 /// Writes finite stereo samples as a WAV at the levels of [synthesize_wav]: -17 dBFS RMS, or
 /// less if the peak would exceed -3 dBFS. Sparse knocks therefore end at -3 dBFS peak.
 pub fn save_wav<P: AsRef<Path>>(samples: &[[f32; 2]], out_path: P) -> io::Result<AudioMetrics> {
-    let max = ((u32::MAX - 36) / FRAME_BYTES) as usize;
-    if samples.is_empty() || samples.len() > max {
-        return Err(invalid("a WAV file needs 1 to 715827876 stereo frames"));
+    if samples.is_empty() || samples.len() > MAX_FRAMES as usize {
+        return Err(invalid("stereo frame count outside the WAV size limit"));
     }
     if !samples.iter().flatten().all(|s| s.is_finite()) {
         return Err(invalid("audio samples must be finite"));
@@ -193,10 +198,12 @@ fn write_wav<I: Iterator<Item = [f32; 2]>>(
         sum_sq += s * s;
         peak = peak.max(s.abs());
     }
-    let rms = (sum_sq / count).sqrt().max(1e-12);
-    let target_rms = 10.0f64.powf(-17.0 / 20.0);
-    let peak_limit = (10.0f64.powf(-3.0 / 20.0) * PCM_MAX).floor();
-    let gain = (target_rms * PCM_MAX / rms).min(peak_limit / peak.max(1e-12));
+    let gain = if peak == 0.0 {
+        0.0
+    } else {
+        let rms = (sum_sq / count).sqrt();
+        (TARGET_RMS * PCM_MAX / rms).min(PEAK_LIMIT / peak)
+    };
 
     sum_sq = 0.0;
     peak = 0.0;
@@ -213,8 +220,8 @@ fn write_wav<I: Iterator<Item = [f32; 2]>>(
         channels,
         bit_depth: bits_per_sample,
         total_frames,
-        rms_dbfs: 20.0 * (sum_sq / count).sqrt().max(1e-12).log10(),
-        peak_dbfs: 20.0 * peak.max(1e-12).log10(),
+        rms_dbfs: 20.0 * log10_f64((sum_sq / count).sqrt().max(1e-12)),
+        peak_dbfs: 20.0 * log10_f64(peak.max(1e-12)),
     })
 }
 
@@ -223,7 +230,7 @@ fn write_wav<I: Iterator<Item = [f32; 2]>>(
 pub struct Mode {
     /// Frequency in Hz, below half the sample rate of 48 kHz.
     pub frequency: f32,
-    /// Time in s in which the sound falls by 60 dB.
+    /// Time in s in which the sound falls by 60 dB, at least 0.001.
     pub decay: f32,
     /// Amplitude after a very short blow of 1 N·s.
     pub gain: f32,
@@ -245,6 +252,7 @@ pub struct Blow {
 /// 48 kHz. Blows may overlap and come in any order. Those after the end are ignored.
 ///
 /// Uses only exactly rounded operations, so the samples have the same bits on any platform.
+/// Returns an error for invalid modes or blows, or if a sample overflows `f32`.
 ///
 /// ```
 /// use symplect3d::audio::{ring, save_wav, Blow, Mode};
@@ -287,37 +295,82 @@ pub fn ring(modes: &[Mode], blows: &[Blow], frames: usize) -> io::Result<Vec<f32
         ));
     }
 
-    // Impulse that arrives in each sample.
-    let mut push = vec![0.0; frames];
+    let mut sound = Vec::new();
+    sound.try_reserve_exact(frames).map_err(io::Error::other)?;
+    // Most of a knock track is quiet. Allocate impulse storage only at contacts.
+    let mut pushes = vec![None; frames.div_ceil(BLOCK)];
+    let mut shape = Vec::new();
     for blow in blows {
         let start = blow.time * rate;
-        if start >= frames as f64 {
+        let first = start.ceil() as usize;
+        if first >= frames || blow.impulse == 0.0 {
             continue;
         }
         let length = f64::from(blow.duration) * rate;
-        let first = start.ceil() as usize;
-        let shape: Vec<f64> = (first..)
-            .map(|i| (i as f64 - start) / length)
-            .take_while(|&phase| phase < 1.0)
-            .map(|phase| {
+        shape.clear();
+        if length > 0.0 {
+            // Normalize the entire contact even if the clip ends halfway through it.
+            for i in first.. {
+                let phase = (i as f64 - start) / length;
+                if phase >= 1.0 {
+                    break;
+                }
                 let force = sin_cos((phase - 0.5) * PI).1.max(0.0);
-                force * force.sqrt()
-            })
-            .collect();
-        let total: f64 = shape.iter().sum();
-        if total > 0.0 {
-            for (sample, force) in push.iter_mut().skip(first).zip(&shape) {
-                *sample += f64::from(blow.impulse) * force / total;
+                shape.push(force * force.sqrt());
             }
-        } else if let Some(sample) = push.get_mut(first) {
-            // Shorter than a sample.
-            *sample += f64::from(blow.impulse);
+        }
+        let mut total: f64 = shape.iter().sum();
+        if total == 0.0 {
+            // A contact shorter than one sample, including an instantaneous impulse.
+            shape.clear();
+            shape.push(1.0);
+            total = 1.0;
+        }
+        for (i, force) in (first..frames).zip(&shape) {
+            let block = pushes[i / BLOCK].get_or_insert_with(|| Box::new([0.0; BLOCK]));
+            block[i % BLOCK] += f64::from(blow.impulse) * force / total;
         }
     }
 
-    let mut sound = vec![0.0; frames];
-    for group in modes.chunks(LANES) {
-        // Each mode is a damped oscillator that repeats its impulse response exactly.
+    let mut groups: Vec<_> = modes.chunks(LANES).map(ModeGroup::new).collect();
+    for push in pushes {
+        let len = (frames - sound.len()).min(BLOCK);
+        if push.is_none() && groups.iter().all(ModeGroup::silent) {
+            sound.resize(sound.len() + len, 0.0);
+            continue;
+        }
+        let input = push.as_deref().unwrap_or(&[0.0; BLOCK]);
+        let mut mix = [0.0; BLOCK];
+        for group in &mut groups {
+            group.add(&input[..len], &mut mix[..len]);
+        }
+        for &s in &mix[..len] {
+            let sample = s as f32;
+            if !sample.is_finite() {
+                return Err(invalid("mode gain or impulse overflows a sample"));
+            }
+            sound.push(sample);
+        }
+    }
+    Ok(sound)
+}
+
+/// Samples mixed at a time. The oscillator history spans block boundaries.
+const BLOCK: usize = 512;
+
+/// Damped oscillators in a fixed summation order, independent of the SIMD width.
+struct ModeGroup {
+    back: [f64; LANES],
+    square: [f64; LANES],
+    gain: [f64; LANES],
+    last: [f64; LANES],
+    older: [f64; LANES],
+    before: f64,
+}
+
+impl ModeGroup {
+    fn new(group: &[Mode]) -> Self {
+        let rate = f64::from(SAMPLE_RATE);
         let mode = |l: usize| group.get(l);
         let turn: [(f64, f64); LANES] = from_fn(|l| {
             let angle = mode(l).map_or(0.0, |m| 2.0 * PI * f64::from(m.frequency) / rate);
@@ -333,22 +386,35 @@ pub fn ring(modes: &[Mode], blows: &[Blow], frames: usize) -> io::Result<Vec<f32
         let square = fall.map(|f| f * f);
         let gain: [f64; LANES] =
             from_fn(|l| mode(l).map_or(0.0, |m| f64::from(m.gain) * fall[l] * turn[l].0));
-        let (mut last, mut older) = ([0.0; LANES], [0.0; LANES]);
-        let mut before = 0.0;
-        for (out, &now) in sound.iter_mut().zip(&push) {
-            let mut sum = 0.0;
-            for l in 0..LANES {
-                let next = back[l] * last[l] - square[l] * older[l] + gain[l] * before;
-                older[l] = last[l];
-                // Silence stays zero instead of fading through slow subnormal numbers.
-                last[l] = if next.abs() < 1e-60 { 0.0 } else { next };
-                sum += last[l];
-            }
-            *out += sum;
-            before = now;
+        Self {
+            back,
+            square,
+            gain,
+            last: [0.0; LANES],
+            older: [0.0; LANES],
+            before: 0.0,
         }
     }
-    Ok(sound.into_iter().map(|s| s as f32).collect())
+
+    fn silent(&self) -> bool {
+        self.before == 0.0 && self.last == [0.0; LANES] && self.older == [0.0; LANES]
+    }
+
+    fn add(&mut self, push: &[f64], mix: &mut [f64]) {
+        for (out, &now) in mix.iter_mut().zip(push) {
+            let mut sum = 0.0;
+            for l in 0..LANES {
+                let next = self.back[l] * self.last[l] - self.square[l] * self.older[l]
+                    + self.gain[l] * self.before;
+                self.older[l] = self.last[l];
+                // Silence stays zero instead of fading through slow subnormal numbers.
+                self.last[l] = if next.abs() < 1e-60 { 0.0 } else { next };
+                sum += self.last[l];
+            }
+            *out += sum;
+            self.before = now;
+        }
+    }
 }
 
 /// Natural logarithm of 1000, the factor behind 60 dB. Written out, because `ln` comes from
@@ -422,6 +488,60 @@ mod tests {
                 "{t}: {s} {expected}"
             );
         }
+    }
+
+    #[test]
+    fn contact_and_decay_cross_block_and_clip_boundaries() {
+        let modes = [330.0, 440.0, 550.0, 880.0, 1320.0].map(|frequency| Mode {
+            frequency,
+            decay: 0.005,
+            gain: 1.0,
+        });
+        // Start on the very last sample of a block. The first nonzero response to an
+        // instantaneous blow is on the next block, when the previous impulse is needed.
+        let offset = 3 * BLOCK - 1;
+        let time = (offset as f64 - 0.25) / f64::from(SAMPLE_RATE);
+        let instant = Blow {
+            time,
+            duration: 0.0,
+            impulse: 0.5,
+        };
+        let sound = ring(&modes, &[instant], offset + BLOCK).unwrap();
+        let reference = ring(
+            &modes,
+            &[Blow {
+                time: 0.0,
+                ..instant
+            }],
+            BLOCK,
+        )
+        .unwrap();
+        assert!(sound[..offset].iter().all(|&s| s == 0.0));
+        assert_ne!(reference[1], 0.0);
+        assert_eq!(sound[offset..], reference);
+
+        // A cut through an extended blow must not redistribute its missing tail.
+        let soft = Blow {
+            duration: 0.003,
+            ..instant
+        };
+        let whole = ring(&modes, &[soft], offset + BLOCK).unwrap();
+        let prefix = ring(&modes, &[soft], offset + 53).unwrap();
+        assert_eq!(prefix, whole[..prefix.len()]);
+    }
+
+    #[test]
+    fn normalization_preserves_silence_and_scales_even_tiny_samples() {
+        let encode = |value: f32| {
+            let mut wav = Vec::new();
+            let levels =
+                write_wav(&mut wav, 2, || [[value, -value], [0.0; 2]].into_iter()).unwrap();
+            (wav, levels)
+        };
+        assert!(encode(0.0).0[44..].iter().all(|&s| s == 0));
+        let (quiet, levels) = encode(1e-25);
+        assert!((levels.rms_dbfs + 17.0).abs() < 1e-5);
+        assert_eq!(quiet, encode(1.0).0);
     }
 
     #[test]
@@ -519,6 +639,18 @@ mod tests {
         };
         assert_eq!(ring(&[mode], &[late], 10).unwrap(), [0.0; 10]);
         assert!(ring(&[], &[blow], 0).unwrap().is_empty());
+        assert!(ring(&[mode], &[blow], usize::MAX).is_err());
+        let loud = Mode {
+            frequency: 12_000.0,
+            gain: f32::MAX,
+            ..mode
+        };
+        let hard = Blow {
+            impulse: 2.0,
+            duration: 0.0,
+            ..blow
+        };
+        assert!(ring(&[loud], &[hard], 2).is_err());
         let path = std::env::temp_dir().join("symplect3d-never-written.wav");
         assert!(save_wav(&[], &path).is_err());
         assert!(save_wav(&[[0.0, f32::NAN]], &path).is_err());

@@ -1,6 +1,6 @@
 [package]
 name = "symplect3d"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT"
@@ -36,7 +36,13 @@ wgpu = { version = "26.0.1", optional = true, default-features = false, features
 name = "gpu_particles"
 required-features = ["wgpu"]
 
+[[example]]
+name = "shishi_odoshi"
+test = true
+
 [profile.release]
 opt-level = 3
-codegen-units = 4
-lto = "thin"
+# With several units, an edit anywhere can change which kernels are inlined. That moved
+# the CPU time of an unrelated scene by up to 10%.
+codegen-units = 1
+lto = "fat"

@@ -1,5 +1,6 @@
 //! Advances snow in a gusty wind on the CPU and on the GPU. Prints the time per step and a
-//! hash of the raw state for both, and fails if a single bit differs.
+//! hash of the raw state, and fails if a single bit differs. The GPU runs twice if it can:
+//! with native `f32` arithmetic and with exact arithmetic on integers.
 //!
 //! ```bash
 //! cargo run --release --features wgpu --example gpu_particles -- [PARTICLES] [STEPS] [any]
@@ -44,7 +45,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for info in Gpu::list() {
         println!("found {info}");
     }
-    let gpu = Gpu::open_where(|info| software || !info.software)?;
+    let mut gpu = Gpu::open_where(|info| software || !info.software)?;
     gpu.check_particle_batch(count.get() as usize, steps.get() as usize)?;
     let mut start = ParticleField::with_capacity(count.get() as usize);
     for i in 0..i32::try_from(count.get())? {
@@ -67,27 +68,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{name}: {ms:.3} ms per step, state {hash:016x}");
     };
 
-    // Start the Rayon pool and compile the GPU kernel outside the timers.
-    let cpu_name = format!("CPU, {} threads", rayon::current_num_threads());
-    let gpu_name = gpu.info().to_string();
-    let mut warmup = ParticleField::with_capacity(1);
-    warmup.push(Vec3::ZERO, Vec3::NEG_Y, 0.004);
-    gpu.step_particles(&mut warmup, &wind, gravity, drag, dt, &[0.0])?;
-
     let mut on_cpu = start.clone();
+    // Start the Rayon pool outside the timer.
+    let cpu_name = format!("CPU, {} threads", rayon::current_num_threads());
     let begin = Instant::now();
     for &t in &times {
         on_cpu.step(&wind, gravity, drag, dt, t);
     }
     report(&cpu_name, begin, &on_cpu);
 
-    // Both transfers count. Verify every word independently of the printed hashes.
-    let mut on_gpu = start;
-    let begin = Instant::now();
-    gpu.step_particles(&mut on_gpu, &wind, gravity, drag, dt, &times)?;
-    report(&gpu_name, begin, &on_gpu);
-    if !state_bits(&on_cpu).eq(state_bits(&on_gpu)) {
-        return Err("the GPU state differs from the CPU state".into());
+    let modes = [(true, "native f32"), (false, "integers only")];
+    for (native, arithmetic) in modes {
+        gpu.set_native(native);
+        if gpu.native() != native {
+            println!("{}: its rounding differs from the CPU", gpu.info());
+            continue;
+        }
+        // Compile the kernel outside the timer.
+        let mut warmup = ParticleField::with_capacity(1);
+        warmup.push(Vec3::ZERO, Vec3::NEG_Y, 0.004);
+        gpu.step_particles(&mut warmup, &wind, gravity, drag, dt, &[0.0])?;
+
+        // Both transfers count. Verify every word independently of the printed hashes.
+        let mut on_gpu = start.clone();
+        let begin = Instant::now();
+        gpu.step_particles(&mut on_gpu, &wind, gravity, drag, dt, &times)?;
+        report(&format!("{}, {arithmetic}", gpu.info()), begin, &on_gpu);
+        if !state_bits(&on_cpu).eq(state_bits(&on_gpu)) {
+            return Err("the GPU state differs from the CPU state".into());
+        }
     }
     Ok(())
 }

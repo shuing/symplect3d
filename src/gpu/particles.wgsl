@@ -1,4 +1,4 @@
-// ParticleField::step of src/field.rs, bit for bit. Needs exact.wgsl and noise.wgsl.
+// ParticleField::step of src/field.rs, bit for bit. Needs noise.wgsl and its arithmetic.
 // An item is a position and a velocity. The parameters are the FrozenWind (velocity,
 // offset, scale and turbulence), then gravity, drag and the time step.
 
@@ -26,6 +26,9 @@ fn kernel(item: u32) {
     let acceleration = add3(param3(8u), scale3(sub3(wind(p), v), param(11u)));
     let next_v = add3(v, scale3(acceleration, dt));
     let next_p = add3(p, scale3(next_v, dt));
+    if retry(item) {
+        return;
+    }
     if !is_finite3(next_p) || !is_finite3(next_v) {
         fail(item);
         return;

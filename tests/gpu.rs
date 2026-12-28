@@ -3,9 +3,12 @@
 //! Machines without any adapter skip these tests. Set `SYMPLECT3D_REQUIRE_GPU=1` to
 //! fail instead. Mesa's lavapipe and llvmpipe drivers run them without a GPU.
 #![cfg(feature = "wgpu")]
+// Powers of two are exact here, and the tests compare bits with the same process.
+#![allow(clippy::disallowed_methods)]
+
 use symplect3d::field::{ParticleField, WindField};
 use symplect3d::glam::Vec3;
-use symplect3d::gpu::{Gpu, GpuError, EXACT};
+use symplect3d::gpu::{Gpu, GpuError, EXACT, NATIVE};
 use symplect3d::math::{fbm3, hash3, hash_u32};
 
 /// Opens every adapter in turn, because each driver compiles the kernels differently.
@@ -142,21 +145,153 @@ fn arithmetic_is_exactly_rounded_for_every_kind_of_operand() {
         let at = 5u * item;
         let a = data[at];
         let b = data[at + 1u];
-        data[at] = add(a, b);
-        data[at + 1u] = sub(a, b);
-        data[at + 2u] = mul(a, b);
-        data[at + 3u] = div(a, b);
-        data[at + 4u] = square_root(a);
+        let results = vec4(add(a, b), sub(a, b), mul(a, b), div(a, b));
+        let root = square_root(a);
+        if retry(item) { return; }
+        data[at] = results.x;
+        data[at + 1u] = results.y;
+        data[at + 2u] = results.z;
+        data[at + 3u] = results.w;
+        data[at + 4u] = root;
     }";
     each_gpu(|gpu| {
-        let kernel = gpu.kernel(&[EXACT, source]).unwrap();
-        let results = gpu
-            .launch(&kernel, pairs.len() as u32, &[[]], &data)
-            .unwrap();
-        for (&[a, b], actual) in pairs.iter().zip(results.chunks_exact(5)) {
-            let (x, y) = (f32::from_bits(a), f32::from_bits(b));
-            let expected = [x + y, x - y, x * y, x / y, x.sqrt()].map(canonical);
-            assert_eq!(actual, expected, "{a:#010x} and {b:#010x}");
+        for arithmetic in [EXACT, NATIVE] {
+            let kernel = gpu.kernel(&[arithmetic, source]).unwrap();
+            let results = gpu
+                .launch(&kernel, pairs.len() as u32, &[[]], &data)
+                .unwrap();
+            for (&[a, b], actual) in pairs.iter().zip(results.chunks_exact(5)) {
+                let (x, y) = (f32::from_bits(a), f32::from_bits(b));
+                let expected = [x + y, x - y, x * y, x / y, x.sqrt()].map(canonical);
+                assert_eq!(actual, expected, "{a:#010x} and {b:#010x}");
+            }
+        }
+    });
+}
+
+#[test]
+fn drivers_cannot_fuse_or_reorder_native_operations() {
+    // Each line has a shortcut that changes the last bits: a fused product, a sum taken
+    // in another order, a difference that cancels, and a constant folded into another.
+    let source = "fn kernel(item: u32) {
+        let a = data[4u * item];
+        let b = data[4u * item + 1u];
+        let c = data[4u * item + 2u];
+        let product = add(mul(a, b), c);
+        let sum = add(add(a, b), c);
+        let lost = sub(sub(add(a, b), a), b);
+        let scaled = mul(mul(c, 0x3dcccccdu), 0x40400000u);
+        if retry(item) { return; }
+        store3(4u * item, vec3(product, sum, lost));
+        data[4u * item + 3u] = scaled;
+    }";
+    // Random signs and significands, with exponents close enough to round.
+    let operands: Vec<[f32; 3]> = (0..50_000)
+        .map(|i| {
+            [0, 1, 2].map(|k| {
+                let hash = hash_u32(3 * i + k);
+                f32::from_bits((hash & (1 << 31)) | (0x3c00_0000 + hash % 0x0600_0000))
+            })
+        })
+        .collect();
+    let data: Vec<u32> = operands
+        .iter()
+        .flat_map(|&[a, b, c]| [a.to_bits(), b.to_bits(), c.to_bits(), 0])
+        .collect();
+    // The operands must be able to tell the difference.
+    let changed = |shortcut: fn(f32, f32, f32) -> bool| {
+        operands
+            .iter()
+            .filter(|[a, b, c]| shortcut(*a, *b, *c))
+            .count()
+    };
+    assert!(changed(|a, b, c| a.mul_add(b, c) != a * b + c) > 5000);
+    assert!(changed(|a, b, c| a + (b + c) != a + b + c) > 5000);
+    assert!(changed(|a, b, _| (a + b) - a - b != 0.0) > 5000);
+    assert!(changed(|_, _, c| c * (0.1 * 3.0) != c * 0.1 * 3.0) > 5000);
+    each_gpu(|gpu| {
+        let kernel = gpu.kernel(&[NATIVE, source]).unwrap();
+        let items = operands.len() as u32;
+        let results = gpu.launch(&kernel, items, &[[]], &data).unwrap();
+        for ([a, b, c], actual) in operands.iter().zip(results.chunks_exact(4)) {
+            let expected = [a * b + c, a + b + c, (a + b) - a - b, c * 0.1 * 3.0];
+            assert_eq!(actual, expected.map(f32::to_bits), "{a}, {b}, {c}");
+        }
+    });
+}
+
+#[test]
+fn only_doubtful_items_run_again_in_every_pass() {
+    // Every pass scales by 2^-20 and adds an offset, so the items reach the subnormals
+    // in different passes. The list must start empty each time.
+    let source = "fn kernel(item: u32) {
+        let next = add(mul(data[item], param(0u)), param(1u));
+        if retry(item) { return; }
+        data[item] = next;
+    }";
+    let scale = 2.0_f32.powi(-20);
+    let start: Vec<f32> = (0..10_000)
+        .map(|i| (hash3(i, 0, 5) - 0.5) * 2.0_f32.powi(i % 90))
+        .collect();
+    let offsets = [0.0_f32, 0.0, 1e-39, 0.0, 0.0, 3.0, 0.0, -0.0, 0.0];
+    let passes = offsets.map(|x| [scale.to_bits(), x.to_bits()]);
+    let mut expected = start.clone();
+    for offset in offsets {
+        for x in &mut expected {
+            *x = *x * scale + offset;
+        }
+    }
+    // More doubtful items than one row of the second dispatch can hold.
+    let many = 65_535 * 64 + 1000;
+    let tiny = vec![1e-38_f32.to_bits(); many as usize];
+    // Zeros and steady states must not count as doubtful, or calm air would be slow.
+    let certain = "fn kernel(item: u32) {
+        let x = data[item];
+        let y = add(mul(x, 0u), mul(sub(x, x), 0x3fc00000u));
+        data[item] = add(y, x) ^ x ^ u32(doubtful);
+        doubtful = false;
+    }";
+    each_gpu(|gpu| {
+        let kernel = gpu.kernel(&[NATIVE, source]).unwrap();
+        let data: Vec<u32> = start.iter().map(|x| x.to_bits()).collect();
+        let items = data.len() as u32;
+        let results = gpu.launch(&kernel, items, &passes, &data).unwrap();
+        for (i, (x, bits)) in expected.iter().zip(results).enumerate() {
+            assert_eq!(bits, x.to_bits(), "item {i}");
+        }
+        let halve = [[0.5_f32.to_bits(), 0]];
+        let results = gpu.launch(&kernel, many, &halve, &tiny).unwrap();
+        let half = (1e-38_f32 * 0.5).to_bits();
+        assert!(results.iter().all(|&bits| bits == half));
+
+        let kernel = gpu.kernel(&[NATIVE, certain]).unwrap();
+        let data: Vec<u32> = [0.0, -0.0, 1.5, -7e-20, 3e30].map(f32::to_bits).to_vec();
+        let results = gpu.launch(&kernel, 5, &[[]], &data).unwrap();
+        assert_eq!(results, [0, 1 << 31, 0, 0, 0]);
+    });
+}
+
+#[test]
+fn a_native_kernel_that_ignores_doubtful_results_is_rejected() {
+    // Neither kernel may hand out bits that the device could have flushed.
+    let forgetful = "fn kernel(item: u32) { data[item] = mul(data[item], 0x3f000000u); }";
+    let hasty = "fn kernel(item: u32) {
+        if retry(item) { return; }
+        data[item] = mul(data[item], 0x3f000000u);
+    }";
+    let mut data = vec![1.0_f32.to_bits(); 300];
+    data[137] = 1e-38_f32.to_bits();
+    data[290] = 1;
+    each_gpu(|gpu| {
+        for source in [forgetful, hasty] {
+            let exact = gpu.kernel(&[EXACT, source]).unwrap();
+            let results = gpu.launch(&exact, 300, &[[]], &data).unwrap();
+            assert_eq!(results[137], (1e-38_f32 * 0.5).to_bits());
+            if gpu.native() {
+                let native = gpu.kernel(&[NATIVE, source]).unwrap();
+                let error = gpu.launch(&native, 300, &[[]], &data).unwrap_err();
+                assert_eq!(error, GpuError::Rejected { pass: 0, item: 137 });
+            }
         }
     });
 }
@@ -244,6 +379,7 @@ fn particles_match_the_cpu_bit_for_bit_after_many_steps() {
     }
     assert_ne!(bits(&expected), bits(&start));
     each_gpu(|gpu| {
+        eprintln!("native f32: {}", gpu.native());
         // One long launch, then the same steps split over several launches.
         for split in [times.len(), 13] {
             let mut actual = start.clone();
