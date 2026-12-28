@@ -76,6 +76,14 @@ def read_engine_report(path: str) -> dict:
     return data
 
 
+def edge_overlap(b_edges: np.ndarray, c_edges: np.ndarray) -> float | None:
+    """Fraction of Clay edges within a 3x3 neighborhood of any Beauty edge."""
+    dilated = cv2.dilate(b_edges, np.ones((3, 3), np.uint8))
+    count = cv2.countNonZero(c_edges)
+    matched = cv2.countNonZero(cv2.bitwise_and(c_edges, dilated))
+    return round(matched / count, 4) if count else None
+
+
 def write_maps(directory: str, beauty: np.ndarray, clay: np.ndarray,
                b_edges: np.ndarray, c_edges: np.ndarray, chroma: np.ndarray) -> list[str]:
     dest = Path(directory)
@@ -108,7 +116,7 @@ def write_maps(directory: str, beauty: np.ndarray, clay: np.ndarray,
 
 
 def analyze_pair(beauty_path: str, clay_path: str, qa_json_path: str | None = None,
-                 out_dir: str | None = None) -> dict:
+                 out_dir: str | None = None, clay_behind_path: str | None = None) -> dict:
     beauty = read_rgb8(beauty_path)
     clay = read_rgb8(clay_path)
     if beauty.shape != clay.shape:
@@ -124,11 +132,7 @@ def analyze_pair(beauty_path: str, clay_path: str, qa_json_path: str | None = No
     correlation = gradient_correlation(b_gray, c_gray)
     b_edges = cv2.Canny(b_gray, 50, 150)
     c_edges = cv2.Canny(c_gray, 50, 150)
-    # Fraction of Clay edges within a 3x3 neighborhood of any Beauty edge.
-    dilated = cv2.dilate(b_edges, np.ones((3, 3), np.uint8))
-    count = cv2.countNonZero(c_edges)
-    matched = cv2.countNonZero(cv2.bitwise_and(c_edges, dilated))
-    overlap = round(matched / count, 4) if count else None
+    overlap = edge_overlap(b_edges, c_edges)
     white = cv2.countNonZero(cv2.inRange(beauty, (CLIPPED_WHITE,) * 3, (255, 255, 255)))
 
     passed = non_neutral == 0
@@ -149,6 +153,21 @@ def analyze_pair(beauty_path: str, clay_path: str, qa_json_path: str | None = No
             and engine["clay_non_neutral_px"] == non_neutral
         )
 
+    # The third image gets its own fields. The engine report has no checksum for it.
+    extra = {}
+    if clay_behind_path is not None:
+        behind = read_rgb8(clay_behind_path)
+        if behind.shape != beauty.shape:
+            raise ValueError(f"resolution mismatch: beauty={beauty.shape} vs clay_behind={behind.shape}")
+        behind_chroma = np.ptp(behind, axis=2)
+        behind_edges = cv2.Canny(cv2.cvtColor(behind, cv2.COLOR_BGR2GRAY), 50, 150)
+        extra = {
+            "clay_behind_max_chroma_diff": int(behind_chroma.max()),
+            "clay_behind_non_neutral_px": int(np.count_nonzero(behind_chroma)),
+            "clay_behind_edge_overlap_ratio": edge_overlap(b_edges, behind_edges),
+        }
+        passed = passed and extra["clay_behind_non_neutral_px"] == 0
+
     maps = write_maps(out_dir, beauty, clay, b_edges, c_edges, chroma) if out_dir else []
     return {
         "resolution": f"{w}x{h}",
@@ -166,6 +185,7 @@ def analyze_pair(beauty_path: str, clay_path: str, qa_json_path: str | None = No
         "beauty_clipped_white_pct": round(white / total_px * 100.0, 4),
         "diagnostic_maps": maps,
         "pass": passed,
+        **extra,
     }
 
 
@@ -173,12 +193,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="symplect3d OpenCV visual QA diagnostics")
     parser.add_argument("--beauty", required=True, help="Path to Beauty PNG")
     parser.add_argument("--clay", required=True, help="Path to Clay PNG")
+    parser.add_argument("--clay-behind", help="Path to a Clay PNG of what lies behind clear surfaces")
     parser.add_argument("--qa-json", help="Rust QA report for this exact pair")
     parser.add_argument("--diag-out", help="Directory for diagnostic PNG maps")
     args = parser.parse_args()
     cv2.setNumThreads(2)
     try:
-        report = analyze_pair(args.beauty, args.clay, args.qa_json, args.diag_out)
+        report = analyze_pair(args.beauty, args.clay, args.qa_json, args.diag_out,
+                              args.clay_behind)
         print(json.dumps(report, indent=2, allow_nan=False))
     except (OSError, ValueError, RecursionError, cv2.error) as error:
         parser.error(str(error))
