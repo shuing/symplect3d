@@ -974,6 +974,12 @@ mod tests {
         super::pin_row_distance(lanes_of([row; 4])).x
     }
 
+    // [Ray::new] would replace this direction.
+    fn invalid_ray(origin: Vec3) -> Ray {
+        let dir = Vec3::NAN;
+        Ray { origin, dir }
+    }
+
     // The distances below which a wire is not skipped.
     fn wire_bounds(p: Vec3, sway: f32) -> [f32; 4] {
         let gaps = PoleGeometry::new(sway).wire_gaps(lanes_of([p; 4]));
@@ -1253,7 +1259,7 @@ mod tests {
                 let target = center + 0.7 * half * Vec3::new(r(3), r(4), r(5));
                 Ray::new(origin, (target - origin).normalize())
             })
-            .chain([Ray::new(Vec3::NAN, Vec3::Y), Ray::new(Vec3::Y, Vec3::NAN)])
+            .chain([Ray::new(Vec3::NAN, Vec3::Y), invalid_ray(Vec3::Y)])
             .collect();
         for rays in rays.chunks(77) {
             check(&frame, rays);
@@ -1508,7 +1514,7 @@ mod tests {
         assert!(frame.any_may_hit(&[Ray::new(Vec3::NAN, Vec3::Y)]));
         // An invalid direction does not hide those of the other rays.
         let hit = Ray::new(Vec3::new(5.0, 1.0, 0.0), Vec3::NEG_X);
-        let broken = Ray::new(hit.origin, Vec3::NAN);
+        let broken = invalid_ray(hit.origin);
         for rays in [
             [hit, broken, broken],
             [broken, hit, broken],
