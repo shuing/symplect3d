@@ -1,4 +1,6 @@
 //! The leaf solver must return the same bits for any backend, thread count and run.
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use symplect3d::backend::{BackendCapabilities, ComputeBackend, CpuRayonBackend};
 use symplect3d::field::WindField;
 use symplect3d::glam::{Quat, Vec3};
@@ -81,6 +83,255 @@ fn leaf_bits_never_change() {
     let gust = |p: Vec3, t: f32| Vec3::new(18.0 + 9.0 * p.z, 4.0 * t - p.y, 6.0 * p.x);
     let leaves = blow(&CpuRayonBackend, gust);
     assert_eq!(leaves.state_hash(), 0x2cc6_949c_c31e_fbe1);
+}
+
+/// Sweeps leaves of all sizes over the ground and against a post.
+fn sweep(leaf: Leaf, contacts: bool) -> Leaves {
+    let mut leaves = Leaves::new(leaf).unwrap();
+    for i in 0..29 {
+        let r = |k| hash3(i, k, 11) * 2.0 - 1.0;
+        let place = Vec3::new(0.2 * r(0), 0.05 + 0.04 * r(1), 0.1 * r(2));
+        let turn = Quat::from_xyzw(0.4 * r(3), r(4), 0.4 * r(5), 1.0);
+        leaves
+            .push(place, Vec3::ZERO, turn, 1.0 + 0.5 * r(6))
+            .unwrap();
+    }
+    let scene = |p: Vec3| {
+        let post = sd_cylinder_y(p - Vec3::new(0.25, 0.0, 0.0), 0.04, 1.0);
+        SdfSample::new(p.y, 0).union(SdfSample::new(post, 1))
+    };
+    let air = |p: Vec3| Vec3::new(5.0 + 40.0 * p.y, 0.0, -6.0 * p.z);
+    for _ in 0..12 {
+        let step = LeafStep::default();
+        if contacts {
+            leaves.step_with_contacts(&CpuRayonBackend, step, air, scene)
+        } else {
+            leaves.step_with(&CpuRayonBackend, step, air, scene)
+        }
+        .unwrap();
+    }
+    leaves
+}
+
+#[test]
+fn bits_of_leaves_on_the_ground_never_change() {
+    let smooth = Leaf {
+        friction: 0.0,
+        ..Leaf::MAPLE
+    };
+    let hashes = [
+        sweep(Leaf::MAPLE, false),
+        sweep(Leaf::MAPLE, true),
+        sweep(Leaf::BAMBOO, false),
+        sweep(smooth, false),
+    ]
+    .map(|leaves| leaves.state_hash());
+    let expected = [
+        0x043a_a967_ca3e_6f37,
+        0x0349_7578_2095_b74e,
+        0x43ee_2d3c_7e93_c49e,
+        0x2a44_57e2_8745_6dda,
+    ];
+    assert_eq!(hashes, expected, "{hashes:#x?}");
+}
+
+#[test]
+fn the_first_leaf_that_fails_names_the_error() {
+    // The distance is NaN beyond z = -0.04 and x = 3. At x = 1 and beyond z = 0.04 there is a
+    // solid with a gradient that overflows, and at x = 2 one with such a small gradient that a
+    // leaf stays inside.
+    let scene = |p: Vec3| {
+        let distance = if p.z < -0.04 || p.x > 3.0 {
+            f32::NAN
+        } else if p.x < 0.5 && p.z < 0.04 {
+            0.01
+        } else if p.x < 1.5 {
+            -1e38 * (1.0 + 1e4 * p.y)
+        } else {
+            0.1 * p.y - 0.01
+        };
+        SdfSample::new(distance, 0)
+    };
+    let fail = |blades: &[[f32; 3]]| {
+        let mut leaves = Leaves::new(Leaf::MAPLE).unwrap();
+        for &[x, z, speed] in blades {
+            leaves
+                .push(Vec3::new(x, 0.0, z), Vec3::Z * speed, Quat::IDENTITY, 1.0)
+                .unwrap();
+        }
+        let still = LeafStep {
+            gravity: Vec3::ZERO,
+            ..LeafStep::default()
+        };
+        [
+            leaves.step_with(&CpuRayonBackend, still, |_| Vec3::ZERO, scene),
+            leaves.step_with_contacts(&CpuRayonBackend, still, |_| Vec3::ZERO, scene),
+        ]
+    };
+    let (distance, normal) = (
+        Err("invalid leaf collider distance"),
+        Err("non-finite leaf contact normal"),
+    );
+    // The first blade fails at its last point, the second at its center and at its last
+    // point, and the third only after some substeps.
+    let (rim, center, late) = ([0.0, -0.02, 0.0], [1.0, -0.02, 0.0], [0.0, 0.0, -1.0]);
+    assert_eq!(fail(&[rim, center]), [distance; 2]);
+    assert_eq!(fail(&[center, rim]), [normal; 2]);
+    assert_eq!(fail(&[late, center]), [normal; 2]);
+    // These fail at the center, at the first end and at the third.
+    let (lost, tip, side) = ([0.0, -0.05, 0.0], [2.98, 0.0, 0.0], [0.0, 0.02, 0.0]);
+    assert_eq!(fail(&[lost, center]), [distance; 2]);
+    assert_eq!(fail(&[center, lost]), [normal; 2]);
+    assert_eq!(fail(&[tip, side]), [distance; 2]);
+    assert_eq!(fail(&[side, tip]), [normal; 2]);
+    let sunk = [2.0, 0.0, 0.0];
+    assert_eq!(fail(&[sunk]), [Ok(()); 2]);
+    assert_eq!(fail(&[sunk, center]), [normal; 2]);
+    // Without contacts, each group of eight leaves finishes the step on its own.
+    let mut nine = vec![late];
+    nine.extend((1..8).map(|i| [-(i as f32), 0.0, 0.0]));
+    nine.push(center);
+    assert_eq!(fail(&nine), [distance, normal]);
+}
+
+#[test]
+fn a_leaf_that_overflows_fails_at_the_collider() {
+    let mut leaves = Leaves::new(Leaf::MAPLE).unwrap();
+    for i in 0..8 {
+        leaves
+            .push(Vec3::X * i as f32, Vec3::ZERO, Quat::IDENTITY, 1.0)
+            .unwrap();
+    }
+    // The square of this spin is infinite, so the leaves move to NaN.
+    leaves.spins.x.fill(1e30);
+    let (step, ground) = (LeafStep::default(), |p: Vec3| SdfSample::new(p.y + 9.0, 0));
+    let expected = Err("invalid leaf collider distance");
+    let alone = leaves.step_with(&CpuRayonBackend, step, |_| Vec3::ZERO, ground);
+    assert_eq!(alone, expected);
+    let together = leaves.step_with_contacts(&CpuRayonBackend, step, |_| Vec3::ZERO, ground);
+    assert_eq!(together, expected);
+}
+
+#[test]
+fn a_leaf_that_fails_is_not_pushed_or_measured_again() {
+    let fail = |leaf: Leaf, count: usize, scene: fn(Vec3) -> SdfSample| {
+        let mut leaves = Leaves::new(leaf).unwrap();
+        for i in 0..count {
+            leaves
+                .push(Vec3::Y * i as f32, Vec3::ZERO, Quat::IDENTITY, 1.0)
+                .unwrap();
+        }
+        let before = bits(&leaves);
+        let still = LeafStep {
+            gravity: Vec3::ZERO,
+            ..LeafStep::default()
+        };
+        let results = [
+            leaves.step_with(&CpuRayonBackend, still, |_| Vec3::ZERO, scene),
+            leaves.step_with_contacts(&CpuRayonBackend, still, |_| Vec3::ZERO, scene),
+        ];
+        assert_eq!(bits(&leaves), before);
+        results
+    };
+    // The depth overflows and there is no normal, so a push would move the leaf to NaN.
+    let thick = Leaf {
+        thickness: f32::MAX,
+        ..Leaf::MAPLE
+    };
+    let deep = |p: Vec3| {
+        assert!(p.is_finite());
+        SdfSample::new(p.length() - f32::MAX, 0)
+    };
+    let normal = Err("non-finite leaf contact normal");
+    assert_eq!(fail(thick, 1, deep), [normal; 2]);
+    // Neither leaf has a normal at the center, so no end matters.
+    let center = |p: Vec3| {
+        assert!(p.x.abs() < 0.01 && p.z.abs() < 0.01, "{p}");
+        SdfSample::new(-1e38 * (1.0 + 1e4 * p.x), 0)
+    };
+    assert_eq!(fail(Leaf::MAPLE, 2, center), [normal; 2]);
+    // The first end of both fails, so the other three do not matter.
+    let tip = |p: Vec3| {
+        assert!(p.x > -0.01 && p.z.abs() < 0.01, "{p}");
+        SdfSample::new(if p.x > 0.01 { f32::NAN } else { 0.01 }, 0)
+    };
+    let distance = Err("invalid leaf collider distance");
+    assert_eq!(fail(Leaf::MAPLE, 2, tip), [distance; 2]);
+}
+
+#[test]
+fn a_step_that_fails_samples_the_air_at_most_once_per_leaf() {
+    let mut leaves = Leaves::new(Leaf::MAPLE).unwrap();
+    for i in 0..20 {
+        leaves
+            .push(Vec3::X * i as f32, Vec3::ZERO, Quat::IDENTITY, 1.0)
+            .unwrap();
+    }
+    // Leaf 3 always fails at the collider, and some other leaf in the wind. The wind comes
+    // first for leaves of the same group of eight only.
+    let scene = |p: Vec3| SdfSample::new(if p.x.round() == 3.0 { f32::NAN } else { 1.0 }, 0);
+    let (distance, wind) = ("invalid leaf collider distance", "non-finite air velocity");
+    for (gust, expected) in [(99.0, distance), (12.0, distance), (5.0, wind)] {
+        let samples: [AtomicU32; 20] = Default::default();
+        let air = |p: Vec3| {
+            samples[p.x as usize].fetch_add(1, Ordering::Relaxed);
+            Vec3::splat(if p.x == gust { f32::NAN } else { 0.0 })
+        };
+        let result = leaves.step_with(&CpuRayonBackend, LeafStep::default(), air, scene);
+        assert_eq!(result, Err(expected));
+        let most = samples.iter().map(|n| n.load(Ordering::Relaxed)).max();
+        assert_eq!(most, Some(1), "{samples:?}");
+    }
+}
+
+#[test]
+fn only_the_center_of_a_leaf_may_be_infinitely_far_from_the_collider() {
+    let mut leaves = Leaves::new(Leaf::MAPLE).unwrap();
+    leaves
+        .push(Vec3::ZERO, Vec3::ZERO, Quat::IDENTITY, 1.0)
+        .unwrap();
+    let still = LeafStep {
+        gravity: Vec3::ZERO,
+        ..LeafStep::default()
+    };
+    // The distance changes between the center and the tip of the blade, or before the center.
+    let step = |edge: f32, distance: f32| {
+        let scene = |p: Vec3| SdfSample::new(if p.x < edge { 0.01 } else { distance }, 0);
+        leaves
+            .clone()
+            .step_with(&CpuRayonBackend, still, |_| Vec3::ZERO, scene)
+    };
+    let expected = Err("invalid leaf collider distance");
+    assert_eq!(step(-1.0, f32::INFINITY), Ok(()));
+    assert_eq!(step(0.01, f32::INFINITY), expected);
+    for edge in [-1.0, 0.01] {
+        assert_eq!(step(edge, f32::NEG_INFINITY), expected);
+        assert_eq!(step(edge, f32::NAN), expected);
+    }
+}
+
+#[test]
+fn a_leaf_near_a_surface_needs_few_evaluations() {
+    for (height, per_substep) in [(0.02, 5), (0.03, 0)] {
+        let mut leaves = Leaves::new(Leaf::MAPLE).unwrap();
+        leaves
+            .push(Vec3::Y * height, Vec3::ZERO, Quat::IDENTITY, 1.0)
+            .unwrap();
+        let still = LeafStep {
+            gravity: Vec3::ZERO,
+            ..LeafStep::default()
+        };
+        let calls = AtomicU32::new(0);
+        let ground = |p: Vec3| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            SdfSample::new(p.y, 0)
+        };
+        leaves
+            .step_with(&CpuRayonBackend, still, |_| Vec3::ZERO, ground)
+            .unwrap();
+        let expected = (still.substeps * per_substep).max(1);
+        assert_eq!(calls.into_inner(), expected, "{height} m above the ground");
+    }
 }
 
 /// Drops maple leaves in a breeze for some frames, as in the report that asked for resuming.
