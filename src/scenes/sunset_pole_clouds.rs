@@ -830,6 +830,20 @@ impl PoleFrame<'_> {
         }
     }
 
+    /// How much sunlight reaches a hit. Both shaders multiply it by the cosine of the angle to
+    /// the sun, so on a surface that faces away any value gives the same result.
+    fn shadow(&self, hit: &Hit) -> f32 {
+        let sun_dir = self.scene.lighting.sun_dir;
+        let cos = (hit.normal.normalize_or(Vec3::Y)).dot(sun_dir.normalize_or_zero());
+        if cos <= 0.0 {
+            return 0.0;
+        }
+        let origin = hit.position + hit.normal * 0.015;
+        soft_shadow(origin, sun_dir, 0.03, 5.0, 10.0, 20, |p| {
+            self.geometry.eval_sdf(p)
+        })
+    }
+
     /// Far outside the scene roundoff could exceed the margin of the tests above, and a
     /// stronger or invalid sway their boxes.
     fn bounds_hold(&self, origin: Vec3) -> bool {
@@ -932,15 +946,7 @@ impl SceneFrame for PoleFrame<'_> {
                 },
                 _ => Material::matte(Vec3::new(0.08, 0.08, 0.09), 0.75),
             };
-            let shadow = soft_shadow(
-                h.position + h.normal * 0.015,
-                lighting.sun_dir,
-                0.03,
-                5.0,
-                10.0,
-                20,
-                |p| self.geometry.eval_sdf(p),
-            );
+            let shadow = self.shadow(h);
             let col = lighting.shade_beauty(&mat, h.normal, -ray.dir, shadow, 1.0);
             let beauty = lighting.apply_aerial_perspective(col, ray.dir, h.t);
             let clay = lighting.shade_clay(h.normal, -ray.dir, shadow, 1.0);
@@ -1562,6 +1568,44 @@ mod tests {
             }
         }
         assert!(hazy > 1000 && opaque > 200, "{hazy} hazy, {opaque} opaque");
+    }
+
+    #[test]
+    fn shadows_are_skipped_only_where_they_change_nothing() {
+        let scene = SunsetPoleCloudsScene::new();
+        let (mut away, mut toward) = (0, 0);
+        for time in [0.0, 4.0, 21.0] {
+            let (camera, frame) = (scene.camera(time), scene.frame(time));
+            for i in 0..160 * 90 {
+                let ray = camera.ray(i % 160, i / 160, 160, 90, (0.5, 0.5));
+                let Some(hit) = frame.trace_primary(&ray) else {
+                    continue;
+                };
+                let origin = hit.position + hit.normal * 0.015;
+                let sun_dir = scene.lighting.sun_dir;
+                let shadow = soft_shadow(origin, sun_dir, 0.03, 5.0, 10.0, 20, |p| {
+                    frame.geometry.eval_sdf(p)
+                });
+                if frame.shadow(&hit).to_bits() == shadow.to_bits() {
+                    toward += 1;
+                    continue;
+                }
+                away += 1;
+                for mat in [
+                    weathered_concrete(hit.position),
+                    weathered_steel(hit.position),
+                ] {
+                    let shade = |shadow| {
+                        let (normal, view) = (hit.normal, -ray.dir);
+                        let beauty = scene.lighting.shade_beauty(&mat, normal, view, shadow, 1.0);
+                        let clay = scene.lighting.shade_clay(normal, view, shadow, 1.0);
+                        beauty.extend(clay).to_array().map(f32::to_bits)
+                    };
+                    assert_eq!(shade(shadow), shade(0.0), "{ray:?} at {time} s");
+                }
+            }
+        }
+        assert!(away > 100 && toward > 1000, "{away} away, {toward} toward");
     }
 
     #[test]
