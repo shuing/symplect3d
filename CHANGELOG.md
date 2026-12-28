@@ -14,6 +14,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 - `snow_shore_macro` marches neighboring rays in vector lanes, two groups of four in turns, and shares their hashed noise cells. Compared with v0.1.2, median CPU time fell about 67% at 640×360 with 1, 2 and 4 Rayon workers on an Apple M3 Pro. Rendered output is unchanged from v0.1.0.
 - `sunset_pole_clouds` evaluates the density of its clouds at four steps of a ray together, in vector lanes. Compared with v0.1.2, median CPU time fell 19–25% at 640×360 with 1, 2 and 4 Rayon workers on an Apple M3 Pro. Rendered output is unchanged from v0.1.0.
+- `hash_geometry` multiplies once for a byte and the zeros after it. On an Apple M3 Pro, the two hashes of a 3840×2160 frame take 18 ms instead of 116 ms in `sunset_pole_clouds`, and 58 ms instead of 116 ms in `snow_shore_macro`. The hash values do not change.
 
 ### Fixed
 

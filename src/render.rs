@@ -422,17 +422,31 @@ pub fn try_compose_split(beauty: &ImageBuffer, clay: &ImageBuffer) -> io::Result
 
 /// Deterministic 64-bit FNV-1a hash over the shared primary geometry buffer.
 pub fn hash_geometry(geo: &[PixelGeometry]) -> u64 {
+    // A zero byte only multiplies the hash, so a byte and the zeros after it need one
+    // multiplication by a power of the prime.
+    const PRIME: u64 = 0x100000001b3;
+    const PRIME_2: u64 = PRIME.wrapping_pow(2);
+    const PRIME_6: u64 = PRIME.wrapping_pow(6);
     let mut h: u64 = 0xcbf29ce484222325;
+    let mut add = |byte: u8, factor: u64| h = (h ^ u64::from(byte)).wrapping_mul(factor);
     for g in geo {
-        for b in g.surface_id.to_le_bytes() {
-            h ^= b as u64;
-            h = h.wrapping_mul(0x100000001b3);
-        }
         // Quantize depth to 0.1 mm for deterministic hash
         let q = (g.depth * 10_000.0).round() as u32;
-        for b in q.to_le_bytes() {
-            h ^= b as u64;
-            h = h.wrapping_mul(0x100000001b3);
+        match (g.surface_id.to_le_bytes(), q.to_le_bytes()) {
+            // Background.
+            ([0, 0], [0, 0, 0, 0]) => add(0, PRIME_6),
+            // A surface with an ID below 256 within 1.6 km.
+            ([id, 0], [a, b, c, 0]) => {
+                add(id, PRIME_2);
+                add(a, PRIME);
+                add(b, PRIME);
+                add(c, PRIME_2);
+            }
+            (id, depth) => {
+                for byte in id.into_iter().chain(depth) {
+                    add(byte, PRIME);
+                }
+            }
         }
     }
     h
@@ -490,6 +504,29 @@ mod tests {
         assert_eq!(hash(3, 1.0), hash(3, 1.00001));
         assert_ne!(hash(3, 1.0), hash(3, 1.0001));
         assert_ne!(hash(3, 1.0), hash(2, 1.0));
+
+        // The shortcuts for zero bytes keep the plain FNV-1a hash of every byte.
+        let plain = |geometry: &[PixelGeometry]| {
+            let bytes = geometry.iter().flat_map(|g| {
+                let [a, b] = g.surface_id.to_le_bytes();
+                let [c, d, e, f] = ((g.depth * 10_000.0).round() as u32).to_le_bytes();
+                [a, b, c, d, e, f]
+            });
+            bytes.fold(0xcbf29ce484222325, |h: u64, byte| {
+                (h ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+            })
+        };
+        let mut geometry = Vec::new();
+        for surface_id in [0, 1, 255, 256, 0xff00, u16::MAX] {
+            // These depths have zeros in every byte and on both sides of 2^24 steps.
+            for depth in [0.0, 1e-4, 0.0256, 6.5536, 1677.7, 1677.8, 3e5, f32::NAN] {
+                let pixel = PixelGeometry { surface_id, depth };
+                assert_eq!(hash_geometry(&[pixel]), plain(&[pixel]), "{pixel:?}");
+                geometry.push(pixel);
+            }
+        }
+        assert_eq!(hash_geometry(&geometry), plain(&geometry));
+        assert_eq!(hash_geometry(&[]), plain(&[]));
     }
 
     #[test]
