@@ -1,9 +1,10 @@
-<h1 align="center"><picture>
-  <source media="(max-width: 600px)" srcset="docs/images/cover-narrow.jpg">
-  <img src="docs/images/cover.jpg" width="100%" alt="symplect3d。Mathematics as Truth. Motion as Art. 晚霞积云前的电线杆与电线。">
-</picture></h1>
+<h1 align="center">symplect3d</h1>
 
-<p align="center"><sub>封面：项目所有者用自制的专用渲染器创作的作品，并非本仓库内置场景的输出。</sub></p>
+<p align="center"><i>Mathematics as Truth. Motion as Art.</i></p>
+
+https://github.com/user-attachments/assets/f676bf66-6932-4edc-9169-6775276110dd
+
+<p align="center"><sub>封面影片：同一片岩石海岸，以 Beauty 与 Clay 两种方式描绘。</sub></p>
 
 <h3 align="center">没有 NVIDIA GPU 也能享受的 3D</h3>
 

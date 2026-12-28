@@ -1,9 +1,10 @@
-<h1 align="center"><picture>
-  <source media="(max-width: 600px)" srcset="docs/images/cover-narrow.jpg">
-  <img src="docs/images/cover.jpg" width="100%" alt="symplect3d. Mathematics as Truth. Motion as Art. A power pole and its wires against sunset clouds.">
-</picture></h1>
+<h1 align="center">symplect3d</h1>
 
-<p align="center"><sub>Cover: a work by the owner, made with a separate renderer of their own. It is not output of the scenes built into this repository.</sub></p>
+<p align="center"><i>Mathematics as Truth. Motion as Art.</i></p>
+
+https://github.com/user-attachments/assets/f676bf66-6932-4edc-9169-6775276110dd
+
+<p align="center"><sub>Cover film: the same rocky coast, painted as Beauty and as Clay.</sub></p>
 
 <h3 align="center">3D you can enjoy without an NVIDIA GPU</h3>
 
