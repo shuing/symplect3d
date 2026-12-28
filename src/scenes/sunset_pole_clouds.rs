@@ -406,6 +406,8 @@ impl Nearest {
 
 struct PoleGeometry {
     sway: f32,
+    /// NaN if a squared length is not finite. This makes every distance NaN.
+    wire_radius: f32,
     /// In the order of [WIRE_ANCHORS], each split at [WIRE_JOINTS].
     wires: [[Strand; 4]; 4],
     courses: [WireCourse; 4],
@@ -522,8 +524,9 @@ impl SunsetPoleCloudsScene {
 
 impl PoleGeometry {
     fn new(sway: f32) -> Self {
-        Self {
+        let mut geometry = Self {
             sway,
+            wire_radius: WIRE_RADIUS,
             wires: WIRE_ANCHORS.map(|(ix, arm_y)| {
                 let anchor = Vec3::new(ix, arm_y + ANCHOR_RISE, ANCHOR_Z);
                 let far_pos = Vec3::new(ix, arm_y - END_DROP, SPAN);
@@ -544,7 +547,12 @@ impl PoleGeometry {
                 [WIRE_JOINTS[2], SPAN],
             ]
             .map(|ends| WireCourse::new(ends, sway)),
+        };
+        let mut strands = geometry.wires.iter().flatten();
+        if !strands.all(|strand| strand.length_squared.is_finite()) {
+            geometry.wire_radius = f32::NAN;
         }
+        geometry
     }
 
     /// Squared gaps from four points to the wires at the same depth.
@@ -652,12 +660,7 @@ impl PoleGeometry {
                 nearest = nearest.min(strand.distance_squared(p));
             }
         }
-        let radius = if self.sway.is_finite() {
-            WIRE_RADIUS
-        } else {
-            f32::NAN
-        };
-        res.add::<SURF_WIRE>(sqrt(nearest) - radius);
+        res.add::<SURF_WIRE>(sqrt(nearest) - self.wire_radius);
 
         SdfBatch {
             dist: res.dist,
@@ -1163,7 +1166,7 @@ mod tests {
         let sways = [-1.0, -0.4, 0.0, 0.7, 1.0, 1.01, 2.5, -14.0].map(|s| s * MAX_SWAY);
         let poses: Vec<_> = sways
             .into_iter()
-            .chain([f32::INFINITY, f32::NAN])
+            .chain([1e19, f32::INFINITY, f32::NAN])
             .map(PoleGeometry::new)
             .collect();
         let mut seen = [[0; 6]; 4];
@@ -1333,10 +1336,15 @@ mod tests {
 
     #[test]
     fn pin_and_wire_bounds_never_exceed_exact_distances() {
-        assert!(PoleGeometry::new(f32::NAN)
-            .eval_sdf(Vec3::ZERO)
-            .dist
-            .is_nan());
+        // The squared lengths of the wires are not finite, at 2e19 only some of them.
+        for sway in [2e19, 1e20, -1e20, f32::INFINITY, f32::NAN] {
+            for p in [Vec3::ZERO, Vec3::new(1e19, 8.33, 6.9)] {
+                let sample = PoleGeometry::new(sway).eval_sdf(p);
+                assert!(sample.dist.is_nan(), "{} at {sway}", sample.dist);
+                assert_eq!(sample.surface_id, SURF_WIRE);
+                assert!(wire(0.95, 8.95, sway).distance(p).is_nan());
+            }
+        }
         // Include the core caps, skirt, wire attachments, midpoints and far ends.
         for x in [-1.175, -0.95, -0.38, 0.0, 0.38, 0.95, 1.175] {
             for y in [-0.08, 0.0, 0.02, 0.08, 1.0] {
