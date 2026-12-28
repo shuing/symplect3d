@@ -357,6 +357,9 @@ fn is_valid_march(t_min: f32, t_max: f32, epsilon: f32) -> bool {
 }
 
 /// Sphere-traces a scene SDF along ray from t_min to t_max.
+///
+/// A ray that runs out of `max_steps` also returns `None`, so raise it if thin gaps show at
+/// grazing angles.
 pub fn sphere_trace<F>(
     ray: &Ray,
     t_min: f32,

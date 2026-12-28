@@ -1,6 +1,6 @@
 [English](README.md) | [日本語](README.ja.md) | [简体中文](README.zh-CN.md)
 
-# symplect3d (v0.1.2)
+# symplect3d (v0.1.3)
 
 > **Mathematics as Truth. Motion as Art.**
 > **symplect3d** is a CUDA-independent Rust library and CLI for procedural 3D scenes, paired Beauty and Clay renders, and synthesized natural ambience.

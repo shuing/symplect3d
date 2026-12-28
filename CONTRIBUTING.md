@@ -72,6 +72,25 @@ python3 scripts/bench.py --baseline /path/to/older/target/release/symplect3d
 
 Keep an optimization only if it lowers the CPU time. If a change alters the output on purpose, say so in the changelog.
 
+## Releasing
+
+1. On a branch, set the new version in `Cargo.toml` and the headings of all three READMEs, run `cargo build` to update `Cargo.lock`, and move the entries under `[Unreleased]` in `CHANGELOG.md` to `## [X.Y.Z] - YYYY-MM-DD`.
+2. Merge it into `main`, then put an annotated tag on the merge commit and push it:
+
+   ```bash
+   git fetch origin
+   git tag -a vX.Y.Z <merge commit> -m "symplect3d vX.Y.Z"
+   git push origin vX.Y.Z
+   ```
+
+3. Write the notes in a file, including the known issues and the environment you checked (operating system, processor and Rust version). Say what you did not check. Then create the release from the tag:
+
+   ```bash
+   gh release create vX.Y.Z --verify-tag --title vX.Y.Z --notes-file path/to/notes.md
+   ```
+
+A release is finished only when `gh release view vX.Y.Z` shows it.
+
 ## Invariants to preserve
 
 - **Beauty and Clay share geometry.** Trace each primary ray once and give both shaders the same hit or miss.

@@ -1,6 +1,6 @@
 [English](README.md) | [日本語](README.ja.md) | [简体中文](README.zh-CN.md)
 
-# symplect3d (v0.1.2)
+# symplect3d (v0.1.3)
 
 > **Mathematics as Truth. Motion as Art.**
 > **symplect3d** 是一套独立于 CUDA 的 Rust 库和命令行工具，用于构建程序化 3D 场景、同步渲染 Beauty 与 Clay，并合成自然环境音。
