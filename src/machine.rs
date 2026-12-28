@@ -155,9 +155,7 @@ impl Hardware {
             // Kernels for Arm do not name the model.
             model: field(cpuinfo, "model name").map(Into::into),
             logical_cpus: (cpus > 0).then_some(cpus),
-            memory_bytes: kib
-                .and_then(|kib| kib.parse::<u64>().ok())
-                .map(|kib| kib * 1024),
+            memory_bytes: kib.and_then(|kib| kib.parse::<u64>().ok()?.checked_mul(1024)),
         }
     }
 }
@@ -723,6 +721,14 @@ mod tests {
             (None, Some(1), None)
         );
         assert_eq!(Hardware::from_proc("", ""), Hardware::default());
+        // More bytes than the number can hold.
+        let bytes = |kib: u64| {
+            let memory = format!("MemTotal: {kib} kB\n");
+            Hardware::from_proc("", &memory).memory_bytes
+        };
+        let most = u64::MAX / 1024;
+        assert_eq!(bytes(most), Some(most * 1024));
+        assert_eq!(bytes(most + 1), None);
     }
 
     fn times(ms: &[f64]) -> Times {

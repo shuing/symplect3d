@@ -69,8 +69,8 @@ RENDER OPTIONS:
   --motion <path.flo>  Exact motion of each pixel to the next frame (motion_NNNN.flo for
                        multiple frames), plus NAME_mask.png (255 visible, 128 hidden,
                        64 leaves the picture, 0 unknown) and NAME_ids.png (surface IDs)
-  --threads <n>        Worker threads (default RAYON_NUM_THREADS, or else one per CPU that
-                       the system or a container allows). The files do not depend on it
+  --threads <n>        Worker threads (1..=4096, default RAYON_NUM_THREADS, or else one per CPU
+                       that the system or a container allows). The files do not depend on it
   --progress           One line of JSON on stderr after each frame, with the time left
 
 AUDIO OPTIONS:
@@ -123,7 +123,8 @@ fn context(e: io::Error, what: impl fmt::Display) -> io::Error {
     io::Error::new(e.kind(), format!("{what}: {e}"))
 }
 
-/// Says which file an action failed on, unless the message already names the files.
+/// Says which file an action failed on, unless the message already names the files. Messages
+/// name files as the arguments do and never by a resolved path, because logs can be public.
 fn name_file(e: io::Error, action: &str, path: &Path) -> io::Error {
     // The messages of replace_file, write_target and same_file.
     let named = ["cannot replace ", "cannot check the output ", "outputs "];
@@ -226,6 +227,7 @@ fn run(args: Vec<OsString>) -> io::Result<()> {
         "-h" | "--help" | "help" => print_usage()?,
         "-V" | "--version" => print_line(format_args!("symplect3d {}", env!("CARGO_PKG_VERSION")))?,
         "info" if switch && options.is_empty() => {
+            start_threads(None)?;
             print_line(format_args!("{}", machine::info()))?;
         }
         "info" if switch => {
@@ -233,6 +235,7 @@ fn run(args: Vec<OsString>) -> io::Result<()> {
             return Err(invalid(message));
         }
         "info" if options.is_empty() => {
+            start_threads(None)?;
             let caps = CpuRayonBackend::new().capabilities();
             let names: Vec<_> = BuiltinScene::all().iter().map(BuiltinScene::name).collect();
             print_line(format_args!("symplect3d v{}", env!("CARGO_PKG_VERSION")))?;
@@ -280,6 +283,22 @@ fn parse_count(flag: &str, value: &str) -> io::Result<u32> {
         0 => Err(invalid(format!("{flag} must be positive"))),
         count => Ok(count),
     }
+}
+
+/// A generous limit. Systems refuse too many threads only after they have started thousands of
+/// them, and Rayon quietly lowers a number above its own limit.
+fn max_threads() -> usize {
+    rayon::max_num_threads().min(4096)
+}
+
+fn parse_threads(flag: &str, value: &str) -> io::Result<usize> {
+    let most = max_threads();
+    let threads = value.parse::<usize>().ok();
+    threads.filter(|n| (1..=most).contains(n)).ok_or_else(|| {
+        invalid(format!(
+            "{flag} expects a number from 1 to {most}, got {value:?}"
+        ))
+    })
 }
 
 /// Parses as many numbers as `names` has, for example `X,Y`.
@@ -471,15 +490,26 @@ fn cannot_start(threads: impl fmt::Display, e: rayon::ThreadPoolBuildError) -> i
     io::Error::other(format!("cannot start {threads} threads: {e}"))
 }
 
-/// Sets the number of worker threads. This has to come before the first use of Rayon.
-fn start_threads(threads: Option<u32>) -> io::Result<()> {
-    let Some(threads) = threads else {
-        return Ok(());
-    };
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(threads as usize)
-        .build_global()
-        .map_err(|e| cannot_start(threads, e))
+/// Starts the worker threads, by default as many as Rayon chooses. This has to come before the
+/// first use of Rayon, which would start them as well, but panic if the system refuses.
+fn start_threads(threads: Option<usize>) -> io::Result<()> {
+    if threads.is_none() {
+        // Rayon reads the variable in the same way, and ignores what is not a number.
+        let wanted = env::var("RAYON_NUM_THREADS").ok();
+        let wanted = wanted.and_then(|n| n.parse::<usize>().ok()).unwrap_or(0);
+        let most = max_threads();
+        if wanted > most {
+            return Err(io::Error::other(format!(
+                "RAYON_NUM_THREADS must be at most {most}, got {wanted}"
+            )));
+        }
+    }
+    // Rayon takes 0 for its default.
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads.unwrap_or(0));
+    pool.build_global().map_err(|e| match threads {
+        Some(threads) => cannot_start(threads, e),
+        None => cannot_start("the worker", e),
+    })
 }
 
 fn cmd_render(args: &[&str], progress: bool) -> io::Result<()> {
@@ -524,7 +554,7 @@ fn cmd_render(args: &[&str], progress: bool) -> io::Result<()> {
             "--motion" => motion = Some(Path::new(val)),
             "--region" => options = options.region(parse_region(val)?),
             "--shutter" => options = options.shutter(parse_shutter(val)?),
-            "--threads" => threads = Some(parse_count(flag, val)?),
+            "--threads" => threads = Some(parse_threads(flag, val)?),
             _ => return Err(invalid(format!("unknown render option {flag:?}"))),
         }
     }
@@ -812,7 +842,7 @@ fn cmd_measure(command: &str, args: &[&str]) -> io::Result<()> {
             "--height" => cfg.height = parse_uint(flag, val)?,
             "--runs" => runs = parse_count(flag, val)?,
             "--json" => json = Some(Path::new(val)),
-            "--threads" if is_benchmark => threads = Some(parse_count(flag, val)?),
+            "--threads" if is_benchmark => threads = Some(parse_threads(flag, val)?),
             "--estimate" if is_benchmark => planned = parse_list(flag, "W,H,SPP", val)?,
             _ => return Err(invalid(format!("unknown {command} option {flag:?}"))),
         }
@@ -840,10 +870,11 @@ fn cmd_measure(command: &str, args: &[&str]) -> io::Result<()> {
         }
         create_parent(path)?;
     }
-    start_threads(threads)?;
     let report = if is_benchmark {
+        start_threads(threads)?;
         machine::benchmark(cfg, planned, runs)?
     } else {
+        // It starts its own threads.
         machine::autotune(cfg, runs)?
     };
     if let Some(path) = json {
@@ -879,6 +910,29 @@ mod tests {
         let shared = name_file(same_file(path, path), "write", path);
         assert_eq!(shared.kind(), ErrorKind::InvalidInput);
         assert!(shared.to_string().starts_with("outputs "), "{shared}");
+    }
+
+    #[test]
+    fn a_number_of_threads_has_limits() {
+        for (value, threads) in [("1", 1), ("08", 8), ("4096", 4096)] {
+            assert_eq!(parse_threads("--threads", value).unwrap(), threads);
+        }
+        // The last two are 2 with 32 and with 64 bits.
+        for value in [
+            "0",
+            "-1",
+            "1.5",
+            "two",
+            "",
+            "4097",
+            "4294967298",
+            "18446744073709551618",
+        ] {
+            let e = parse_threads("--threads", value).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::InvalidInput);
+            let message = format!("--threads expects a number from 1 to 4096, got {value:?}");
+            assert_eq!(e.to_string(), message);
+        }
     }
 
     #[test]

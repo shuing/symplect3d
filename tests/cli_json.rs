@@ -203,23 +203,36 @@ fn the_parser_of_these_tests_is_strict() {
     }
 }
 
-struct Scratch(PathBuf);
+/// Part of the names of the directory, the user and the host in these tests. No output may
+/// contain it, because people publish reports and logs.
+const PRIVATE: &str = "symplect3d-json-";
+
+/// A directory for the commands of a test, and variables for them.
+struct Scratch(PathBuf, &'static [(&'static str, &'static str)]);
 
 impl Scratch {
     fn new() -> Self {
+        Self::with_variables(&[])
+    }
+
+    fn with_variables(variables: &'static [(&'static str, &'static str)]) -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let name = format!("symplect3d-json-{}-{id}", std::process::id());
+        let name = format!("{PRIVATE}{}-{id}", std::process::id());
         let dir = std::env::temp_dir().join(name);
         fs::create_dir(&dir).unwrap();
-        Self(dir)
+        Self(dir, variables)
     }
 
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_symplect3d"));
+        let names = ["USER", "LOGNAME", "USERNAME", "HOSTNAME", "COMPUTERNAME"];
         command
             .current_dir(&self.0)
+            .envs(names.map(|name| (name, PRIVATE)))
+            .envs(["HOME", "USERPROFILE"].map(|name| (name, &self.0)))
             .env("RAYON_NUM_THREADS", "2")
+            .envs(self.1.iter().copied())
             .args(args);
         command
     }
@@ -228,13 +241,15 @@ impl Scratch {
         let output = self.command(args).output().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(code), "{args:?}: {stderr}");
+        for text in [String::from_utf8_lossy(&output.stdout), stderr] {
+            assert!(!text.contains(PRIVATE), "{args:?}: {text}");
+        }
         output
     }
 
-    /// Reads a report, which must not tell where it was made or by whom.
     fn read(&self, name: &str) -> Value {
         let text = fs::read_to_string(self.0.join(name)).unwrap();
-        assert!(!text.contains("symplect3d-json-"), "{text}");
+        assert!(!text.contains(PRIVATE), "{text}");
         assert!(text.ends_with("}\n"), "{text}");
         parse(&text).expect(&text)
     }
@@ -522,7 +537,8 @@ fn errors_can_be_json() {
         &["render", "--scene", "名前 \"x\"\\\n\u{1}"][..],
         &["render", "--fps"],
         &["render", "--threads", "0"],
-        &["render", "--threads", "-1"],
+        &["render", "--threads", "4097"],
+        &["benchmark", "--threads", "4294967298"],
         &["audio", "--threads", "1"],
         &["benchmark", "--runs", "0"],
         &["benchmark", "--width", "20000", "--height", "1"],
@@ -567,6 +583,80 @@ fn errors_can_be_json() {
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert_eq!(stderr, format!("symplect3d: {message}\n"));
     }
+}
+
+/// Rayon would panic at its first use, or start thousands of threads.
+#[test]
+fn a_variable_that_asks_for_too_many_threads_is_an_error() {
+    let dir = Scratch::with_variables(&[("RAYON_NUM_THREADS", "5000")]);
+    for args in [
+        &["info"][..],
+        &["info", "--json"],
+        &["render"],
+        &["benchmark"],
+    ] {
+        let (code, message) = fail(&dir, args, 1);
+        assert_eq!(code, "io_error");
+        assert_eq!(message, "RAYON_NUM_THREADS must be at most 4096, got 5000");
+    }
+    // The option wins over the variable, and autotune does not use it.
+    let size = ["--width", "8", "--height", "4"];
+    dir.run(&[&["render", "--threads", "2"], &size[..]].concat(), 0);
+    dir.run(&[&["autotune"], &SMALL[..]].concat(), 0);
+}
+
+/// No address space has room for such a stack, so the system refuses every thread, as it does
+/// in a container that has reached its limit.
+#[cfg(all(unix, target_pointer_width = "64"))]
+#[test]
+fn threads_that_the_system_refuses_are_an_error() {
+    let dir = Scratch::with_variables(&[("RUST_MIN_STACK", "1152921504606846976")]);
+    for (args, start) in [
+        (&["info"][..], "cannot start the worker threads: "),
+        (&["info", "--json"], "cannot start the worker threads: "),
+        (&["render"], "cannot start the worker threads: "),
+        (&["render", "--threads", "3"], "cannot start 3 threads: "),
+        (&["benchmark"], "cannot start the worker threads: "),
+        (&["benchmark", "--threads", "3"], "cannot start 3 threads: "),
+        // The number of CPUs decides how many it starts.
+        (&["autotune"], "cannot start "),
+    ] {
+        let (code, message) = fail(&dir, args, 1);
+        assert_eq!(code, "io_error");
+        assert!(message.starts_with(start), "{message}");
+    }
+}
+
+/// These links lead to absolute paths, which would show the name of the directory.
+#[cfg(unix)]
+#[test]
+fn messages_name_files_only_as_the_arguments_do() {
+    use std::os::unix::fs::symlink;
+
+    let dir = Scratch::new();
+    fs::write(dir.0.join("file"), "").unwrap();
+    fs::create_dir(dir.0.join("same")).unwrap();
+    for (link, target) in [
+        ("link", "file"),
+        ("loop", "loop"),
+        ("wind.wav", "same"),
+        ("same/beauty_0000.png", "image"),
+        ("same/clay_0000.png", "image"),
+    ] {
+        symlink(dir.0.join(target), dir.0.join(link)).unwrap();
+    }
+    for (option, value, start) in [
+        ("--out", "link", "cannot create the directory link: "),
+        ("--qa-json", "loop", "cannot check the output loop: "),
+    ] {
+        let (_, message) = fail(&dir, &["render", option, value], 1);
+        assert!(message.starts_with(start), "{message}");
+    }
+    let (_, message) = fail(&dir, &["audio", "--out", "wind.wav"], 1);
+    assert!(message.starts_with("cannot write wind.wav: "), "{message}");
+    let (_, message) = fail(&dir, &["render", "--out", "same"], 2);
+    let expected = "outputs same/beauty_0000.png and same/clay_0000.png are the same file";
+    assert_eq!(message, expected);
 }
 
 #[cfg(unix)]
