@@ -2,6 +2,15 @@
 
 <p align="center"><i>Mathematics as Truth. Motion as Art.</i></p>
 
+<p align="center"><a href="#cover-film"><picture>
+  <source type="image/webp" srcset="docs/images/cover-film.webp">
+  <img src="docs/images/cover-film.jpg" width="100%" alt="海浪拍打着黑色闪光的岩石海岸。">
+</picture></a></p>
+
+<h3 align="center"><a href="#cover-film">▶ 观看封面影片（15秒，带声音）</a></h3>
+
+<a id="cover-film"></a>
+
 https://github.com/user-attachments/assets/f676bf66-6932-4edc-9169-6775276110dd
 
 <p align="center"><sub>封面影片：同一片岩石海岸，以 Beauty 与 Clay 两种方式描绘。</sub></p>
