@@ -494,14 +494,17 @@ impl Slug {
             .map(|j| {
                 let x = j as f32 / (SPINE - 1) as f32;
                 let s = f64::from(x) * f64::from(p.length);
-                let (strain, shift) = p.wave(s, self.time);
-                let (position, tangent) = self.along(start + s + shift);
+                // The waves belong to the muscles of the sole. They widen the fringe and
+                // leave the back where it is.
+                let strain = p.wave(s, self.time).0;
+                let (position, tangent) = self.along(start + s);
                 SpineNode {
                     ground: Vec2::new(position.x, position.z),
                     forward: Vec2::new(tangent.x, tangent.z).normalize_or(Vec2::X),
                     material: s as f32,
+                    radius: p.half_width(x),
                     // A shortened part bulges.
-                    radius: p.half_width(x) * (1.0 - 0.2 * strain as f32),
+                    bulge: 1.0 - 0.2 * strain as f32,
                 }
             })
             .collect();
@@ -517,6 +520,8 @@ struct SpineNode {
     /// Distance from the tail along the resting body.
     material: f32,
     radius: f32,
+    /// Width of the fringe here over its width at rest.
+    bulge: f32,
 }
 
 /// A round cone in the space of `(x, height above ground, z)`, flattened vertically.
@@ -641,7 +646,8 @@ fn nearest(groups: &[Group], p: Vec3) -> f32 {
 /// The body of a slug as a signed distance field, built by [Slug::body].
 ///
 /// It has a tapered trunk with a flat foot, a mantle over the back, two pairs of tentacles
-/// and a fringe around the foot. The shape is defined by the height above the ground, so the
+/// and a fringe around the foot. The waves of the foot show only as bulges of the fringe.
+/// The shape is defined by the height above the ground, so the
 /// foot follows bumps exactly and the body bends with the slope. Its thickness is measured
 /// upwards, which thins it on steep slopes.
 #[derive(Debug, Clone)]
@@ -677,7 +683,14 @@ impl<G: Fn(Vec2) -> f32> SlugBody<G> {
         let trunk = segments
             .clone()
             .map(|i| cone(i, 0.45 * FLATNESS, 1.0, FLATNESS));
-        let fringe = segments.clone().map(|i| cone(i, 0.04, 1.16, FRINGE));
+        let fringe = segments.clone().map(|i| {
+            let rest = cone(i, 0.04, 1.16, FRINGE);
+            Cone {
+                radius_a: rest.radius_a * spine[i].bulge,
+                radius_b: rest.radius_b * spine[i + 1].bulge,
+                ..rest
+            }
+        });
         let feet: Vec<Cone> = trunk.chain(fringe).collect();
         // The mantle covers the back between 55% and 82% of the length.
         let share = |i: usize| (i as f32 + 0.5) / (spine.len() - 1) as f32;
@@ -791,8 +804,8 @@ impl<G: Fn(Vec2) -> f32> SlugBody<G> {
 
     /// Body coordinates in m of a point near the body: the distance from the tail along the
     /// resting body, the offset to the right of the spine and the height above the ground.
-    /// A patch of skin keeps its first coordinate while the slug crawls, so textures made
-    /// from these coordinates do not slide over the skin.
+    /// The coordinates ride with the body, so textures made from them do not slide over its
+    /// back. They do not follow the small to and fro of the sole in the waves.
     pub fn coordinates(&self, p: Vec3) -> Vec3 {
         let q = Vec2::new(p.x, p.z);
         let mut best = (f32::INFINITY, 0.0, 0.0);

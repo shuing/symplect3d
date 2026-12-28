@@ -326,21 +326,59 @@ fn one_thread_and_many_give_the_same_bits() {
 }
 
 #[test]
-fn skin_coordinates_move_with_the_skin() {
+fn the_back_keeps_its_shape_while_the_waves_pass() {
     let params = SlugParams::GARDEN;
     let mut slug = slug(params);
-    let spacing = params.length / params.segments as f32;
+    // Height of the back over the middle line, at fixed places of the body.
+    let back = |slug: &Slug| -> Vec<f32> {
+        let body = slug.body(flat, 0.0).unwrap();
+        let tail = slug.head().x - params.length;
+        (0..200)
+            .map(|i| {
+                let x = tail + params.length * (0.08 + 0.8 * i as f32 / 199.0);
+                let (mut under, mut over) = (2e-4, 0.03);
+                assert!(body.distance(Vec3::new(x, under, 0.0)) < 0.0);
+                for _ in 0..24 {
+                    let middle = 0.5 * (under + over);
+                    if body.distance(Vec3::new(x, middle, 0.0)) < 0.0 {
+                        under = middle;
+                    } else {
+                        over = middle;
+                    }
+                }
+                under
+            })
+            .collect()
+    };
+    let first = back(&slug);
+    for _ in 0..4 {
+        // About a quarter of the wave period.
+        for _ in 0..7 {
+            slug.step(1.0 / 30.0, flat, straight).unwrap();
+        }
+        let worst = back(&slug)
+            .iter()
+            .zip(&first)
+            .fold(0.0_f32, |worst, (a, b)| worst.max((a - b).abs()));
+        println!("back moved {worst} m");
+        assert!(worst < 2e-5, "{worst}");
+    }
+}
+
+#[test]
+fn skin_coordinates_move_with_the_body() {
+    let params = SlugParams::GARDEN;
+    let mut slug = slug(params);
     for _ in 0..3 {
         for _ in 0..47 {
             slug.step(1.0 / 30.0, flat, straight).unwrap();
         }
         let body = slug.body(flat, 0.0).unwrap();
         let tail = slug.head().x - params.length;
-        for (i, at) in slug.segments().enumerate().skip(10).step_by(20).take(11) {
-            let p = Vec3::new(tail + at as f32, 0.004, 0.0);
-            let material = (i as f32 + 0.5) * spacing;
-            let got = body.coordinates(p).x;
-            assert!((got - material).abs() < 3e-4, "{i}: {got} {material}");
+        for i in 1..12 {
+            let material = params.length * i as f32 / 12.0;
+            let got = body.coordinates(Vec3::new(tail + material, 0.004, 0.0)).x;
+            assert!((got - material).abs() < 2e-5, "{got} {material}");
         }
     }
 }
