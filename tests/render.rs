@@ -7,7 +7,9 @@ use symplect3d::backend::{BackendCapabilities, ComputeBackend, CpuRayonBackend};
 use symplect3d::camera::Camera;
 use symplect3d::field::{ParticleField, WindField};
 use symplect3d::math::Ray;
-use symplect3d::render::{try_render_dual, RenderConfig, Scene, SceneFrame};
+use symplect3d::render::{
+    sample_offset, try_render_dual, DualRenderOutput, RenderConfig, SampleId, Scene, SceneFrame,
+};
 use symplect3d::scenes::BuiltinScene;
 use symplect3d::sdf::Hit;
 
@@ -389,4 +391,246 @@ fn averaging_many_finite_highlights_does_not_overflow() {
     };
     let image = try_render_dual(&scene, &CpuRayonBackend, CFG).unwrap();
     assert!(image.clay.rgb.iter().all(|&byte| byte >= 254));
+}
+
+/// Everything a frame receives for one sample.
+type Received = (SampleId, [u32; 6]);
+
+fn ray_bits(ray: &Ray) -> [u32; 6] {
+    let [a, b, c] = ray.origin.to_array().map(f32::to_bits);
+    let [d, e, f] = ray.dir.to_array().map(f32::to_bits);
+    [a, b, c, d, e, f]
+}
+
+/// Records the samples it receives. Its hits and colors depend on their numbers.
+#[derive(Default)]
+struct IdProbe {
+    traced: Mutex<Vec<Received>>,
+    shaded: Mutex<Vec<Received>>,
+}
+
+impl IdProbe {
+    fn camera_at(time: f32) -> Camera {
+        Camera::look_at(Vec3::new(time, 0.0, 0.0), Vec3::Z, Vec3::Y, 45.0)
+    }
+}
+
+impl Scene for IdProbe {
+    fn name(&self) -> &'static str {
+        "id_probe"
+    }
+    fn description(&self) -> &'static str {
+        "records sample ids"
+    }
+    fn camera(&self, time: f32) -> Camera {
+        Self::camera_at(time)
+    }
+    fn prepare_frame(&self, _: RenderConfig) -> std::io::Result<Box<dyn SceneFrame + '_>> {
+        Ok(Box::new(self))
+    }
+    fn trace_primary(&self, _: &Ray, _: f32) -> Option<Hit> {
+        panic!("bypassed the prepared frame")
+    }
+    fn shade_beauty(&self, _: &Ray, _: Option<&Hit>, _: f32) -> Vec3 {
+        panic!("bypassed the prepared frame")
+    }
+    fn shade_clay(&self, _: &Ray, _: Option<&Hit>, _: f32) -> f32 {
+        panic!("bypassed the prepared frame")
+    }
+}
+
+impl SceneFrame for &IdProbe {
+    fn trace_primary(&self, _: &Ray) -> Option<Hit> {
+        panic!("dropped the sample id")
+    }
+    fn trace_samples(&self, rays: &[Ray], ids: &[SampleId], hits: &mut [Option<Hit>]) {
+        assert_eq!((rays.len(), ids.len()), (hits.len(), hits.len()));
+        assert!(hits.iter().all(Option::is_none));
+        for ((ray, &id), hit) in rays.iter().zip(ids).zip(hits) {
+            self.traced.lock().unwrap().push((id, ray_bits(ray)));
+            *hit = Some(Hit {
+                t: (1 + id.x + 100 * id.y + 10_000 * id.sample) as f32,
+                position: ray.origin,
+                normal: Vec3::Y,
+                surface_id: 1,
+            });
+        }
+    }
+    fn shade_pair(&self, _: &Ray, _: Option<&Hit>) -> (Vec3, f32) {
+        panic!("dropped the sample id")
+    }
+    fn shade_sample(&self, ray: &Ray, hit: Option<&Hit>, id: SampleId) -> (Vec3, f32) {
+        // The hit of this very sample.
+        let t = 1 + id.x + 100 * id.y + 10_000 * id.sample;
+        assert_eq!(hit.unwrap().t, t as f32);
+        self.shaded.lock().unwrap().push((id, ray_bits(ray)));
+        let v = (id.x + 3 * id.y + 7 * id.sample) as f32 / 40.0;
+        (Vec3::new(v, 0.5 * v, 0.1), v)
+    }
+}
+
+fn assert_same_output(a: &DualRenderOutput, b: &DualRenderOutput) {
+    assert_eq!(a.geometry_hash, b.geometry_hash);
+    let bits = |out: &DualRenderOutput| {
+        out.geometry
+            .iter()
+            .map(|g| (g.surface_id, g.depth.to_bits()))
+            .collect::<Vec<_>>()
+    };
+    assert!(bits(a) == bits(b), "geometry");
+    assert!(a.beauty.rgb == b.beauty.rgb, "Beauty");
+    assert!(a.clay.rgb == b.clay.rgb, "Clay");
+}
+
+fn pool(threads: usize) -> rayon::ThreadPool {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn each_sample_has_one_id_and_the_ray_of_its_public_offset() {
+    // 90 samples in a row with 5 spp, so a pixel spans two batches.
+    for samples in [1, 4, 5] {
+        let cfg = RenderConfig {
+            width: 18,
+            height: 3,
+            samples,
+            ..CFG
+        };
+        let camera = IdProbe::camera_at(cfg.time_sec());
+        let mut expected = Vec::new();
+        for y in 0..cfg.height {
+            for x in 0..cfg.width {
+                for sample in 0..samples {
+                    let offset = sample_offset(sample, samples).unwrap();
+                    let ray = camera.ray(x, y, cfg.width, cfg.height, offset);
+                    expected.push((SampleId { x, y, sample }, ray_bits(&ray)));
+                }
+            }
+        }
+        let mut outputs = Vec::new();
+        for threads in [1, 3] {
+            let probe = IdProbe::default();
+            let out = pool(threads)
+                .install(|| try_render_dual(&probe, &CpuRayonBackend, cfg))
+                .unwrap();
+            for received in [probe.traced, probe.shaded] {
+                let mut received = received.into_inner().unwrap();
+                received.sort_by_key(|(id, _)| (id.y, id.x, id.sample));
+                assert!(received == expected, "{samples} spp, {threads} threads");
+            }
+            outputs.push(out);
+        }
+        assert_same_output(&outputs[0], &outputs[1]);
+    }
+}
+
+#[test]
+fn a_frame_that_only_knows_batches_still_gets_every_sample_in_them() {
+    #[derive(Default)]
+    struct Batched(AtomicUsize);
+    impl Scene for Batched {
+        fn name(&self) -> &'static str {
+            "batched"
+        }
+        fn description(&self) -> &'static str {
+            "overrides trace_batch only"
+        }
+        fn camera(&self, time: f32) -> Camera {
+            IdProbe::camera_at(time)
+        }
+        fn prepare_frame(&self, _: RenderConfig) -> std::io::Result<Box<dyn SceneFrame + '_>> {
+            Ok(Box::new(self))
+        }
+        fn trace_primary(&self, _: &Ray, _: f32) -> Option<Hit> {
+            None
+        }
+        fn shade_beauty(&self, _: &Ray, _: Option<&Hit>, _: f32) -> Vec3 {
+            Vec3::ZERO
+        }
+        fn shade_clay(&self, _: &Ray, _: Option<&Hit>, _: f32) -> f32 {
+            0.0
+        }
+    }
+    impl SceneFrame for &Batched {
+        fn trace_primary(&self, _: &Ray) -> Option<Hit> {
+            panic!("bypassed trace_batch")
+        }
+        fn trace_batch(&self, rays: &[Ray], _: &mut [Option<Hit>]) {
+            self.0.fetch_add(rays.len(), Ordering::Relaxed);
+        }
+        fn shade_pair(&self, _: &Ray, _: Option<&Hit>) -> (Vec3, f32) {
+            (Vec3::ZERO, 0.0)
+        }
+    }
+    let scene = Batched::default();
+    try_render_dual(&scene, &CpuRayonBackend, CFG).unwrap();
+    assert_eq!(scene.0.load(Ordering::Relaxed), 22);
+}
+
+#[test]
+fn samples_of_a_pixel_are_shaded_in_order_on_one_thread() {
+    #[derive(Default)]
+    struct Order(Mutex<Vec<(std::thread::ThreadId, SampleId)>>);
+    impl Scene for Order {
+        fn name(&self) -> &'static str {
+            "order"
+        }
+        fn description(&self) -> &'static str {
+            "records the order of shading"
+        }
+        fn camera(&self, time: f32) -> Camera {
+            IdProbe::camera_at(time)
+        }
+        fn prepare_frame(&self, _: RenderConfig) -> std::io::Result<Box<dyn SceneFrame + '_>> {
+            Ok(Box::new(self))
+        }
+        fn trace_primary(&self, _: &Ray, _: f32) -> Option<Hit> {
+            None
+        }
+        fn shade_beauty(&self, _: &Ray, _: Option<&Hit>, _: f32) -> Vec3 {
+            Vec3::ZERO
+        }
+        fn shade_clay(&self, _: &Ray, _: Option<&Hit>, _: f32) -> f32 {
+            0.0
+        }
+    }
+    impl SceneFrame for &Order {
+        fn trace_primary(&self, _: &Ray) -> Option<Hit> {
+            None
+        }
+        fn shade_pair(&self, _: &Ray, _: Option<&Hit>) -> (Vec3, f32) {
+            panic!("dropped the sample id")
+        }
+        fn shade_sample(&self, _: &Ray, _: Option<&Hit>, id: SampleId) -> (Vec3, f32) {
+            let mut order = self.0.lock().unwrap();
+            order.push((std::thread::current().id(), id));
+            (Vec3::ZERO, 0.0)
+        }
+    }
+    let scene = Order::default();
+    let cfg = RenderConfig {
+        width: 40,
+        height: 4,
+        samples: 5,
+        ..CFG
+    };
+    pool(3)
+        .install(|| try_render_dual(&scene, &CpuRayonBackend, cfg))
+        .unwrap();
+    let order = scene.0.into_inner().unwrap();
+    for thread in order.iter().map(|&(thread, _)| thread) {
+        let own: Vec<_> = order
+            .iter()
+            .filter(|e| e.0 == thread)
+            .map(|e| e.1)
+            .collect();
+        for pixel in own.chunks(5) {
+            let (x, y) = (pixel[0].x, pixel[0].y);
+            let expected = (0..5).map(|sample| SampleId { x, y, sample });
+            assert!(expected.eq(pixel.iter().copied()));
+        }
+    }
 }

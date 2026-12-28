@@ -148,6 +148,9 @@ pub struct RenderConfig {
     pub samples: u32,
 }
 
+/// Limit of the precision of f32 sample indices.
+const MAX_SAMPLES: u32 = 1 << 24;
+
 fn invalid(msg: &'static str) -> io::Error {
     io::Error::new(ErrorKind::InvalidInput, msg)
 }
@@ -171,7 +174,7 @@ impl RenderConfig {
         if self.fps == 0 {
             return Err(invalid("fps must be positive"));
         }
-        if !(1..=1 << 24).contains(&self.samples) {
+        if !(1..=MAX_SAMPLES).contains(&self.samples) {
             return Err(invalid("samples must be between 1 and 16777216"));
         }
         Ok(())
@@ -182,24 +185,58 @@ impl RenderConfig {
     }
 }
 
+/// One camera sample of a render.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SampleId {
+    /// Column of the pixel in the full frame of [RenderConfig::width] pixels.
+    pub x: u32,
+    /// Row of the pixel in the full frame of [RenderConfig::height] pixels.
+    pub y: u32,
+    /// Number of the sample in its pixel, from 0 to `samples - 1`. See [sample_offset].
+    pub sample: u32,
+}
+
 /// Geometry and shading at a single instant, shared by all rows of a render.
 /// A frame can borrow its [Scene] and own computed state such as displaced vertices.
 /// The results must not depend on the order of the rays or on how they are batched.
+///
+/// The renderer calls [Self::trace_samples] and [Self::shade_sample], which by default drop
+/// the [SampleId] and call [Self::trace_batch] and [Self::shade_pair].
+///
+/// The current renderer shades the samples of a pixel one after another, in the order of
+/// [SampleId::sample], on one thread. It may trace them in separate batches. A frame may use
+/// this to cache work, for example in a thread local keyed by the pixel, but its results
+/// must be the same without it.
 pub trait SceneFrame: Sync {
     /// Intersect one primary ray.
     fn trace_primary(&self, ray: &Ray) -> Option<Hit>;
 
     /// Intersect consecutive samples of a row and write the hit of `rays[i]` to `hits[i]`.
-    /// The renderer calls this once for every sample. It passes slices of equal length, with
-    /// `hits` full of misses. Override it to share work between neighboring rays.
+    /// The default [Self::trace_samples] passes every sample here once, in slices of equal
+    /// length with `hits` full of misses. Override it to share work between neighboring rays.
     fn trace_batch(&self, rays: &[Ray], hits: &mut [Option<Hit>]) {
         for (ray, hit) in rays.iter().zip(hits) {
             *hit = self.trace_primary(ray);
         }
     }
 
+    /// Like [Self::trace_batch], with `ids[i]` naming the sample of `rays[i]`. The renderer
+    /// calls this once for every sample, with three slices of equal length and `hits` full
+    /// of misses.
+    fn trace_samples(&self, rays: &[Ray], ids: &[SampleId], hits: &mut [Option<Hit>]) {
+        let _ = ids;
+        self.trace_batch(rays, hits);
+    }
+
     /// Shade the same hit or miss for Beauty and Clay.
     fn shade_pair(&self, ray: &Ray, hit: Option<&Hit>) -> (Vec3, f32);
+
+    /// Like [Self::shade_pair], with the sample that the ray belongs to. The renderer calls
+    /// this once for every sample.
+    fn shade_sample(&self, ray: &Ray, hit: Option<&Hit>, id: SampleId) -> (Vec3, f32) {
+        let _ = id;
+        self.shade_pair(ray, hit)
+    }
 }
 
 struct DirectFrame<'a, S: ?Sized> {
@@ -257,9 +294,19 @@ pub trait Scene: Send + Sync {
     }
 }
 
-/// Deterministic subpixel offsets. Preserve the center and the balanced 2×2 grid
-/// for 1 and 4 spp. All other counts use a base-2/base-3 Halton sequence.
-fn sample_offset(s: u32, spp: u32) -> (f32, f32) {
+/// Position inside its pixel of camera sample `sample` of `samples`, in pixels from the upper
+/// left corner, each in `[0, 1)`. These are the offsets that [try_render_dual] passes to
+/// [Camera::ray]: the center for 1 sample, a 2×2 grid for 4 and a base-2/base-3 Halton
+/// sequence for all other counts.
+///
+/// Returns `None` if `samples` is not between 1 and 16777216, the range of
+/// [RenderConfig::validate], or if `sample` is not below `samples`.
+pub fn sample_offset(sample: u32, samples: u32) -> Option<(f32, f32)> {
+    (samples <= MAX_SAMPLES && sample < samples).then(|| subpixel(sample, samples))
+}
+
+/// [sample_offset] for numbers known to be in range.
+fn subpixel(s: u32, spp: u32) -> (f32, f32) {
     match spp {
         1 => (0.5, 0.5),
         4 => (0.25 + 0.5 * (s % 2) as f32, 0.25 + 0.5 * (s / 2) as f32),
@@ -302,9 +349,7 @@ pub fn try_render_dual<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
     cfg.validate()?;
     let frame = scene.prepare_frame(cfg)?;
     let cam = scene.camera(cfg.time_sec());
-    let offsets: Vec<_> = (0..cfg.samples)
-        .map(|s| sample_offset(s, cfg.samples))
-        .collect();
+    let offsets: Vec<_> = (0..cfg.samples).map(|s| subpixel(s, cfg.samples)).collect();
     let inv_spp = 1.0 / f64::from(cfg.samples);
     let w = cfg.width as usize;
     let mut beauty = ImageBuffer::try_new(cfg.width, cfg.height)?;
@@ -319,8 +364,10 @@ pub fn try_render_dual<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
         .collect();
     backend.try_for_each_mut(&mut rows, |y, ((beauty_row, clay_row), geo_row)| {
         let py = y as u32;
-        let mut samples = (0..cfg.width).flat_map(|px| offsets.iter().map(move |&s| (px, s)));
+        let mut samples =
+            (0..cfg.width).flat_map(|px| (0..).zip(&offsets).map(move |(s, &o)| (px, s, o)));
         let mut rays = Vec::with_capacity(BATCH);
+        let mut ids = Vec::with_capacity(BATCH);
         let mut hits = [None; BATCH];
         let mut next = 0;
         for (x, geo) in geo_row.iter_mut().enumerate() {
@@ -330,9 +377,16 @@ pub fn try_render_dual<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
             let mut clay_acc = 0.0f64;
             for s in 0..offsets.len() {
                 if next == rays.len() {
-                    let batch = samples.by_ref().take(BATCH);
                     rays.clear();
-                    rays.extend(batch.map(|(px, s)| cam.ray(px, py, cfg.width, cfg.height, s)));
+                    ids.clear();
+                    for (px, sample, offset) in samples.by_ref().take(BATCH) {
+                        rays.push(cam.ray(px, py, cfg.width, cfg.height, offset));
+                        ids.push(SampleId {
+                            x: px,
+                            y: py,
+                            sample,
+                        });
+                    }
                     if !rays.iter().all(Ray::is_finite) {
                         return Err(io::Error::new(
                             ErrorKind::InvalidData,
@@ -340,10 +394,10 @@ pub fn try_render_dual<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
                         ));
                     }
                     hits.fill(None);
-                    frame.trace_batch(&rays, &mut hits[..rays.len()]);
+                    frame.trace_samples(&rays, &ids, &mut hits[..rays.len()]);
                     next = 0;
                 }
-                let (ray, hit) = (rays[next], hits[next]);
+                let (ray, id, hit) = (rays[next], ids[next], hits[next]);
                 next += 1;
                 if let Some(h) = hit {
                     if !h.t.is_finite()
@@ -363,7 +417,7 @@ pub fn try_render_dual<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
                         };
                     }
                 }
-                let (rgb, luma) = frame.shade_pair(&ray, hit.as_ref());
+                let (rgb, luma) = frame.shade_sample(&ray, hit.as_ref(), id);
                 beauty_acc += rgb.as_dvec3();
                 clay_acc += f64::from(luma);
             }
@@ -465,18 +519,27 @@ mod tests {
     #[test]
     fn halton_offsets_stay_inside_the_pixel_and_do_not_repeat() {
         use std::collections::HashSet;
-        assert_eq!(sample_offset(0, 1), (0.5, 0.5));
+        assert_eq!(sample_offset(0, 1), Some((0.5, 0.5)));
         for spp in [2, 3, 4, 5, 7, 13, 64, 1025] {
             let mut offsets = HashSet::new();
             for i in 0..spp {
-                let (x, y) = sample_offset(i, spp);
+                let (x, y) = sample_offset(i, spp).unwrap();
                 assert!((0.0..1.0).contains(&x) && (0.0..1.0).contains(&y));
                 assert!(offsets.insert((x.to_bits(), y.to_bits())));
-                assert_eq!(sample_offset(i, spp), (x, y));
+                assert_eq!(sample_offset(i, spp), Some((x, y)));
             }
         }
-        let (x, y) = sample_offset((1 << 24) - 1, 1 << 24);
+        let (x, y) = sample_offset((1 << 24) - 1, 1 << 24).unwrap();
         assert!((0.0..1.0).contains(&x) && (0.0..1.0).contains(&y));
+        for (i, spp) in [
+            (0, 0),
+            (1, 1),
+            (4, 4),
+            (u32::MAX, u32::MAX),
+            (0, (1 << 24) + 1),
+        ] {
+            assert_eq!(sample_offset(i, spp), None, "{i} of {spp}");
+        }
     }
 
     #[test]
