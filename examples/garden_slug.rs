@@ -112,7 +112,53 @@ impl Garden<'_> {
         let shine = self
             .lighting
             .shade_beauty(&gloss, bumped, -ray.dir, shadow, 1.0);
-        (color - shine).max(Vec3::ZERO) * tint + shine
+        let seen = self.reflected_stone(ray, hit.position, bumped, &gloss, shadow);
+        (color - shine).max(Vec3::ZERO) * tint + (shine + seen).max(Vec3::ZERO)
+    }
+
+    /// Change to the mirror reflection of the skin where the reflected ray runs into the
+    /// stone. The lighting rig mirrors the sky in every direction, which draws a bright line
+    /// along the underside of the rim of the foot, where the skin in truth mirrors the stone.
+    fn reflected_stone(
+        &self,
+        ray: &Ray,
+        position: Vec3,
+        normal: Vec3,
+        gloss: &Material,
+        shadow: f32,
+    ) -> Vec3 {
+        let mirrored = ray.dir.reflect(normal);
+        let downward = smoothstep(0.0, 0.1, -mirrored.y);
+        if downward == 0.0 {
+            return Vec3::ZERO;
+        }
+        // A black material without sun leaves only the mirrored sky.
+        let sky = self
+            .lighting
+            .shade_beauty(gloss, normal, -ray.dir, 0.0, 1.0);
+        let height = (position.y - ground(Vec2::new(position.x, position.z))).max(0.0);
+        let t = (height / -mirrored.y).min(0.05);
+        let mut point = position + mirrored * t;
+        point.y = ground(Vec2::new(point.x, point.z));
+        let stone = self.stone(
+            &Ray::new(position, mirrored),
+            &Hit {
+                t,
+                position: point,
+                normal: Vec3::Y,
+                surface_id: STONE,
+            },
+            shadow,
+            self.occlusion(point, Vec3::Y),
+        );
+        let share = sky / self.lighting.sample_sky(mirrored).max(Vec3::splat(1e-3));
+        (share * stone - sky) * downward
+    }
+
+    /// Share of the sky that the body leaves to the stone at `position`.
+    fn occlusion(&self, position: Vec3, normal: Vec3) -> f32 {
+        let above = position + normal * 0.003;
+        0.3 + 0.7 * smoothstep(0.0, 0.003, self.body.distance(above))
     }
 
     fn stone(&self, ray: &Ray, hit: &Hit, shadow: f32, ao: f32) -> Vec3 {
@@ -177,7 +223,9 @@ impl Scene for Garden<'_> {
 
     fn trace_primary(&self, ray: &Ray, _: f32) -> Option<Hit> {
         let (near, far) = self.bounds.intersect(ray, 0.0, 2.0)?;
-        sphere_trace(ray, near, far, 384, 2e-5, |p| self.sdf(p))
+        // The rim of the foot reports about a fifth of the true distance, so a coarse
+        // tolerance would count rays that pass a pixel outside it as hits.
+        sphere_trace(ray, near, far, 4096, 2e-6, |p| self.sdf(p))
     }
 
     fn shade_beauty(&self, ray: &Ray, hit: Option<&Hit>, time: f32) -> Vec3 {
@@ -198,8 +246,7 @@ impl Scene for Garden<'_> {
         let shadow = soft_shadow(start, light.sun_dir, 2e-4, 0.05, 10.0, 80, |p| self.sdf(p));
         // The body hides part of the sky from the stone under its edge.
         let ao = if hit.surface_id == STONE {
-            let above = hit.position + hit.normal * 0.003;
-            0.3 + 0.7 * smoothstep(0.0, 0.003, self.body.distance(above))
+            self.occlusion(hit.position, hit.normal)
         } else {
             1.0
         };
