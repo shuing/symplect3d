@@ -12,9 +12,9 @@
 - [2. 前置环境与已验证运行环境](#2-前置环境与已验证运行环境)
   <br>[macOS 实测 · 2026-12-28 JST](#macos-实测--2026-12-28-jst) · [Linux 与 Windows](#linux-与-windows) · [冒烟渲染 · 640×360](#冒烟渲染--640360)
 - [3. 安装与快速开始](#3-安装与快速开始)
-  <br>[构建并查看内置场景](#构建并查看内置场景) · [分七个阶段绘制一张画面](#分七个阶段绘制一张画面) · [渲染两个场景并导出 QA JSON](#渲染两个场景并导出-qa-json) · [用 OpenCV 检查两组图像](#用-opencv-检查两组图像) · [性能测试与可复现性检查](#性能测试与可复现性检查) · [预览单帧硬切](#预览单帧硬切) · [布料模拟](#布料模拟) · [线绳模拟](#线绳模拟) · [皮肤着色](#皮肤着色) · [皮肤上流淌的液体](#皮肤上流淌的液体) · [台风中的飞叶](#台风中的飞叶) · [模拟惊鹿并听取敲击声](#模拟惊鹿并听取敲击声) · [把水面画到地平线](#把水面画到地平线) · [看进清水](#看进清水) · [在地面上铺一团云](#在地面上铺一团云) · [让粉尘云沿斜坡流下](#让粉尘云沿斜坡流下) · [让岩石滚下斜坡](#让岩石滚下斜坡) · [让运动的物体模糊](#让运动的物体模糊) · [让地平线蒙上雾气](#让地平线蒙上雾气) · [在 GPU 上运行内核](#在-gpu-上运行内核) · [合成自然环境音并编码预览视频](#合成自然环境音并编码预览视频) · [CLI 命令参考](#cli-命令参考) · [Rust 库调用示例](#rust-库调用示例) · [区域、附加图像与状态保存](#区域附加图像与状态保存)
+  <br>[构建并查看内置场景](#构建并查看内置场景) · [分七个阶段绘制一张画面](#分七个阶段绘制一张画面) · [渲染两个场景并导出 QA JSON](#渲染两个场景并导出-qa-json) · [用 OpenCV 检查两组图像](#用-opencv-检查两组图像) · [性能测试与可复现性检查](#性能测试与可复现性检查) · [预览单帧硬切](#预览单帧硬切) · [布料模拟](#布料模拟) · [线绳模拟](#线绳模拟) · [皮肤着色](#皮肤着色) · [皮肤上流淌的液体](#皮肤上流淌的液体) · [台风中的飞叶](#台风中的飞叶) · [模拟惊鹿并听取敲击声](#模拟惊鹿并听取敲击声) · [把水面画到地平线](#把水面画到地平线) · [看进清水](#看进清水) · [在地面上铺一团云](#在地面上铺一团云) · [让粉尘云沿斜坡流下](#让粉尘云沿斜坡流下) · [让岩石滚下斜坡](#让岩石滚下斜坡) · [让运动的物体模糊](#让运动的物体模糊) · [让地平线蒙上雾气](#让地平线蒙上雾气) · [放置数万块岩石](#放置数万块岩石) · [平滑地绘制垂落的布](#平滑地绘制垂落的布) · [让泡沫沿墙滑落](#让泡沫沿墙滑落) · [追踪两帧之间的运动](#追踪两帧之间的运动) · [在 GPU 上运行内核](#在-gpu-上运行内核) · [合成自然环境音并编码预览视频](#合成自然环境音并编码预览视频) · [CLI 命令参考](#cli-命令参考) · [Rust 库调用示例](#rust-库调用示例) · [区域、附加图像与状态保存](#区域附加图像与状态保存)
 - [4. 数学公式与代码的对应关系](#4-数学公式与代码的对应关系)
-  <br>[4.1 一张画面的七个阶段](#41-一张画面的七个阶段) · [4.2 距离场与球体追踪](#42-距离场与球体追踪) · [4.3 平滑并集](#43-平滑并集) · [4.4 软阴影](#44-软阴影) · [4.5 噪声与云](#45-噪声与云) · [4.6 波的叠加](#46-波的叠加) · [4.7 积分方法与名称](#47-积分方法与名称) · [4.8 布料与线绳](#48-布料与线绳) · [4.9 次表面散射](#49-次表面散射) · [4.10 惊鹿](#410-惊鹿) · [4.11 色调曲线](#411-色调曲线) · [4.12 抖动](#412-抖动) · [4.13 穿过水的光](#413-穿过水的光) · [4.14 海浪](#414-海浪) · [4.15 烟中的光](#415-烟中的光) · [4.16 保持体积的空气](#416-保持体积的空气) · [4.17 相互接触的岩石](#417-相互接触的岩石) · [4.18 运动模糊](#418-运动模糊)
+  <br>[4.1 一张画面的七个阶段](#41-一张画面的七个阶段) · [4.2 距离场与球体追踪](#42-距离场与球体追踪) · [4.3 平滑并集](#43-平滑并集) · [4.4 软阴影](#44-软阴影) · [4.5 噪声与云](#45-噪声与云) · [4.6 波的叠加](#46-波的叠加) · [4.7 积分方法与名称](#47-积分方法与名称) · [4.8 布料与线绳](#48-布料与线绳) · [4.9 次表面散射](#49-次表面散射) · [4.10 惊鹿](#410-惊鹿) · [4.11 色调曲线](#411-色调曲线) · [4.12 抖动](#412-抖动) · [4.13 穿过水的光](#413-穿过水的光) · [4.14 海浪](#414-海浪) · [4.15 烟中的光](#415-烟中的光) · [4.16 保持体积的空气](#416-保持体积的空气) · [4.17 相互接触的岩石](#417-相互接触的岩石) · [4.18 运动模糊](#418-运动模糊) · [4.19 寻找最先碰到的三角形](#419-寻找最先碰到的三角形) · [4.20 肥皂膜的颜色](#420-肥皂膜的颜色) · [4.21 画面上的运动](#421-画面上的运动)
 - [5. 架构与核心不变量（AI 智能体契约）](#5-架构与核心不变量ai-智能体契约)
   <br>[水流、运动与声音的耦合](#水流运动与声音的耦合) · [模块地图](#模块地图) · [核心不变量](#核心不变量)
 - [6. AI 工作流与多智能体编排经验](#6-ai-工作流与多智能体编排经验)
@@ -50,12 +50,12 @@
 | --- | --- |
 | OS / Kernel | macOS 27.2.1 · `Darwin 27.2.0 arm64` |
 | CPU / GPU / RAM | Apple M3 Pro · 5 个性能核心 + 6 个能效核心 · 14 核 GPU · 18 GB RAM |
-| Rust / Cargo | `1.99.1` |
+| Rust / Cargo | `1.101.0` · Clippy 和测试在 `1.85.1` 上同样通过 |
 | Python / OpenCV / NumPy | `Python 3.10.11` / `OpenCV 5.1.0` / `NumPy 2.2.6` |
-| `cargo test --locked` | **355 passed, 0 failed**，2 ignored · 库 178 + 命令行 2 + 集成 144 + 示例 1 + 文档 30 · 编译器警告 0 |
-| `SYMPLECT3D_REQUIRE_GPU=1 cargo test --locked --features wgpu` | **371 passed, 0 failed** · 包含在 Apple M3 Pro 上通过 Metal 运行的 11 项 GPU 测试 |
+| `cargo test --locked` | **401 passed, 0 failed**，4 ignored · 库 183 + 命令行 2 + 集成 182 + 示例 1 + 文档 33 · 编译器警告 0 |
+| `SYMPLECT3D_REQUIRE_GPU=1 cargo test --locked --features wgpu` | **417 passed, 0 failed** · 包含在 Apple M3 Pro 上通过 Metal 运行的 11 项 GPU 测试 |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` （Clippy、rustdoc），`--features wgpu` 下同样通过 |
-| `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_release_check.py` | **30 passed, 0 failed** |
+| `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_release_check.py` | **36 passed, 0 failed** |
 | 风声 · `sunset_pole_clouds` · 3.00 秒 | `12.4 ms` · 48 kHz / 24-bit / stereo PCM WAV · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
 | 风声 · `snow_shore_macro` · 3.00 秒 | `12.4 ms` · RMS `-17.27 dBFS` · Peak `-3.00 dBFS` |
 
@@ -73,12 +73,12 @@
 
 | 场景与线程数 | v0.1.3 | v0.2.0 |
 | --- | --- | --- |
-| `sunset_pole_clouds` · 1 | 110.4 / 116.0 | 111.4 / 117.0 |
-| `sunset_pole_clouds` · 2 | 56.6 / 117.8 | 57.2 / 118.9 |
-| `sunset_pole_clouds` · 4 | 34.3 / 137.2 | 34.5 / 137.8 |
-| `snow_shore_macro` · 1 | 288.2 / 281.6 | 276.1 / 281.9 |
-| `snow_shore_macro` · 2 | 179.0 / 329.5 | 183.1 / 335.5 |
-| `snow_shore_macro` · 4 | 76.3 / 307.1 | 81.9 / 326.1 |
+| `sunset_pole_clouds` · 1 | 114.8 / 120.9 | 116.1 / 122.0 |
+| `sunset_pole_clouds` · 2 | 58.8 / 122.8 | 59.6 / 124.6 |
+| `sunset_pole_clouds` · 4 | 36.1 / 145.6 | 36.8 / 143.8 |
+| `snow_shore_macro` · 1 | 277.5 / 280.7 | 265.7 / 270.6 |
+| `snow_shore_macro` · 2 | 154.5 / 279.3 | 157.2 / 279.2 |
+| `snow_shore_macro` · 4 | 95.8 / 379.7 | 97.8 / 368.1 |
 
 两个版本的图像有意地有所不同：v0.2.0 修正了天空的反射，两个场景中 Beauty 的像素因此改变（[#19](https://github.com/tuzuminami/symplect3d/issues/19)）。Clay PNG 与 v0.1.3 逐字节一致，两个 `geometry_hash` 值也没有变化。
 
@@ -169,6 +169,26 @@ Canny 重合率表示距 Beauty 边缘 1 px 以内的 Clay 边缘比例。Sobel 
 | `diag_edge_overlay.png` | 绿色为 Clay，红色为 Beauty，黄色为边缘完全重合 |
 | `diag_clay_chroma_heatmap.png` | 通道差放大 32 倍，中性灰显示为黑色 |
 | `diag_split_beauty_clay.png` | 左侧 Beauty，右侧 Clay，按原尺寸对比 |
+
+要检查闪烁，请渲染两帧及其运动。指定 `--next-beauty` 和 `--motion` 后，脚本沿运动把下一帧移回当前帧，在 `temporal` 中报告每个表面的平均差异，并把差异分布保存为 `diag_temporal_diff.png`。只有本身及周围 8 个像素都可见且属于同一表面的像素才参与比较。`--overlay-out` 把 Clay 的边缘叠加到 Beauty 上，并利用 `--surface-ids` 或运动的 ID 区分物体外形。`--grid LABEL=PATH` 每张图指定一次，生成带标签的对比图，没有成对图像时也能使用。这些检查不改变 `pass`。
+
+```bash
+cargo run --release -- render --scene pole --frame 30 --frames 2 --samples 16 \
+  --motion ./out/flow/motion.flo --out ./out/flow
+
+python3 scripts/qa_diagnostics.py \
+  --beauty ./out/flow/beauty_0030.png \
+  --clay ./out/flow/clay_0030.png \
+  --next-beauty ./out/flow/beauty_0031.png \
+  --motion ./out/flow/motion_0030.flo \
+  --diag-out ./out/flow/diag \
+  --overlay-out ./out/flow/overlay.png
+
+python3 scripts/qa_diagnostics.py \
+  --grid "Frame 30=./out/flow/beauty_0030.png" \
+  --grid "Frame 31=./out/flow/beauty_0031.png" \
+  --grid-out ./out/flow/grid.png
+```
 
 ### 性能测试与可复现性检查
 
@@ -311,6 +331,39 @@ cargo run --release --example horizon_haze -- 1280 720 ./out/haze
 
 一个灰色平面延伸到地平线，分别用默认雾气和让地面与天空颜色相接的 `AerialPerspective::horizon` 绘制。程序打印地平线附近各行的颜色，若后者仍留有一级及以上的色阶差就会失败。
 
+### 放置数万块岩石
+
+```bash
+cargo run --release --example boulder_field -- 1280 720 16 ./out/boulders
+```
+
+少数几种岩石网格在山坡上放置 44,000 次，由两层 `Bvh` 查找每条光线碰到的三角形。程序写出 Beauty、Clay 和 QA 报告，并打印构建与渲染时间。
+
+### 平滑地绘制垂落的布
+
+```bash
+cargo run --release --example smooth_cloth -- 4 1280 720 ./out/smooth
+```
+
+一块方形丝绸落到球上。参数依次是细分倍数、宽、高和输出目录。倍数为 0 时直接绘制模拟的三角形，阴影轮廓呈锯齿状；其他倍数则绘制 `Cloth::refined_mesh` 的细网格。
+
+### 让泡沫沿墙滑落
+
+```bash
+cargo run --release --example lather -- 1 1280 720 16 ./out/lather
+cargo run --release --example lather -- bubble 1280 720 16 ./out/bubble
+```
+
+由 `Lather` 求解的一堆气泡沿潮湿的瓷砖墙滑落。参数依次是帧数、宽、高、每像素采样数和输出目录。指定 `bubble` 时只画一个肥皂泡，指定 `bench` 时打印在 1、2、4、10 个线程上的状态哈希。
+
+### 追踪两帧之间的运动
+
+```bash
+cargo run --release --example moving_shapes -- ./out/moving
+```
+
+刚体和相机都在运动。程序写出两帧画面及其间的运动，并另存一张图案错开 3 个像素的下一帧，作为供诊断发现的缺陷。它还打印预测位置的误差。
+
 ### 在 GPU 上运行内核
 
 ```bash
@@ -373,13 +426,14 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 | --- | --- | --- |
 | `info` | — | 版本、后端、线程数和 CUDA 需求；启用特性 `wgpu` 时还会列出 GPU 适配器 |
 | `list-scenes` | — | 场景名称和描述 |
-| `render` | `--scene`, `--pass`, `--width`, `--height`, `--region`, `--frame`, `--frames`, `--fps`, `--samples`, `--shutter`, `--out`, `--qa-json` | PNG 序列与可选的 QA 报告 |
+| `render` | `--scene`, `--pass`, `--width`, `--height`, `--region`, `--frame`, `--frames`, `--fps`, `--samples`, `--shutter`, `--out`, `--qa-json`, `--motion` | PNG 序列、可选的 QA 报告与运动数据 |
 | `audio` | `--scene`, `--duration`, `--out` | 48 kHz / 24-bit / stereo WAV |
 
 - `--scene` 可选 `sunset_pole_clouds`（`pole`，默认）或 `snow_shore_macro`（`shore`）。`--pass` 可选 `beauty`、`clay`、`both`（默认）、`split` 或 `timeline`。
 - 宽、高、帧数、帧率与采样数必须为正整数。单边上限为 32,768 px，单帧最多 67,108,864 个像素，每像素最多 16,777,216 次采样。帧号从 0 开始，必须在 `u32` 范围内。
 - `--region X,Y,W,H` 只渲染画面的这一部分。像素的比特与渲染整帧时相同，报告和 `geometry_hash` 描述的是该区域。
 - `--shutter` 接受能整除 360 的角度，例如 180 表示半帧。像素的每个采样取各自的瞬间。只有 1 个采样时没有模糊。运动的形状最多呈现为与采样数相同的若干清晰副本，相机保持静止，所有瞬间会一次性准备好。
+- `--motion <path.flo>` 把每个像素到下一帧的运动写成 Middlebury 格式的 `.flo` 文件，并附带 `_mask.png`（0 未知，64 画面外，128 被遮挡，255 可见）和 `_ids.png`（表面 ID）。多帧时每个文件名都带帧号。水面和天空没有运动数据。
 - `--duration` 必须为有限正数，四舍五入后至少有一个立体声采样帧，并符合 32 位 RIFF 的容量限制。用 `--help` 查看默认值，用 `--version` 查看版本。
 - 退出码 `0` 表示成功，`1` 表示渲染、QA 或读写失败，`2` 表示参数无效。即使 `| head` 等命令提前关闭标准输出，渲染也会继续完成。
 - PNG、报告与 WAV 只有在写入完成后才会以指定的文件名出现。运行失败或中断时不会留下不完整的文件，原有文件也会保留。如果写好的文件无法重命名为目标名称，运行会失败，错误信息中会给出保存新内容的隐藏文件 `.symplect3d-*.tmp` 的名称。强制结束进程也可能留下这类文件。请在确认没有任务正在使用该目录后再删除，并且不要用这种名称作为输出文件名。如果 `render` 的两个输出通过符号链接（在 Linux 和 macOS 上还包括硬链接）指向同一个文件，或者无法检查某个输出位置，程序会停止。
@@ -463,7 +517,7 @@ fn main() -> std::io::Result<()> {
 
 第 5 与第 7 阶段由同一次调用得到。每个采样点只追踪一次光线，并把同一个命中结果交给两种着色。
 
-[`try_render_layers`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/render.rs#L583-L731), [`save_png`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/render.rs#L119-L123) · [`src/render.rs`](../src/render.rs)
+[`try_render_layers`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/render.rs#L595-L743), [`save_png`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/render.rs#L119-L123) · [`src/render.rs`](../src/render.rs)
 
 ### 4.2 距离场与球体追踪
 
@@ -562,10 +616,12 @@ $`N`$：把格点上 0 到 1 的随机数平滑连接得到的值（`value_noise
 
 ```math
 \begin{aligned}
-P(h) &= S(0,\,0.18,\,h)\,\bigl(1 - S(0.62,\,1,\,h)\bigr) \\
+P(h) &= S(0,\,0.18,\,h) \\
+&\times \bigl(1 - S(0.62,\,1,\,h)\bigr) \\
 \mathbf q &= 0.018\,(\mathbf p - 0.65\,t\,\mathbf w) \\
 b &= F_4(\mathbf q)\,P(h) - (1 - c) \\
-r &= b - 0.18\,\bigl(1 - F_2(2.7\,\mathbf q + (0,\,0.03\,t,\,0))\bigr) \\
+r &= b - 0.18\,\bigl(1 - {} \\
+&F_2(2.7\,\mathbf q + (0,\,0.03\,t,\,0))\bigr) \\
 \rho &= \mathrm{clamp}(\sigma r,\ 0,\ 1.5)
 \end{aligned}
 ```
@@ -646,7 +702,7 @@ $`C`$：每一段超出原长的量。$`J`$：$`C`$ 对位置的导数。$`W`$�
 
 这种方法称为 XPBD（扩展的基于位置的动力学）。沿一根纱线，矩阵是三对角的，来回各扫一次即可直接求解。随后速度取 $`(\mathbf x - \mathbf x_{\text{old}})/\Delta t`$。图中是 41 × 41 个顶点的 `Fabric::LINEN` 在第 5、13、45 帧的状态。
 
-[`newton`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/yarn.rs#L224-L318), [`finish`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/yarn.rs#L393-L449) · [`src/yarn.rs`](../src/yarn.rs)<br>[`Cloth::step_with`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/cloth.rs#L332-L455), [`springs`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/cloth.rs#L571-L605) · [`src/cloth.rs`](../src/cloth.rs)
+[`newton`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/yarn.rs#L224-L318), [`finish`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/yarn.rs#L393-L449) · [`src/yarn.rs`](../src/yarn.rs)<br>[`Cloth::step_with`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/cloth.rs#L418-L541), [`springs`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/cloth.rs#L737-L771) · [`src/cloth.rs`](../src/cloth.rs)
 
 ### 4.9 次表面散射
 
@@ -661,7 +717,8 @@ $`C`$：每一段超出原长的量。$`J`$：$`C`$ 对位置的导数。$`W`$�
 
 ```math
 \begin{aligned}
-E(\cos\theta,\,\kappa) &= \sum_{l} c_l\, R\!\left(\kappa\sqrt{l(l+1)}\right) P_l(\cos\theta) \\
+E(\cos\theta,\,\kappa) &= \sum_{l} c_l\, P_l(\cos\theta) \\
+&\qquad \times R\!\left(\kappa\sqrt{l(l+1)}\right) \\
 \max(0, x) &= \sum_{l} c_l\, P_l(x)
 \end{aligned}
 ```
@@ -691,7 +748,8 @@ $`\mu_a`$：吸收系数。$`\mu_s'`$：约化散射系数。图中针对预设 
 
 ```math
 \begin{aligned}
-I\,\dot\omega = {} & g\,\bigl(M\cos\theta - \rho\,(X\cos\theta - Y\sin\theta)\bigr) \\
+I\,\dot\omega = {} & g\,\bigl(M\cos\theta \\
+& \quad - \rho\,(X\cos\theta - Y\sin\theta)\bigr) \\
 & - \text{losses} \\
 \dot V = {} & Q_{\text{in}} - \tfrac{1}{2} A \sqrt{g h}
 \end{aligned}
@@ -701,8 +759,10 @@ $`\theta, \omega`$：倾角及其变化速度。$`I`$：竹筒与水的转动惯
 
 ```math
 \begin{aligned}
-\delta &= \left(\frac{5\,m v^2}{4K}\right)^{2/5}, \qquad T = 2.943\,\frac{\delta}{v} \\
-s(t) &= m v\,(1+e) \sum_i g_i\, e^{-6.908\,t/T_i} \sin(2\pi f_i t)
+\delta &= \left(\frac{5\,m v^2}{4K}\right)^{2/5} \\
+T &= 2.943\,\frac{\delta}{v} \\
+s(t) &= m v\,(1+e) \\
+&\times \sum_i g_i\, e^{-6.908\,t/T_i} \sin(2\pi f_i t)
 \end{aligned}
 ```
 
@@ -896,6 +956,61 @@ $`f`$：帧号。$`r`$：每秒帧数。$`N`$：每像素采样数。$`d`$：360
 
 [`Exposure::prepare`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/render.rs#L412-L429), [`RenderOptions::shutter`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/render.rs#L215-L235) · [`src/render.rs`](../src/render.rs)
 
+### 4.19 寻找最先碰到的三角形
+
+层层嵌套的包围盒树先排除几乎所有三角形。对剩下的少数三角形，把光线变换到 z 轴上，再由三个面积的符号判断光线是否从内部穿过。
+
+```math
+\begin{aligned}
+x' &= x - \frac{d_x}{d_z}\,z, \quad y' = y - \frac{d_y}{d_z}\,z \\
+U &= c'_x\,b'_y - c'_y\,b'_x \\
+V &= a'_x\,c'_y - a'_y\,c'_x \\
+W &= b'_x\,a'_y - b'_y\,a'_x \\
+t &= \frac{U a_z + V b_z + W c_z}{(U + V + W)\,d_z}
+\end{aligned}
+```
+
+$`d`$：光线方向，取分量绝对值最大的轴为 $`z`$。$`a, b, c`$：从光线起点看到的三角形顶点。$`a', b', c'`$：剪切变换后的顶点。$`U, V, W`$：分别与 $`a, b, c`$ 相对的有向面积。三者中没有符号相反的两个且总和不为零时即为命中。$`t`$：沿光线的距离。两个三角形对共享边算出相同的比特，因此光线不会从中间漏过（Woop, Benthin, Wald, 2013）。光线错过的盒子，以及进入点比当前最近交点更远的盒子，都会被跳过。
+
+[`ray_triangle`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/bvh.rs#L403-L450), [`Bvh::closest`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/bvh.rs#L91-L110), [`Bvh::walk`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/bvh.rs#L126-L185) · [`src/bvh.rs`](../src/bvh.rs)
+
+未模拟：更新已建好的树，以及多线程建树。
+
+### 4.20 肥皂膜的颜色
+
+光在膜的前后两个表面都会反射。两束反射光随波长相互增强或抵消，因此不同厚度呈现不同颜色。
+
+```math
+\begin{aligned}
+\cos\theta_t &= \sqrt{1 - \sin^2\theta / n^2} \\
+\delta &= \frac{4\pi\,n\,h \cos\theta_t}{\lambda} \\
+R &= \frac{4r \sin^2(\delta/2)}{(1 - r)^2 + 4r \sin^2(\delta/2)}
+\end{aligned}
+```
+
+$`\theta`$：气体一侧视线与法线的夹角。$`\theta_t`$：膜内的角度。$`n`$：折射率。$`h`$：厚度。$`\lambda`$：波长。$`\delta`$：两束反射光的相位差。$`r`$：按菲涅耳公式得到的单个表面反射率，两种偏振分别计算。$`R`$：整层膜的反射率。引擎对两种偏振取平均，用 CIE 1931 配色函数在可见波长上对 $`R`$ 加权，结果只制表一次。
+
+[`FilmReflectance::at`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/foam.rs#L219-L231), [`airy`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/foam.rs#L111-L119), [`polarized`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/foam.rs#L234-L256) · [`src/foam.rs`](../src/foam.rs)
+
+余弦小于 0.05 时不准确。未模拟：膜内的吸收。
+
+### 4.21 画面上的运动
+
+场景知道每个表面点接下来会到哪里。因此无需从两张画面估计，就能准确得到每个像素的运动。
+
+```math
+\begin{aligned}
+\mathbf f &= \Pi_{t'}(\mathbf X_{t'}) - \mathbf p \\
+E &= \bigl|\, I_{t'}(\mathbf p + \mathbf f) - I_t(\mathbf p) \,\bigr|
+\end{aligned}
+```
+
+$`\mathbf p`$：像素中心。$`\mathbf X_{t'}`$：该像素当前显示的点在下一帧的位置。$`\Pi_{t'}`$：下一帧相机的投影。$`\mathbf f`$：以像素为单位的运动。若第二条光线在距离的 0.2% 加 5 mm 的范围内找到相同的表面 ID，则该点可见。$`I`$：画面颜色。$`E`$：抵消运动后剩余的差异。`qa_diagnostics.py` 按表面报告 $`E`$ 的平均值，用来衡量闪烁。
+
+[`Pass::trace`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/motion.rs#L244-L316), [`Scene::position_at`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/render.rs#L517-L520), [`temporal_difference`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/scripts/qa_diagnostics.py#L166-L186) · [`src/motion.rs`](../src/motion.rs), [`scripts/qa_diagnostics.py`](../scripts/qa_diagnostics.py)
+
+未模拟：水面、天空、阴影、反射、云和抖动噪声的运动。
+
 ## 5. 架构与核心不变量（AI 智能体契约）
 
 `ComputeBackend::try_for_each_mut` 在互不重叠的图像行或粒子数据块上调度 CPU 内核。如果有多项失败，无论线程数是多少，都会返回索引最小的错误。`ParticleField::step_with` 接受自定义加速度函数，先更新速度再更新位置。任何更新出现非有限值时都会保留原状态。这些闭包只在 CPU 上运行。GPU 内核用 WGSL 编写，并通过 `gpu::Gpu` 启动。
@@ -915,6 +1030,8 @@ $`f`$：帧号。$`r`$：每秒帧数。$`N`$：每像素采样数。$`d`$：360
 `subsurface::Subsurface` 用于半透明物体，替代 `LightingRig::shade_beauty` 中的漫反射项。每种材质只需创建一次，不要逐像素创建。`subsurface::Skin` 根据黑色素、血液、血氧饱和度和表皮厚度生成各层，并提供预设 `LIGHT`、`MEDIUM` 和 `DARK`。`Subsurface::new` 也接受以 SI 单位描述的任意 `Layer` 组合，例如蜡。它按空间频率求解扩散方程并保存两张查找表，因此 `Subsurface::shade` 只需查表。场景长度必须以米为单位。法线和平均曲率用 `sdf::normal_and_curvature` 计算，厚度用 `sdf::path_inside` 沿内法线方向计算。不要把物体自身的阴影计入 `shadow`，否则会截断越过明暗交界线的光。与穿过相同各层的随机游走相比，平坦的浅色皮肤偏亮 4–9%。球体受光面在半径 10 mm 时误差不超过 5%，半径 4 mm 时红色偏暗 9–22%。
 
 `refraction::ClearMedium` 在水等透明介质的表面分开光线，`caustics::caustics` 计算水底的光斑花纹。`sea::Sea` 生成多种波长的波浪，`heightmap::HeightMap` 让光线在地平线范围内找到这样的水面。`medium::DensityGrid` 和 `medium::Medium` 保存烟、尘或云并进行光线步进。`fluid::FluidGrid` 在盒子中推动空气及其携带的颗粒，`rigid::RigidWorld` 让带接触、摩擦和反弹的凸刚体运动。各模块在自己的文档中说明其局限。
+
+`bvh::Bvh` 沿光线查找最近的包围盒、三角形或放置的副本，`bvh::ray_triangle` 在相邻三角形之间不留缝隙。`Cloth::refined_mesh` 返回供这类绘制使用的布料细网格。`foam::FilmReflectance` 给出肥皂膜的颜色，`foam::Lather` 计算墙面上气泡的运动。`motion::try_render_motion` 根据 `Scene::position_at` 计算每个像素到下一帧的运动。
 
 `film::Film` 用一种 `film::Liquid` 的薄层覆盖一块划分为正方形网格的平面。预设 `WATER`、`SALIVA`、`MUCUS` 和 `SHAMPOO` 使用有代表性的 SI 单位数值，`Liquid::simple` 用于创建黏度不随剪切变化的液体。这块平面有自己的坐标系，X 向右，Y 沿表面向上，Z 垂直表面向外，因此只需改变重力方向，它就可以是墙面、地面或天花板。`Film::set_relief` 添加平缓的起伏，`Film::pour` 一次性加入液体，传给 `Film::step_with` 的闭包返回每秒落下的液体厚度。边缘默认是挡墙，只有在 `Drains` 中打开的边才会排水。求解器对速度沿膜厚取平均，并计入重力、表面张力、惯性和壁面阻力。测试表明，与理论值相比，Nusselt 和 Ellis 降膜的误差在 0.1% 以内，Jeffreys 排液在 1% 以内，液体沿干壁下流的前沿（Huppert）在 3% 以内，波纹变平的速率在 1% 以内。子步数由求解器自动选择，体积在舍入误差范围内守恒。存在表面张力时，子步数与每米网格数的平方以及最大厚度的平方根成正比，因此较厚的液体请使用 1 mm 或更大的网格。求解器只使用精确舍入的运算，因此线程数不会改变任何一位结果。计算失败时保留原状态。液体会润湿整个表面，因此不会聚成水珠、滴落或拉丝。
 
@@ -979,6 +1096,9 @@ $`f`$：帧号。$`r`$：每秒帧数。$`N`$：每像素采样数。$`d`$：360
 | `src/medium.rs` | `DensityGrid` 与 `Medium`：带单次散射和阴影的烟、尘与云 |
 | `src/fluid.rs` | `FluidGrid`，盒中保持体积、携带颗粒的空气 |
 | `src/rigid.rs` | `RigidWorld`，带接触、摩擦和反弹的凸刚体 |
+| `src/bvh.rs` | 包围盒树 `Bvh` 与无缝隙的 `ray_triangle` |
+| `src/foam.rs` | 液膜颜色 `FilmReflectance` 与墙面泡沫 `Lather` |
+| `src/motion.rs` | 每个像素到下一帧的精确运动，含可见性和表面 ID |
 | `src/material.rs` | PBR 着色、程序化风化材质（混凝土、锈蚀钢、雪、湿沙）、`LightingRig` 与大气透视 |
 | `src/color.rs` | 线性 Rec.709 → sRGB 色彩管线、类 AgX 电影色调映射、零色偏 Clay 量化与三角抖动 |
 | `src/render.rs` | 锁步双通道 `try_render_dual` / `render_dual`、`TimelineSchedule`（1 帧 Beauty⇔Clay 硬切）、PNG 与分屏输出 |
@@ -1002,6 +1122,10 @@ $`f`$：帧号。$`r`$：每秒帧数。$`N`$：每像素采样数。$`d`$：360
 | `examples/rolling_rocks.rs` | 让岩石滚下斜坡并渲染 Beauty 与 Clay |
 | `examples/motion_blur.rs` | 比较几种运动模糊方法 |
 | `examples/horizon_haze.rs` | 比较地平线处的两种雾气 |
+| `examples/boulder_field.rs` | 用两层树渲染 44,000 个岩石实例 |
+| `examples/smooth_cloth.rs` | 渲染垂落的布，对比有无细分 |
+| `examples/lather.rs` | 绘制沿瓷砖墙滑落的泡沫或单个肥皂泡 |
+| `examples/moving_shapes.rs` | 写出两帧及其精确运动，并附带待检出的错位图案 |
 | `examples/figure_data.rs` | 用公开 API 计算插图所需的曲线、等值线和网格，并写成 JSON |
 | `scripts/qa_diagnostics.py` | OpenCV（`cv2`）定量质检与诊断图生成工具 |
 | `scripts/bench.py` | 渲染性能测试，并逐字节检查不同运行次数、线程数和构建之间的可复现性 |
@@ -1040,9 +1164,9 @@ $`f`$：帧号。$`r`$：每秒帧数。$`N`$：每像素采样数。$`d`$：360
 ## 7. 路线图
 
 - **v0.1.0** 发布了 CPU 渲染器、物理场、两个场景、音频、时间轴 CLI、OpenCV 诊断和三语文档。
-- **v0.2.0** 为库增加了清水中的折射光、海浪、烟和云、空气流动、刚体和运动模糊，并附带各自的示例。
-- **进行中：** 三角网格与细小形状的布置（[#1](https://github.com/tuzuminami/symplect3d/issues/1)），泡沫、水滴和液丝（[#3](https://github.com/tuzuminami/symplect3d/issues/3)），视频检查（[#5](https://github.com/tuzuminami/symplect3d/issues/5)）。
-- **后续考虑：** 水气球与线绳之间的接触（[#2](https://github.com/tuzuminami/symplect3d/issues/2)），以及破碎的浪。以上仅为方向，没有时间表。
+- **v0.2.0** 为库增加了清水中的折射光、海浪、烟和云、空气流动、刚体、运动模糊、三角网格与大量放置、泡沫和画面上的运动，并附带各自的示例。
+- **进行中：** 不改变任何比特的加速（[#1](https://github.com/tuzuminami/symplect3d/issues/1)），水滴与拉丝的液体（[#3](https://github.com/tuzuminami/symplect3d/issues/3)），树叶（[#4](https://github.com/tuzuminami/symplect3d/issues/4)），线绳缠绕（[#2](https://github.com/tuzuminami/symplect3d/issues/2)），机器可读的命令行（[#65](https://github.com/tuzuminami/symplect3d/issues/65)），以及多台机器分担计算（[#66](https://github.com/tuzuminami/symplect3d/issues/66)）。
+- **后续考虑：** 水气球（[#2](https://github.com/tuzuminami/symplect3d/issues/2)）和破碎的浪。以上仅为方向，没有时间表。
 
 ## 参与贡献
 
