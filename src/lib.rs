@@ -43,6 +43,7 @@ mod output;
 pub mod qa;
 pub mod refraction;
 pub mod render;
+pub mod rigid;
 pub mod scenes;
 pub mod sdf;
 pub mod sea;
