@@ -29,6 +29,7 @@ pub mod caustics;
 pub mod cloth;
 pub mod color;
 mod device;
+pub mod drip;
 pub mod field;
 pub mod film;
 pub mod fluid;
