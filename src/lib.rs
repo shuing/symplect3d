@@ -37,6 +37,7 @@ pub mod heightmap;
 pub mod leaf;
 pub mod material;
 pub mod math;
+pub mod motion;
 mod output;
 pub mod qa;
 pub mod refraction;
