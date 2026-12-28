@@ -12,8 +12,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ### Changed
 
-- `snow_shore_macro` marches neighboring rays in vector lanes, two groups of four in turns, and shares their hashed noise cells. Compared with v0.1.2, median CPU time fell about 67% at 640×360 with 1, 2 and 4 Rayon workers on an Apple M3 Pro. Rendered output is unchanged from v0.1.0.
-- `sunset_pole_clouds` evaluates the density of its clouds at four steps of a ray together, in vector lanes. Compared with v0.1.2, median CPU time fell 19–25% at 640×360 with 1, 2 and 4 Rayon workers on an Apple M3 Pro. Rendered output is unchanged from v0.1.0.
+- `snow_shore_macro` marches neighboring rays in vector lanes, two groups of four in turns, and shares their hashed noise cells. Compared with v0.1.2, median CPU time fell about 67% at 640×360 with 1, 2 and 4 Rayon workers on an Apple M3 Pro. Rendered output is unchanged from v0.1.2.
+- `sunset_pole_clouds` evaluates the density of its clouds at four steps of a ray together, in vector lanes. Compared with v0.1.2, median CPU time fell 19–25% at 640×360 with 1, 2 and 4 Rayon workers on an Apple M3 Pro. Rendered output is unchanged from v0.1.2.
 
 ### Fixed
 
@@ -21,7 +21,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [0.1.2] - 2026-12-28
 
-Syncs the verified local sprint commits 560bfee, 4eb3ca2, a4df976, df98e10, 1f55880, 395f854 and a9afe8b onto v0.1.1, which merged pull requests #6, #7, #9, #10, #11, #12, #15, #17 and #18. Both built-in scenes still match v0.1.1 byte for byte.
+Syncs the verified local sprint commits 560bfee, 4eb3ca2, a4df976, df98e10, 1f55880, 395f854 and a9afe8b onto v0.1.1, which merged pull requests #6, #7, #9, #10, #11, #12, #15, #17 and #18. At 640×360, frame 0, both built-in scenes still match v0.1.1 byte for byte. In larger images and other frames, a few pixels can differ by one level, because `math::portable` rounds some values differently from the C math library. On an Apple M3 Pro, that is 9 pixels of Beauty and 4 of Clay in `sunset_pole_clouds` at 3840×2160, frame 0, and 3 pixels of Beauty in `snow_shore_macro`.
 
 ### Added
 
