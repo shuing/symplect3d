@@ -1,6 +1,6 @@
 [English](README.md) | [日本語](README.ja.md) | [简体中文](README.zh-CN.md)
 
-# symplect3d (v0.1.1)
+# symplect3d (v0.1.2)
 
 > **Mathematics as Truth. Motion as Art.**
 > **symplect3d** is a CUDA-independent Rust library and CLI for procedural 3D scenes, paired Beauty and Clay renders, and synthesized natural ambience.
@@ -24,10 +24,10 @@ Rust and Cargo **1.85+** (Edition 2021) build the library and CLI. Optional tool
 | Rust / Cargo | `rustc 1.85.1` / `cargo 1.85.1` |
 | FFmpeg / FFprobe | `ffmpeg 7.1.6` / `ffprobe 7.1.6` |
 | Python / OpenCV / NumPy | `Python 3.13.5` / `OpenCV 5.1.0` (`opencv-python-headless 5.1.0.95`) / `NumPy 2.5.5` |
-| `CARGO_BUILD_JOBS=2 cargo test` | **173 passed, 0 failed** · 125 library + 29 integration + 19 documentation · 0 compiler warnings |
+| `CARGO_BUILD_JOBS=2 cargo test` | **186 passed, 0 failed** · 136 library + 29 integration + 1 example + 20 documentation · 0 compiler warnings |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` (Clippy, rustdoc) |
 | `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py` | **11 passed, 0 failed** |
-| `cargo test --features wgpu --test gpu` | **8 passed, 0 failed** · lavapipe and llvmpipe, no hardware GPU |
+| `cargo test --features wgpu --test gpu` | **11 passed, 0 failed** · lavapipe and llvmpipe, no hardware GPU |
 | Wind audio · `sunset_pole_clouds` · 3.00 s | `16.0 ms` · 48 kHz / 24-bit / stereo PCM WAV · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
 
 ### Verified on macOS · Apple Silicon · 2026-12-28 JST
@@ -52,6 +52,8 @@ The smoke renders used the settings below. Every value in the QA rows of that ta
 
 Linux ARM64, Intel Macs and Windows remain untested.
 
+On any platform, `cargo test --lib portable` checks that sines, exponentials and powers return the bits of this host.
+
 ### Smoke renders · 640×360 · 2 Rayon threads
 
 Times are medians of 10 release renders using `--pass both --frame 0 --frames 1 --fps 30 --samples 1` and `RAYON_NUM_THREADS=2`. `scripts/bench.py` alternated this build with v0.1.0. Render time covers ray tracing, shading and geometry hashing. CPU time sums work across all threads for the entire process, including QA and PNG output. Shared host load affects timings.
@@ -60,10 +62,10 @@ In five runs at each of 1, 2 and 4 Rayon threads, both PNGs and the QA JSON for 
 
 | Metric | `sunset_pole_clouds` | `snow_shore_macro` |
 | --- | --- | --- |
-| Render time | `431.4 ms` | `644.6 ms` |
-| Render time of v0.1.0 in the same session | `675.4 ms` | `1527.8 ms` |
-| CPU time | `750.0 ms` | `1190.0 ms` |
-| CPU time of v0.1.0 in the same session | `1225.0 ms` | `2920.0 ms` |
+| Render time | `288.4 ms` | `550.1 ms` |
+| Render time of v0.1.0 in the same session | `614.9 ms` | `1469.7 ms` |
+| CPU time | `580.0 ms` | `1100.0 ms` |
+| CPU time of v0.1.0 in the same session | `1230.0 ms` | `2940.0 ms` |
 | `total_pixels` | `230,400` | `230,400` |
 | `geometry_parity_mismatch_px` | `0 px` | `0 px` |
 | `clay_max_chroma_diff` | `0` | `0` |
@@ -147,7 +149,7 @@ python3 scripts/bench.py --baseline ../older/target/release/symplect3d --json ./
 
 The script renders both scenes and compares the SHA-256 of both PNGs and the QA JSON across every run and thread count. With `--baseline` it alternates two builds, which must also match each other. It prints median and minimum render times plus CPU time, which varies least on a shared host. Pass a filename to `--json`. Exit codes are `0` for identical output, `1` for a mismatch, failed render or report write failure and `2` for invalid arguments.
 
-On this host `RUSTFLAGS="-C target-cpu=native"` produced the same files as the portable build. In five alternating runs per build with two workers at 640×360, median CPU time fell 11.8% for the shore and stayed the same for the pole. Keep the portable default when distributing binaries.
+On this host `RUSTFLAGS="-C target-cpu=native"` produced the same files as the portable build. In five alternating runs per build with two workers at 640×360, median CPU time fell 10.5% for the shore and 8.2% for the pole. Keep the portable default when distributing binaries.
 
 ### Preview a one-frame cut
 
@@ -212,6 +214,16 @@ The example blows maple, camphor and bamboo leaves past a post in an 18 m/s wind
 
 On this shared host, one frame for 10,000 leaves took about 27 ms of CPU time at every thread count, with 64 substeps and wind noise included. The default of 16 substeps took about 9 ms. The fastest frames took 12.7 ms on one thread, 12.3 ms on two and 3.5 ms on four. Other jobs kept the load average near 11 on 8 vCPUs, so the medians of nine runs per thread count varied widely, from 21–35 ms on one thread, 24–36 ms on two and 7–25 ms on four. State hashes, PNGs and QA JSON matched at every thread count.
 
+### Simulate a shishi-odoshi and hear the knocks
+
+```bash
+RAYON_NUM_THREADS=2 cargo run --release --example shishi_odoshi -- 20 640 360 1 ./out/garden
+```
+
+A spout fills a hinged bamboo tube at 0.1 L/s. The tube tips, spills into a basin and swings back against a stone. The arguments are whole seconds, width, height, samples per pixel and an optional directory. Allow at least 7 seconds for the first impact and 8 to hear the return. The example renders the strongest outflow and writes `beauty.png`, `clay.png`, `qa.json` and `knock.wav`. It fails if there is no impact, a material is missing or QA fails.
+
+For this command the state hash was `e96d8358d1f493f5` and the mono sample hash was `b30837ca51bfc773`. All four files matched byte for byte at 1, 2 and 4 threads. On this host the median times over three runs per thread count were 22.4–22.5 ms for 20 seconds of motion, 14.2–14.6 ms for sound including hashing, and 1544.3, 791.9 and 392.1 ms respectively for rendering.
+
 ### Run a kernel on the GPU
 
 ```bash
@@ -219,7 +231,7 @@ cargo run --release --features wgpu -- info
 RAYON_NUM_THREADS=2 cargo run --release --features wgpu --example gpu_particles -- 100000 30
 ```
 
-The cargo feature `wgpu` adds GPU compute through Vulkan, Metal, DirectX 12 or OpenGL ES. It is off by default, so a normal build stays small and needs no graphics driver. The example advances snow in a gusty wind on the CPU and then on the GPU. It prints the time per step and a hash of the raw state for both, and fails if a single bit differs. The arguments are particles and steps. Images are still rendered on the CPU.
+The cargo feature `wgpu` adds GPU compute through Vulkan, Metal, DirectX 12 or OpenGL ES. It is off by default, so a normal build stays small and needs no graphics driver. The example advances snow in a gusty wind on the CPU and then twice on the GPU, with native `f32` and with integer arithmetic only. It prints the time per step and a hash of the raw state for each run, and fails if a single bit differs. The arguments are particles and steps. Images are still rendered on the CPU.
 
 To test the kernels without a GPU, install a software driver such as `mesa-vulkan-drivers` on Debian or Ubuntu and add `any` as the third argument. This command reproduces the single-thread Vulkan check.
 
@@ -228,7 +240,14 @@ WGPU_BACKEND=vulkan LP_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
   cargo run --release --features wgpu --example gpu_particles -- 20000 20 any
 ```
 
-With 20,000 particles and 20 steps, the CPU and both Mesa 25.0.7 software drivers returned state hash `bc81b0a03c94d436` with 1, 2 and 4 threads. The example compares every position and velocity bit, including the sign of zero. On one thread, median elapsed time per step was 3.48 ms in Rust (10 runs), 14.01 ms on lavapipe (Vulkan) and 13.65 ms on llvmpipe (OpenGL), including transfers (5 runs each). Both drivers use the CPU. An Apple M3 Pro returned the same hash through Metal. There the median time per step was 0.49 ms on the GPU, including transfers, and 3.35 ms on one CPU thread (10 runs each, with other jobs running).
+With 20,000 particles and 20 steps, the CPU and both Mesa 25.0.7 software drivers returned state hash `bc81b0a03c94d436` with 1, 2 and 4 threads and with both kinds of arithmetic. The example compares every position and velocity bit, including the sign of zero. On one thread, the median elapsed time per step was 3.43 ms in Rust (10 runs). The drivers needed this long, including transfers (5 runs each):
+
+| Driver | Native `f32` | Integers only |
+| --- | --- | --- |
+| lavapipe (Vulkan) | 3.79 ms | 13.43 ms |
+| llvmpipe (OpenGL) | 3.51 ms | 13.53 ms |
+
+Both drivers use the CPU. Neither fuses or reorders operations on its own, so the safeguard against that is untested. Hardware GPU performance remains unverified. An Apple M3 Pro returned the same hash through Metal with the earlier exact kernels. There the median time per step was 0.49 ms on the GPU, including transfers, and 3.35 ms on one CPU thread (10 runs each, with other jobs running).
 
 `ParticleField::step` computes the time-dependent gust once per step and shares it across particles. For 20,000 particles over 40 steps, median CPU time fell 7.5–8.9% at 1, 2 and 4 threads compared with computing the gust per particle (7 alternating runs per build and thread count). Elapsed times varied with host load.
 
@@ -274,6 +293,8 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 ```bash
 cargo add --git https://github.com/tuzuminami/symplect3d
 ```
+
+Cargo ignores the release profile of a dependency. For the timings above, set `codegen-units = 1` and `lto = "fat"` under `[profile.release]` in your own workspace. The output does not depend on them.
 
 ```rust,no_run
 use symplect3d::backend::CpuRayonBackend;
@@ -327,7 +348,20 @@ For large batches, call `Gpu::check_particle_batch(particles, steps)` before all
 
 Compile custom WGSL modules with `Gpu::kernel` and call `Gpu::launch` on the **same `Gpu` instance**. Supply at least one data word when both the item count and pass count are positive. Keep every access in bounds. An item may write only words that no other item reads or writes. If a kernel rejects items, the error names the lowest item of the first failing pass, and the input stays unchanged.
 
-Do not use native `f32` in a kernel whose bits matter. WGSL lets each driver flush subnormals, fuse a product with a sum and choose the rounding direction. The module `gpu::EXACT` computes IEEE 754 addition, subtraction, multiplication, division and square roots from `u32` operations, which have exactly one result on every GPU. This costs tens of integer operations per `f32` operation. `gpu::NOISE` builds on it. The WGSL files repeat the operations of `math::fbm3`, `WindField` and `ParticleField::step` in the same order, so change both sides together.
+Do not write bare `f32` operations in a kernel whose bits matter. WGSL lets each driver flush subnormals, fuse a product with a sum and choose the rounding direction. Add one of these two modules to the kernel instead. Both offer the same functions and return the bits of the CPU:
+
+- `gpu::EXACT` computes IEEE 754 addition, subtraction, multiplication, division and square roots from `u32` operations, which have exactly one result on every GPU. This costs tens of integer operations per `f32` operation.
+- `gpu::NATIVE` adds, subtracts and multiplies with native `f32`, which is faster. It hides every result from the compiler, so that drivers cannot fuse or reorder operations, and it marks items whose results flushing or overflow could change. Those items run again with `gpu::EXACT` in the same pass.
+
+A kernel on `gpu::NATIVE` must contain `if retry(item) { return; }` after its last arithmetic and before its first write or call of `fail`. A kernel without this line is rejected as soon as a result is doubtful. `Gpu::open` compares the rounding of the device with the CPU on 12,688 operand pairs. If one differs, `Gpu::native` returns false and `gpu::EXACT` replaces the module. To compare speeds, `Gpu::set_native(false)` does the same.
+
+`gpu::NOISE` works with either module. `Gpu::fbm3` and `Gpu::step_particles` use `gpu::NATIVE`. The WGSL files repeat the operations of `math::fbm3`, `WindField` and `ParticleField::step` in the same order, so change both sides together.
+
+### Coupling water, motion and sound
+
+Start with `shishi_odoshi::ShishiOdoshi::new(Tube::BAMBOO)`. The closure passed to `step_with` receives time in seconds and tilt in radians once per substep. Return the flow reaching the mouth in m³/s, including zero when the stream misses. `TubeStep::default()` advances 1/30 s in 32 substeps. The solver assumes a level water surface and ignores the incoming jet's momentum. `Tube::tipping_volume` assumes a frictionless hinge. Friction delays the actual tip. A failed step preserves the previous state.
+
+Use `angle()`, `water_level()` and `outflow()` for drawing. `poured()` counts the total volume spilled. Convert `strikes()` with `Strike::blow`, pass the blows and `Tube::modes()` to `audio::ring`, then pan its 48 kHz mono samples to stereo for `audio::save_wav`. The resonances model the wall and the air in the empty chamber. Damping is estimated. The solver and audio run on one CPU thread each.
 
 ### Module Map
 
@@ -336,6 +370,7 @@ Do not use native `f32` in a kernel whose bits matter. WGSL lets each driver flu
 | `src/main.rs` | CLI commands, input validation and output naming |
 | `src/backend.rs` | `ComputeBackend` trait & `CpuRayonBackend` (CPU) |
 | `src/math.rs` | `Ray`, `Aabb`, deterministic PCG hash, 2D/3D noise/fBM, `Vec3SoA` |
+| `src/math/portable.rs` | `sin`, `cos`, `tan`, `exp` and `powf` with the same bits on every platform |
 | `src/camera.rs` | Physically based `Camera` and smooth `OrbitTrajectory` |
 | `src/sdf.rs` | Composable SDF primitives, capsule trees, smooth booleans, sphere tracing, tetrahedral normals, curvature, thickness, soft shadows |
 | `src/field.rs` | Warp-inspired physical fields including `WindField`, `WaveField`, `CloudField`, SoA `ParticleField` |
@@ -343,11 +378,12 @@ Do not use native `f32` in a kernel whose bits matter. WGSL lets each driver flu
 | `src/strand.rs` | `Fiber` presets and the solver `Strands` for threads and hair with pins, wind drag, SDF contact and friction |
 | `src/yarn.rs` | Private solver for stretch and bending along eight yarns, shared by cloth and strands |
 | `src/leaf.rs` | `Leaf` presets and the rigid-body solver `Leaves` for thin plates in wind, with SDF contact and friction |
+| `src/shishi_odoshi.rs` | `Tube` geometry, water balance, hinge dynamics, impacts and resonances |
 | `src/film.rs` | `Liquid` presets and the solver `Film` for thin layers that run, drain and level on walls, floors and ceilings |
 | `src/shishi_odoshi.rs` | `Tube` shapes and the solver `ShishiOdoshi` for a bamboo tube that fills, tips, empties and knocks on a stone |
 | `src/subsurface.rs` | `Skin` pigments, the layered diffusion solver `Subsurface` and shading of translucent bodies |
 | `src/gpu.rs` | Feature `wgpu`: `Gpu` device selection with a bit check, `Kernel` launches, batched noise and particle steps |
-| `src/gpu/*.wgsl` | Exact `f32` arithmetic on `u32`, noise, the particle step and the frame around every kernel |
+| `src/gpu/*.wgsl` | Exact arithmetic on `u32` or native `f32`, noise, the particle step and the frame around every kernel |
 | `src/material.rs` | PBR shading, procedural weathering (concrete, steel/rust, snow, wet sand), `LightingRig`, aerial perspective |
 | `src/color.rs` | Linear Rec.709 → sRGB pipeline, AgX-inspired filmic tonemap, 0-chroma Clay quantizer, triangular dither |
 | `src/render.rs` | Lockstep `try_render_dual` / `render_dual`, `TimelineSchedule` (1-frame Beauty⇔Clay hard cuts), PNG & split output |
@@ -358,6 +394,7 @@ Do not use native `f32` in a kernel whose bits matter. WGSL lets each driver flu
 | `examples/cloth_drape.rs` | Drops four fabrics onto a ball, prints timings and state hashes, and writes OBJ meshes |
 | `examples/thread_curtain.rs` | Blows five kinds of fiber against a ball, prints timings and state hashes, and renders Beauty and Clay |
 | `examples/typhoon_leaves.rs` | Blows three kinds of leaves past a post, prints timings and state hashes, and renders Beauty and Clay |
+| `examples/shishi_odoshi.rs` | Renders the pouring tube and synthesizes the impacts from the same simulation |
 | `examples/skin_fingers.rs` | Renders four fingers of different skin in side light as Beauty and Clay |
 | `examples/shishi_odoshi.rs` | Fills a bamboo tube until it tips and knocks, prints the blows, timings and hashes, writes the knocks as a WAV, and renders Beauty and Clay |
 | `examples/shower_film.rs` | Pours water, mucus and shampoo down skin, prints timings and state hashes, and renders Beauty and Clay |
@@ -372,7 +409,8 @@ Do not use native `f32` in a kernel whose bits matter. WGSL lets each driver flu
 2. **C2 · Clay.** `clay_to_u8` writes `[v, v, v]` after quantization and dithering. Every pixel must satisfy `R == G == B`.
 3. **C3 · Timeline.** `TimelineSchedule::is_clay_frame` selects one complete pass on each frame with no blending.
 4. **C4 · Highlights.** `tonemap_agx` applies a soft shoulder before sRGB encoding. `triangular_dither` reduces banding in gradients.
-5. **C5 · Audio.** Two deterministic passes normalize 48 kHz 24-bit stereo PCM in constant memory. Target RMS is `-17.0 dBFS` with a peak ceiling of `-3.0 dBFS`. The ceiling takes priority, so the built-in 30-second clips measure about `-20 dBFS` RMS.
+5. **C5 · Audio.** Two deterministic passes normalize 48 kHz 24-bit stereo PCM. The CLI streams ambience in constant memory. `audio::ring` returns the full mono buffer. Target RMS is `-17.0 dBFS` with a peak ceiling of `-3.0 dBFS`. The ceiling takes priority, so the built-in 30-second clips measure about `-20 dBFS` RMS.
+6. **C6 · Portable bits.** Take sines, exponentials and powers from `math::portable`, never from the methods of `f32` and `f64`. Those call the C math library, which rounds differently between systems and processors. glibc 2.41 alone returns other bits for 36 inputs of `sinf`, `cosf` and `expf` once a processor has FMA. `cargo clippy` rejects the methods outside tests, along with those of glam that call the same library or round differently on ARM64, such as `Quat::from_rotation_z` and `Quat::normalize`. `f32::min` and `f32::max` may return either zero for `0.0` and `-0.0`. Two test builds that forced one or the other passed every test and gave the same images and sounds.
 
 ## 5. AI Workflow & Orchestration Tips
 

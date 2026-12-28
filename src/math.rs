@@ -4,6 +4,8 @@ use std::cell::Cell;
 
 use glam::{Vec2, Vec3, Vec4};
 
+pub mod portable;
+
 /// A 3D ray with origin and unit direction.
 #[derive(Debug, Clone, Copy)]
 pub struct Ray {
@@ -94,6 +96,34 @@ pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
+/// The smaller of two numbers, or `b` if they are equal or either is NaN. `f32::min` leaves
+/// the sign of a zero to the processor and needs extra instructions to skip a NaN in `b`.
+#[inline]
+pub(crate) fn min(a: f32, b: f32) -> f32 {
+    if a < b {
+        a
+    } else {
+        b
+    }
+}
+
+/// The larger of two numbers, or `b` if they are equal or either is NaN. See [min].
+#[inline]
+pub(crate) fn max(a: f32, b: f32) -> f32 {
+    if a > b {
+        a
+    } else {
+        b
+    }
+}
+
+/// The fifth power, multiplied in a fixed order.
+#[inline]
+pub(crate) fn pow5(x: f32) -> f32 {
+    let square = x * x;
+    square * square * x
+}
+
 /// Sine and cosine for `|x|` up to 2 from their Taylor series. Uses only exactly rounded
 /// operations, so unlike the C math library it returns the same bits on every platform.
 pub(crate) fn sin_cos(x: f64) -> (f64, f64) {
@@ -172,6 +202,7 @@ pub fn value_noise2(p: Vec2) -> f32 {
     lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y)
 }
 
+/// Lattice values at the corners of a 3D cell, in x-first order.
 #[inline]
 const fn corners3([ix, iy, iz]: [i32; 3]) -> [f32; 8] {
     let (jx, jy, jz) = (ix.wrapping_add(1), iy.wrapping_add(1), iz.wrapping_add(1));
@@ -187,18 +218,25 @@ const fn corners3([ix, iy, iz]: [i32; 3]) -> [f32; 8] {
     ]
 }
 
+/// The lattice cell of a finite point and its smoothed offset inside.
 #[inline]
-fn noise3(p: Vec3, corners: impl FnOnce([i32; 3]) -> [f32; 8]) -> f32 {
-    if !p.is_finite() {
-        return 0.0;
-    }
+fn split_cell3(p: Vec3) -> ([i32; 3], Vec3) {
     let (ix, fx) = split_cell(p.x);
     let (iy, fy) = split_cell(p.y);
     let (iz, fz) = split_cell(p.z);
     let f = Vec3::new(fx, fy, fz);
-    let u = f * f * (Vec3::splat(3.0) - 2.0 * f);
+    ([ix, iy, iz], f * f * (Vec3::splat(3.0) - 2.0 * f))
+}
 
-    let [n000, n100, n010, n110, n001, n101, n011, n111] = corners([ix, iy, iz]);
+/// Smooth 3D value noise in [0.0, 1.0].
+// Fbm3Memo::sample repeats these operations in vector lanes. Change both.
+#[inline]
+pub fn value_noise3(p: Vec3) -> f32 {
+    if !p.is_finite() {
+        return 0.0;
+    }
+    let (cell, u) = split_cell3(p);
+    let [n000, n100, n010, n110, n001, n101, n011, n111] = corners3(cell);
 
     let nx00 = lerp(n000, n100, u.x);
     let nx10 = lerp(n010, n110, u.x);
@@ -208,12 +246,6 @@ fn noise3(p: Vec3, corners: impl FnOnce([i32; 3]) -> [f32; 8]) -> f32 {
     let nxy0 = lerp(nx00, nx10, u.y);
     let nxy1 = lerp(nx01, nx11, u.y);
     lerp(nxy0, nxy1, u.z)
-}
-
-/// Smooth 3D value noise in [0.0, 1.0].
-#[inline]
-pub fn value_noise3(p: Vec3) -> f32 {
-    noise3(p, corners3)
 }
 
 /// Sums octaves of noise with halving amplitudes and normalizes the result.
@@ -433,6 +465,66 @@ impl<const OCTAVES: usize> Fbm3Memo<OCTAVES> {
     }
 }
 
+/// A lattice cell and the values at its corners, on the low and the high face along x.
+/// Each face runs through y first and then through z.
+type Faces = ([i32; 3], [Vec4; 2]);
+
+const fn faces(cell: [i32; 3]) -> Faces {
+    let [a, b, c, d, e, f, g, h] = corners3(cell);
+    (cell, [Vec4::new(a, c, e, g), Vec4::new(b, d, f, h)])
+}
+
+/// Hashes the corners of a cell on entering it. Out of line, because most samples stay in
+/// a cell of the memo and inlining this slowed them down.
+#[cold]
+#[inline(never)]
+fn enter(slot: &Cell<Faces>, cell: [i32; 3]) -> [Vec4; 2] {
+    let memo = faces(cell);
+    slot.set(memo);
+    memo.1
+}
+
+/// The 3D counterpart of [Fbm2Memo], with `SLOTS` lattice cells per octave. One is enough
+/// for neighbouring samples on a sheet. More keep the cells along one ray for the next.
+pub(crate) struct Fbm3Slots<const OCTAVES: usize, const SLOTS: usize>(
+    [[Cell<Faces>; SLOTS]; OCTAVES],
+);
+
+impl<const OCTAVES: usize, const SLOTS: usize> Fbm3Slots<OCTAVES, SLOTS> {
+    pub(crate) const fn new() -> Self {
+        Self([const { [const { Cell::new(faces([0; 3])) }; SLOTS] }; OCTAVES])
+    }
+
+    #[inline]
+    fn faces(&self, octave: usize, cell: [i32; 3]) -> [Vec4; 2] {
+        // Consecutive cells along any axis use different slots.
+        let [x, y, z] = cell.map(|axis| axis as u32);
+        let place = x
+            .wrapping_add(y.wrapping_mul(5))
+            .wrapping_add(z.wrapping_mul(23));
+        let slot = &self.0[octave][place as usize % SLOTS];
+        let (last, values) = slot.get();
+        if last == cell {
+            return values;
+        }
+        enter(slot, cell)
+    }
+
+    #[inline]
+    pub(crate) fn sample(&self, p: Vec3) -> f32 {
+        let noise = |octave: usize, p: &Vec3| {
+            if !p.is_finite() {
+                return 0.0;
+            }
+            let (cell, u) = split_cell3(*p);
+            let [low, high] = self.faces(octave, cell);
+            let [a, b, c, d] = (low + (high - low) * u.x).to_array();
+            lerp(lerp(a, b, u.y), lerp(c, d, u.y), u.z)
+        };
+        fbm(p, OCTAVES, noise, next_octave3)
+    }
+}
+
 /// Structure-of-Arrays (SoA) 3D vector buffer for cache-friendly physics kernels.
 #[derive(Debug, Clone, Default)]
 pub struct Vec3SoA {
@@ -594,6 +686,61 @@ mod tests {
             }
         }
         assert_eq!(hash, 0x9dde_133f_3d9c_dd4d);
+    }
+
+    #[test]
+    fn minimum_and_maximum_have_one_answer_for_zeros_and_nan() {
+        let numbers = [f32::NEG_INFINITY, -1.5, -0.0, 0.0, 2.0, f32::INFINITY];
+        for a in numbers.into_iter().chain([f32::NAN]) {
+            for b in numbers {
+                // Comparing values ignores the sign of a zero, which the standard leaves open.
+                assert_eq!((min(a, b), max(a, b)), (a.min(b), a.max(b)), "{a} {b}");
+            }
+        }
+        for (a, b) in [(0.0_f32, -0.0_f32), (-0.0, 0.0)] {
+            assert_eq!(min(a, b).to_bits(), b.to_bits());
+            assert_eq!(max(a, b).to_bits(), b.to_bits());
+        }
+        assert!(min(1.0, f32::NAN).is_nan() && max(1.0, f32::NAN).is_nan());
+    }
+
+    #[test]
+    fn cached_3d_cells_never_change_the_noise_bits() {
+        let (single, many) = (Fbm3Slots::<2, 1>::new(), Fbm3Slots::<4, 64>::new());
+        let check = |p: Vec3| {
+            assert_eq!(single.sample(p).to_bits(), fbm3(p, 2).to_bits(), "{p}");
+            assert_eq!(many.sample(p).to_bits(), fbm3(p, 4).to_bits(), "{p}");
+        };
+        // March along rays and compare each step with a second point nearby.
+        for ray in 0..60 {
+            let dir = Vec3::new(hash3(ray, 0, 0), hash3(ray, 1, 0), hash3(ray, 2, 0)) - 0.5;
+            for step in 0..60 {
+                let p = dir * (step as f32 * 0.4 - 3.0);
+                check(p);
+                check(p + Vec3::new(0.08, 0.02, -0.03));
+            }
+        }
+        // These cells share a slot: 64 apart along X, or 5 along X against 1 along Y.
+        for i in 0..200 {
+            let x = i as f32 * 0.31;
+            check(Vec3::new(x, 0.2, 0.7));
+            check(Vec3::new(x + 64.0, 0.2, 0.7));
+            check(Vec3::new(x - 5.0, 1.2, 0.7));
+            check(Vec3::new(x - 23.0, 0.2, -0.3));
+        }
+        for v in [
+            f32::MAX,
+            -f32::MAX,
+            3e9,
+            -3e9,
+            WHOLE,
+            f32::NAN,
+            f32::INFINITY,
+            -0.0,
+        ] {
+            check(Vec3::splat(v));
+            check(Vec3::new(0.3, v, -1.4));
+        }
     }
 
     #[test]

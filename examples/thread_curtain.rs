@@ -14,7 +14,7 @@ use symplect3d::camera::Camera;
 use symplect3d::field::WindField;
 use symplect3d::glam::Vec3;
 use symplect3d::material::{weathered_concrete, LightingRig, Material};
-use symplect3d::math::{hash3, Ray};
+use symplect3d::math::{hash3, portable::tan, Ray};
 use symplect3d::qa::QaReport;
 use symplect3d::render::{try_render_dual, RenderConfig, Scene};
 use symplect3d::sdf::{sd_capsule, sd_sphere, sphere_trace, CapsuleTree, Hit, SdfSample};
@@ -74,7 +74,7 @@ struct Curtain {
 impl Curtain {
     fn new(bundles: &[Strands], height: u32) -> Self {
         // Draw finer fibers one pixel wide, or most rays would miss them.
-        let pixel = 2.0 * EYE.z * (0.5 * FIELD_OF_VIEW).to_radians().tan() / height as f32;
+        let pixel = 2.0 * EYE.z * tan((0.5 * FIELD_OF_VIEW).to_radians()) / height as f32;
         let trees = bundles.iter().map(|strands| {
             let segments: Vec<_> = strands.segments().collect();
             CapsuleTree::new(&segments, 0.5 * strands.fiber().diameter.max(pixel))

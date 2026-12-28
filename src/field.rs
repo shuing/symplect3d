@@ -4,7 +4,8 @@
 use glam::{Vec2, Vec3};
 
 use crate::backend::{ComputeBackend, CpuRayonBackend};
-use crate::math::{fbm2, fbm3, smoothstep, Fbm3Memo, Vec3SoA};
+use crate::math::portable::{cos, sin};
+use crate::math::{fbm2, fbm3, smoothstep, Fbm3Memo, Fbm3Slots, Vec3SoA};
 
 /// Time-evolving 3D wind velocity field with synoptic drift and turbulent gusts.
 #[derive(Debug, Clone, Copy)]
@@ -36,7 +37,7 @@ impl WindField {
         // One memo per velocity component on each worker. Corners depend only on
         // integer coordinates, so they can be shared across frames and wind fields.
         thread_local! {
-            static NOISE: [Fbm3Memo<2>; 3] = const { [const { Fbm3Memo::new() }; 3] };
+            static NOISE: [Fbm3Slots<2, 1>; 3] = const { [const { Fbm3Slots::new() }; 3] };
         }
         self.sampler(t, |c, p| NOISE.with(|memo| memo[c].sample(p)))
     }
@@ -45,8 +46,7 @@ impl WindField {
     #[inline]
     pub(crate) fn frozen(self, t: f32) -> FrozenWind {
         let phase = t * self.gust_frequency_hz * std::f32::consts::TAU;
-        let gust =
-            0.55 * phase.sin() + 0.30 * (phase * 1.73 + 1.1).sin() + 0.15 * (phase * 3.1).cos();
+        let gust = 0.55 * sin(phase) + 0.30 * sin(phase * 1.73 + 1.1) + 0.15 * cos(phase * 3.1);
         let dir = self.base_velocity.normalize_or_zero();
         FrozenWind {
             velocity: self.base_velocity + dir * (gust * self.gust_amplitude),
@@ -119,7 +119,7 @@ impl Swell {
     #[inline]
     fn sine(&self, xz: Vec2) -> f32 {
         // Folding the wave number into the direction changes the rounding.
-        (xz.dot(self.direction) * self.wave_number - self.phase_offset).sin()
+        sin(xz.dot(self.direction) * self.wave_number - self.phase_offset)
     }
 }
 
@@ -269,6 +269,23 @@ impl CloudField {
     pub(crate) fn density_near(&self, p: Vec3, wind: &WindField, t: f32, memo: &CloudMemo) -> f32 {
         let CloudMemo { body, detail } = memo;
         self.density_from(p, wind, t, |q| body.sample(q), |q| detail.sample(q))
+    }
+
+    /// Fix the time in seconds for many points along neighbouring rays. This gives the
+    /// same bits as [Self::density] for any query order, but reuses lattice corners.
+    pub fn at_time(self, wind: &WindField, t: f32) -> impl Fn(Vec3) -> f32 + Send + Sync {
+        // Corners depend only on integer coordinates, so each worker can keep them
+        // across rays, frames and cloud fields.
+        thread_local! {
+            static BODY: Fbm3Slots<4, 64> = const { Fbm3Slots::new() };
+            static DETAIL: Fbm3Slots<2, 64> = const { Fbm3Slots::new() };
+        }
+        let wind = *wind;
+        move |p| {
+            let body = |p| BODY.with(|memo| memo.sample(p));
+            let detail = |p| DETAIL.with(|memo| memo.sample(p));
+            self.density_from(p, &wind, t, body, detail)
+        }
     }
 
     #[inline]
@@ -585,6 +602,8 @@ mod tests {
                 assert_eq!(actual.to_bits(), expected.to_bits(), "{p}, {coverage}");
                 let near = cloud.density_near(p, &wind, t, &memo);
                 assert_eq!(near.to_bits(), expected.to_bits(), "{p}, {coverage}");
+                let shared = cloud.at_time(&wind, t)(p);
+                assert_eq!(shared.to_bits(), expected.to_bits(), "{p}, {coverage}");
                 if actual > 0.0 {
                     filled += 1;
                 } else {
@@ -619,12 +638,12 @@ mod tests {
                     // Original pointwise formulas, independent of the prepared state.
                     let d = direction.normalize_or_zero();
                     let k = std::f32::consts::TAU / wavelength.max(0.1);
-                    let first = (xz.dot(d) * k - t * field.speed * k).sin();
+                    let first = sin(xz.dot(d) * k - t * field.speed * k);
                     let second = xz
                         .dot(Vec2::new(d.x * 0.85 - d.y * 0.52, d.x * 0.52 + d.y * 0.85))
                         * (k * 1.65)
                         - t * field.speed * k * 1.25;
-                    let swell = amplitude * (0.65 * first + 0.25 * second.sin());
+                    let swell = amplitude * (0.65 * first + 0.25 * sin(second));
                     let ripple = (fbm2(xz * 1.4 - d * (t * 0.6), 3) - 0.5) * amplitude * 0.35;
                     let crest = smoothstep(0.35, 0.92, first * 0.5 + 0.5);
                     let noise = fbm2(xz * 3.8 - d * (t * 0.45), 3);

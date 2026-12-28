@@ -9,7 +9,8 @@ use glam::{Vec2, Vec3, Vec3Swizzles, Vec4};
 use crate::camera::{Camera, OrbitTrajectory};
 use crate::field::{CloudField, CloudMemo, WindField};
 use crate::material::{weathered_concrete, weathered_steel, LightingRig, Material};
-use crate::math::{lerp, smoothstep, Aabb, Ray};
+use crate::math::portable::{exp, sin};
+use crate::math::{lerp, max, min, smoothstep, Aabb, Ray};
 use crate::render::{RenderConfig, Scene, SceneFrame};
 use crate::sdf::{
     sd_box, sd_capsule, sd_cylinder_y, sd_tapered_cylinder_y, sd_torus_y, soft_shadow,
@@ -67,7 +68,7 @@ fn box_bound(p: Vec3, half: Vec3) -> f32 {
 // All four pin cores and skirts fit within 8 cm of the row axis in Y and Z.
 #[inline]
 fn pin_row_bound(row: Vec3) -> f32 {
-    row.y.abs().max(row.z.abs()) - (0.08 + BOUND_MARGIN)
+    max(row.y.abs(), row.z.abs()) - (0.08 + BOUND_MARGIN)
 }
 
 #[inline]
@@ -77,7 +78,7 @@ fn pin_row_distance(row: Vec3) -> f32 {
         let ip = Vec3::new(row.x - ix, row.y, row.z);
         let core = sd_cylinder_y(ip, 0.042, 0.08);
         let skirt = sd_torus_y(ip - Vec3::Y * 0.02, 0.052, 0.016);
-        dist = dist.min(core.min(skirt));
+        dist = min(dist, min(core, skirt));
     }
     dist
 }
@@ -319,7 +320,7 @@ impl SunsetPoleCloudsScene {
     }
 
     fn wire_sway(&self, time_sec: f32) -> f32 {
-        (time_sec * 2.1).sin() * 0.09 * self.wind.gust_envelope(time_sec)
+        sin(time_sec * 2.1) * 0.09 * self.wind.gust_envelope(time_sec)
     }
 }
 
@@ -387,7 +388,7 @@ impl PoleGeometry {
                     0.018,
                 );
                 let row = p - Vec3::new(0.0, arm_y + 0.12, 0.14);
-                SdfSample::new(d_arm.min(b_l.min(b_r)), SURF_STEEL)
+                SdfSample::new(min(d_arm, min(b_l, b_r)), SURF_STEEL)
                     .union_bounded(pin_row_bound(row), || {
                         SdfSample::new(pin_row_distance(row), SURF_INSULATOR)
                     })
@@ -404,7 +405,7 @@ impl PoleGeometry {
                 p - Vec3::new(-0.16, 6.55, 0.02),
                 Vec3::new(0.16, 0.08, 0.08),
             );
-            SdfSample::new(body.min(cap), SURF_TRANSFORMER)
+            SdfSample::new(min(body, cap), SURF_TRANSFORMER)
                 .union(SdfSample::new(bracket, SURF_STEEL))
         });
 
@@ -457,10 +458,10 @@ impl SunsetPoleCloudsScene {
                 let d = density(p, on_ray);
                 if d > 0.002 {
                     let d_sun = density(p + self.lighting.sun_dir * 4.5, sunward);
-                    let beer = (-d_sun * 2.4).exp();
+                    let beer = exp(-d_sun * 2.4);
                     let warm_lit = self.lighting.sun_color * (0.55 * beer * phase);
                     let cool_shadow = Vec3::new(0.11, 0.16, 0.34) * (1.0 - beer * 0.6);
-                    let attenuation = (-d * dt * 0.18).exp();
+                    let attenuation = exp(-d * dt * 0.18);
                     let scatter = (warm_lit + cool_shadow) * (1.0 - attenuation);
                     light_acc += trans * scatter;
                     trans *= attenuation;

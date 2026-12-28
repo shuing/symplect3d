@@ -12,6 +12,7 @@ use symplect3d::camera::Camera;
 use symplect3d::film::{Drains, Film, FilmStep, Liquid};
 use symplect3d::glam::{Vec2, Vec3};
 use symplect3d::material::{LightingRig, Material};
+use symplect3d::math::portable::{exp, sin};
 use symplect3d::math::{fbm2, smoothstep, Aabb, Ray};
 use symplect3d::qa::QaReport;
 use symplect3d::render::{try_render_dual, RenderConfig, Scene};
@@ -36,8 +37,8 @@ const LIQUIDS: [(&str, Liquid, [f32; 3], f32); 3] = [
 /// Bumps and creases of the skin in m, the same for every strip.
 fn relief(p: Vec2) -> f32 {
     let bump = |x: f32, y: f32, r: f32| {
-        let d = p.distance_squared(Vec2::new(x, y)) / (r * r);
-        (1.0 - d).max(0.0).powi(2)
+        let height = (1.0 - p.distance_squared(Vec2::new(x, y)) / (r * r)).max(0.0);
+        height * height
     };
     let moles = 1.6 * bump(0.017, 0.043, 0.0065) + 1.2 * bump(0.026, 0.024, 0.005);
     1e-3 * (moles + 1.2 * bump(0.008, 0.021, 0.0045) + 0.5 * fbm2(p * 160.0, 3))
@@ -133,12 +134,10 @@ impl Scene for Strips {
             shadow,
             ao: 1.0,
         };
-        let path = (Vec3::from(absorption) * -2.5 * depth)
-            .to_array()
-            .map(f32::exp);
+        let path = (Vec3::from(absorption) * -2.5 * depth).to_array().map(exp);
         let below = self.skin.shade(light, -ray.dir, &point) * Vec3::from(path);
         // Milky liquids scatter light themselves.
-        let cover = milk * (1.0 - (-2500.0 * depth).exp());
+        let cover = milk * (1.0 - exp(-2500.0 * depth));
         let body = Material {
             albedo: Vec3::from(path) * 0.85,
             roughness: 1.0,
@@ -185,7 +184,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut times = Vec::new();
         for frame in 0..frames {
             // Two jets sway a little and pour for the first second.
-            let sway = 0.002 * (frame as f32 * 0.4).sin();
+            let sway = 0.002 * sin(frame as f32 * 0.4);
             let open = if frame < 30 { 0.022 } else { 0.0 };
             let jets = |p: Vec2| {
                 let near = |x: f32, y: f32| {

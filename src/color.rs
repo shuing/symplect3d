@@ -3,7 +3,7 @@
 
 use glam::Vec3;
 
-use crate::math::hash_u32;
+use crate::math::{hash_u32, portable::powf};
 
 /// AgX-inspired filmic tone mapper operating on linear Rec.709 scene-referred RGB.
 /// Desaturates extreme highlights smoothly to prevent harsh channel clipping.
@@ -39,7 +39,7 @@ pub fn linear_to_srgb_channel(x: f32) -> f32 {
     if x <= 0.0031308 {
         12.92 * x
     } else {
-        1.055 * x.powf(1.0 / 2.4) - 0.055
+        1.055 * powf(x, 1.0 / 2.4) - 0.055
     }
 }
 
