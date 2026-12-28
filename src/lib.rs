@@ -38,6 +38,7 @@ pub mod math;
 mod output;
 pub mod qa;
 pub mod render;
+pub mod rigid;
 pub mod scenes;
 pub mod sdf;
 pub mod shishi_odoshi;
