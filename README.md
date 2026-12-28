@@ -24,7 +24,7 @@ Rust and Cargo **1.85+** (Edition 2021) build the library and CLI. Optional tool
 | Rust / Cargo | `rustc 1.85.1` / `cargo 1.85.1` |
 | FFmpeg / FFprobe | `ffmpeg 7.1.6` / `ffprobe 7.1.6` |
 | Python / OpenCV / NumPy | `Python 3.13.5` / `OpenCV 5.1.0` (`opencv-python-headless 5.1.0.95`) / `NumPy 2.5.5` |
-| `CARGO_BUILD_JOBS=2 cargo test` | **186 passed, 0 failed** · 136 library + 29 integration + 1 example + 20 documentation · 0 compiler warnings |
+| `CARGO_BUILD_JOBS=2 cargo test` | **187 passed, 0 failed** · 137 library + 29 integration + 1 example + 20 documentation · 0 compiler warnings |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` (Clippy, rustdoc) |
 | `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py` | **11 passed, 0 failed** |
 | `cargo test --features wgpu --test gpu` | **11 passed, 0 failed** · lavapipe and llvmpipe, no hardware GPU |

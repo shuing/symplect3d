@@ -4,6 +4,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+### Changed
+
+- `sunset_pole_clouds` evaluates the density of its clouds at four steps of a ray together, in vector lanes. Compared with v0.1.2, median CPU time fell 19–25% at 640×360 with 1, 2 and 4 Rayon workers on an Apple M3 Pro. Rendered output is unchanged from v0.1.0.
+
 ## [0.1.2] - 2026-12-28
 
 Syncs the verified local sprint commits 560bfee, 4eb3ca2, a4df976, df98e10, 1f55880, 395f854 and a9afe8b onto v0.1.1, which merged pull requests #6, #7, #9, #10, #11, #12, #15, #17 and #18. Both built-in scenes still match v0.1.1 byte for byte.
