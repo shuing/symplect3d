@@ -326,7 +326,7 @@ fn closest(a0: Vec3, a1: Vec3, b0: Vec3, b1: Vec3) -> (f32, f32) {
 ///
 /// let wire = Strands::new(1, 11, Fiber::NYLON, |_| 0.2, |_, s| Vec3::X * s)?;
 /// let mut twist = Twist::new(&wire, 0.4)?;
-/// twist.turn(0, 3.0);
+/// twist.turn(0, 3.0).unwrap();
 /// let torsion = Fiber::NYLON.bending_rigidity / 1.4;
 /// assert!((twist.torque(0) - torsion * 3.0 / 0.2).abs() < 1e-3 * twist.torque(0));
 /// # Ok::<(), &'static str>(())
@@ -392,11 +392,14 @@ impl Twist {
     }
 
     /// Turns the tip frame against the root frame by `angle` radians, right-handed about
-    /// the direction from root to tip. A released tip is held again first. Panics outside
-    /// the bundle or if the angle is not finite.
-    pub fn turn(&mut self, strand: usize, angle: f32) {
-        assert!(angle.is_finite(), "angle must be finite");
+    /// the direction from root to tip. A released tip is held again first. An angle that is
+    /// not finite, or that would make the total twist overflow, is an error and changes
+    /// nothing. Panics outside the bundle.
+    pub fn turn(&mut self, strand: usize, angle: f32) -> Result<(), &'static str> {
         let ends = &mut self.ends[strand];
+        if !(ends.angle + angle).is_finite() {
+            return Err("twist angle must be finite");
+        }
         ends.held = true;
         let (sin, cos) = (portable::sin(angle), portable::cos(angle));
         let [_, tangent] = ends.tangent;
@@ -404,6 +407,7 @@ impl Twist {
         ends.director[1] = director * cos + tangent.cross(director) * sin;
         ends.angle += angle;
         ends.measured = wrap(f64::from(ends.measured) + f64::from(angle));
+        Ok(())
     }
 
     /// Lets the tip spin freely, which takes all twist and torque out of the strand.
@@ -726,7 +730,7 @@ mod tests {
             0.0,
         )
         .unwrap();
-        twist.turn(0, 2.0);
+        twist.turn(0, 2.0).unwrap();
         let mut force = vec![Vec3::ZERO; 9];
         twist.clone().force(0, &points, &mut force).unwrap();
         let exact: Vec<DVec3> = points.iter().map(|p| p.as_dvec3()).collect();

@@ -204,7 +204,7 @@ fn a_twisted_taut_rod_has_the_torque_of_a_uniform_torsion_bar() {
             .set(node, straight(node as f32 * length / 40.0));
     }
     let mut twist = Twist::new(&rod, poisson).unwrap();
-    twist.turn(0, turn);
+    twist.turn(0, turn).unwrap();
     let step = StrandStep {
         gravity: Vec3::ZERO,
         // The explicit torque would keep a whirl alive with long substeps.
@@ -291,7 +291,9 @@ fn deflection(factor: f32, segments: usize, substeps: u32) -> f32 {
     }
     let mut twist = Twist::new(&rod, 0.0).unwrap();
     let torque = factor * 2.0 * (fiber.bending_rigidity * tension).sqrt();
-    twist.turn(0, torque * length / fiber.bending_rigidity);
+    twist
+        .turn(0, torque * length / fiber.bending_rigidity)
+        .unwrap();
     let step = StrandStep {
         dt: 0.25,
         substeps,
@@ -339,7 +341,7 @@ fn a_slackened_twisted_thread_loops_instead_of_passing_through_itself() {
     }
     let mut twist = Twist::new(&rod, 0.35).unwrap();
     let turn = 16.0;
-    twist.turn(0, turn);
+    twist.turn(0, turn).unwrap();
     // Bring the ends together by 30% in 1.5 s, then wait 0.5 s.
     for node in [63, 64] {
         rod.velocities.set(node, Vec3::X * (-0.2 * length));
@@ -551,7 +553,7 @@ fn heap(count: usize, backend: &CpuRayonBackend) -> u64 {
     let mut strands = Strands::new(count, 21, Fiber::COTTON, |_| 0.04, place).unwrap();
     let mut twist = Twist::new(&strands, 0.4).unwrap();
     for strand in 0..count {
-        twist.turn(strand, 4.0);
+        twist.turn(strand, 4.0).unwrap();
     }
     let floor = |p: Vec3| SdfSample::new(p.y, 0);
     let wind = |p: Vec3| Vec3::new(0.3, 0.0, p.x);
@@ -591,7 +593,10 @@ fn invalid_input_leaves_strands_and_twist_unchanged() {
     }
     let mut other = Twist::new(&new(2), 0.3).unwrap();
     let mut twist = Twist::new(&strands, 0.3).unwrap();
-    twist.turn(0, 1.0);
+    twist.turn(0, 1.0).unwrap();
+    for bad in [f32::NAN, f32::INFINITY] {
+        assert!(twist.turn(0, bad).is_err());
+    }
     let before = strands.state_hash();
     let step = StrandStep::default();
     assert!(strands
