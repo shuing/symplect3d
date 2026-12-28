@@ -8,7 +8,8 @@ use symplect3d::camera::Camera;
 use symplect3d::field::{ParticleField, WindField};
 use symplect3d::math::Ray;
 use symplect3d::render::{
-    sample_offset, try_render_dual, DualRenderOutput, RenderConfig, SampleId, Scene, SceneFrame,
+    hash_geometry, sample_offset, try_render_dual, try_render_with, DualRenderOutput, ImageBuffer,
+    Region, RenderConfig, RenderOptions, SampleId, Scene, SceneFrame,
 };
 use symplect3d::scenes::BuiltinScene;
 use symplect3d::sdf::Hit;
@@ -633,4 +634,120 @@ fn samples_of_a_pixel_are_shaded_in_order_on_one_thread() {
             assert!(expected.eq(pixel.iter().copied()));
         }
     }
+}
+
+/// The pixels of `region` cut out of a full frame.
+fn crop(full: &DualRenderOutput, region: Region) -> DualRenderOutput {
+    let width = full.beauty.width as usize;
+    let rows = region.y..region.y + region.height;
+    let geometry: Vec<_> = rows
+        .clone()
+        .flat_map(|y| {
+            let start = y as usize * width + region.x as usize;
+            full.geometry[start..start + region.width as usize].to_vec()
+        })
+        .collect();
+    let rgb = |image: &ImageBuffer| ImageBuffer {
+        width: region.width,
+        height: region.height,
+        rgb: rows
+            .clone()
+            .flat_map(|y| {
+                let start = (y as usize * width + region.x as usize) * 3;
+                image.rgb[start..start + region.width as usize * 3].to_vec()
+            })
+            .collect(),
+    };
+    DualRenderOutput {
+        beauty: rgb(&full.beauty),
+        clay: rgb(&full.clay),
+        geometry_hash: hash_geometry(&geometry),
+        geometry,
+    }
+}
+
+#[test]
+fn regions_of_both_scenes_match_the_full_frame_bit_for_bit() {
+    for scene in BuiltinScene::all().iter().map(BuiltinScene::build) {
+        for samples in [1, 4, 5] {
+            let cfg = RenderConfig {
+                width: 32,
+                height: 18,
+                samples,
+                ..CFG
+            };
+            let full = try_render_dual(scene.as_ref(), &CpuRayonBackend, cfg).unwrap();
+            // The four corners and the middle.
+            for (x, y) in [(0, 0), (23, 0), (0, 11), (23, 11), (11, 5)] {
+                let region = Region {
+                    x,
+                    y,
+                    width: 9,
+                    height: 7,
+                };
+                let options = RenderOptions::default().region(region);
+                let part = try_render_with(scene.as_ref(), &CpuRayonBackend, cfg, options).unwrap();
+                assert_eq!((part.beauty.width, part.beauty.height), (9, 7));
+                assert_same_output(&part, &crop(&full, region));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_region_passes_the_ids_of_the_full_frame() {
+    let cfg = RenderConfig {
+        width: 18,
+        height: 9,
+        samples: 2,
+        ..CFG
+    };
+    let region = Region {
+        x: 11,
+        y: 4,
+        width: 7,
+        height: 5,
+    };
+    let probe = IdProbe::default();
+    let options = RenderOptions::default().region(region);
+    try_render_with(&probe, &CpuRayonBackend, cfg, options).unwrap();
+    let mut ids: Vec<_> = probe.shaded.into_inner().unwrap();
+    ids.sort_by_key(|(id, _)| (id.y, id.x, id.sample));
+    let expected = (4..9).flat_map(|y| {
+        (11..18).flat_map(move |x| (0..2).map(move |sample| SampleId { x, y, sample }))
+    });
+    assert!(expected.eq(ids.into_iter().map(|(id, _)| id)));
+}
+
+#[test]
+fn empty_and_outside_regions_are_rejected_before_preparation() {
+    let scene = FrameProbe::default();
+    let cfg = RenderConfig {
+        width: 8,
+        height: 6,
+        ..CFG
+    };
+    let region = |x, y, width, height| Region {
+        x,
+        y,
+        width,
+        height,
+    };
+    for bad in [
+        region(0, 0, 0, 1),
+        region(0, 0, 1, 0),
+        region(8, 0, 1, 1),
+        region(0, 6, 1, 1),
+        region(1, 0, 8, 1),
+        region(0, 1, 1, 6),
+        region(u32::MAX, 0, 2, 1),
+        region(0, 1, 1, u32::MAX),
+    ] {
+        let options = RenderOptions::default().region(bad);
+        let error = try_render_with(&scene, &CpuRayonBackend, cfg, options).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{bad:?}");
+    }
+    assert_eq!(scene.preparations.load(Ordering::Relaxed), 0);
+    let options = RenderOptions::default().region(region(7, 5, 1, 1));
+    try_render_with(&scene, &CpuRayonBackend, cfg, options).unwrap();
 }

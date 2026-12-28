@@ -151,6 +151,49 @@ pub struct RenderConfig {
 /// Limit of the precision of f32 sample indices.
 const MAX_SAMPLES: u32 = 1 << 24;
 
+/// Part of a frame in pixels, counted from the upper left corner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Region {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Optional parts of a render. The default renders the whole frame at one moment.
+#[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
+pub struct RenderOptions {
+    /// Render only this part of the frame. The buffers and [DualRenderOutput::geometry_hash]
+    /// are those of the region. Each pixel has the bits that it has in the whole frame.
+    /// [RenderConfig::width] and [RenderConfig::height] still describe the whole frame and
+    /// must be within its size limits.
+    pub region: Option<Region>,
+}
+
+impl RenderOptions {
+    /// Sets [Self::region].
+    pub fn region(mut self, region: Region) -> Self {
+        self.region = Some(region);
+        self
+    }
+
+    /// Checks `cfg` and the options that depend on it, without a scene. [try_render_with]
+    /// does the same before it does anything else.
+    pub fn validate(&self, cfg: &RenderConfig) -> io::Result<()> {
+        cfg.validate()?;
+        if let Some(r) = self.region {
+            let fits = |start: u32, size: u32, full: u32| {
+                size > 0 && start.checked_add(size).is_some_and(|end| end <= full)
+            };
+            if !fits(r.x, r.width, cfg.width) || !fits(r.y, r.height, cfg.height) {
+                return Err(invalid("region is empty or reaches beyond the frame"));
+            }
+        }
+        Ok(())
+    }
+}
+
 fn invalid(msg: &'static str) -> io::Error {
     io::Error::new(ErrorKind::InvalidInput, msg)
 }
@@ -346,15 +389,32 @@ pub fn try_render_dual<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
     backend: &B,
     cfg: RenderConfig,
 ) -> io::Result<DualRenderOutput> {
-    cfg.validate()?;
+    try_render_with(scene, backend, cfg, RenderOptions::default())
+}
+
+/// Like [try_render_dual], with [RenderOptions]. Invalid options return
+/// [ErrorKind::InvalidInput] before the scene is called.
+pub fn try_render_with<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
+    scene: &S,
+    backend: &B,
+    cfg: RenderConfig,
+    options: RenderOptions,
+) -> io::Result<DualRenderOutput> {
+    options.validate(&cfg)?;
+    let region = options.region.unwrap_or(Region {
+        x: 0,
+        y: 0,
+        width: cfg.width,
+        height: cfg.height,
+    });
     let frame = scene.prepare_frame(cfg)?;
     let cam = scene.camera(cfg.time_sec());
     let offsets: Vec<_> = (0..cfg.samples).map(|s| subpixel(s, cfg.samples)).collect();
     let inv_spp = 1.0 / f64::from(cfg.samples);
-    let w = cfg.width as usize;
-    let mut beauty = ImageBuffer::try_new(cfg.width, cfg.height)?;
-    let mut clay = ImageBuffer::try_new(cfg.width, cfg.height)?;
-    let mut geometry = vec![PixelGeometry::default(); w * cfg.height as usize];
+    let w = region.width as usize;
+    let mut beauty = ImageBuffer::try_new(region.width, region.height)?;
+    let mut clay = ImageBuffer::try_new(region.width, region.height)?;
+    let mut geometry = vec![PixelGeometry::default(); w * region.height as usize];
 
     let mut rows: Vec<_> = beauty
         .rgb
@@ -363,15 +423,16 @@ pub fn try_render_dual<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
         .zip(geometry.chunks_exact_mut(w))
         .collect();
     backend.try_for_each_mut(&mut rows, |y, ((beauty_row, clay_row), geo_row)| {
-        let py = y as u32;
-        let mut samples =
-            (0..cfg.width).flat_map(|px| (0..).zip(&offsets).map(move |(s, &o)| (px, s, o)));
+        // Rays, ids and dither use the pixel numbers of the whole frame.
+        let py = region.y + y as u32;
+        let mut samples = (region.x..region.x + region.width)
+            .flat_map(|px| (0..).zip(&offsets).map(move |(s, &o)| (px, s, o)));
         let mut rays = Vec::with_capacity(BATCH);
         let mut ids = Vec::with_capacity(BATCH);
         let mut hits = [None; BATCH];
         let mut next = 0;
         for (x, geo) in geo_row.iter_mut().enumerate() {
-            let px = x as u32;
+            let px = region.x + x as u32;
             // A long run of bright, finite f32 samples must not overflow the average.
             let mut beauty_acc = DVec3::ZERO;
             let mut clay_acc = 0.0f64;

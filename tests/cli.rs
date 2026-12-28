@@ -59,6 +59,7 @@ fn help_version_info_and_scene_list() {
         (vec!["render", "--help"], "timeline"),
         (vec!["audio", "-h"], "--duration"),
         (vec!["render", "--scene", "pole", "--help"], "EXIT CODES"),
+        (vec!["--help"], "--region <X,Y,W,H>"),
         (vec!["--version"], env!("CARGO_PKG_VERSION")),
         (vec!["info"], "CUDA required  : false"),
         (vec!["info"], "GPU adapters   : "),
@@ -442,4 +443,55 @@ fn a_report_can_be_discarded() {
     let dir = Scratch::new();
     let line = "render --pass beauty --width 8 --height 4 --out . --qa-json NUL";
     dir.run(&line.split(' ').collect::<Vec<_>>(), 0);
+}
+
+fn decode(bytes: &[u8]) -> (usize, usize, Vec<u8>) {
+    let mut reader = png::Decoder::new(bytes).read_info().unwrap();
+    let mut rgb = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut rgb).unwrap();
+    (info.width as usize, info.height as usize, rgb)
+}
+
+#[test]
+fn a_region_is_the_same_part_of_the_full_render() {
+    let dir = Scratch::new();
+    let line = "render --width 16 --height 9 --samples 4 --frame 7";
+    let full: Vec<_> = line.split(' ').chain(["--out", "full"]).collect();
+    dir.run(&full, 0);
+    let part = line
+        .split(' ')
+        .chain(["--out", "part", "--region", "5,2,11,7"]);
+    dir.run(&part.collect::<Vec<_>>(), 0);
+    for name in ["beauty_0007.png", "clay_0007.png"] {
+        let (width, _, full) = decode(&dir.read(&format!("full/{name}")));
+        let (w, h, part) = decode(&dir.read(&format!("part/{name}")));
+        assert_eq!((w, h), (11, 7));
+        for (y, row) in part.chunks_exact(11 * 3).enumerate() {
+            let start = ((y + 2) * width + 5) * 3;
+            assert_eq!(row, &full[start..start + 11 * 3], "{name}, row {y}");
+        }
+    }
+}
+
+#[test]
+fn invalid_regions_exit_with_2_and_write_nothing() {
+    let dir = Scratch::new();
+    for region in [
+        "0,0,0,1",
+        "0,0,1,0",
+        "640,0,1,1",
+        "0,360,1,1",
+        "1,0,640,1",
+        "4294967295,0,2,1",
+        "0,0,1",
+        "0,0,1,1,1",
+        "0,0,1,x",
+        "-1,0,1,1",
+        "0, 0,1,1",
+        "",
+    ] {
+        let args = ["render", "--region", region, "--qa-json", "r/qa.json"];
+        dir.run(&args, 2);
+    }
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
 }

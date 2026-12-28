@@ -14,7 +14,8 @@ use symplect3d::audio::{audio_frame_count, synthesize_wav};
 use symplect3d::backend::{ComputeBackend, CpuRayonBackend};
 use symplect3d::qa::QaReport;
 use symplect3d::render::{
-    try_compose_split, try_render_dual, ImageBuffer, RenderConfig, RenderPass, TimelineSchedule,
+    try_compose_split, try_render_with, ImageBuffer, Region, RenderConfig, RenderOptions,
+    RenderPass, TimelineSchedule,
 };
 use symplect3d::scenes::BuiltinScene;
 
@@ -48,6 +49,7 @@ RENDER OPTIONS:
                        with Clay at [8, 13) and [21, 25) seconds, otherwise Beauty
   --width <px>         Width (default 640, max 32768 per side and 67108864 pixels)
   --height <px>        Height (default 360)
+  --region <X,Y,W,H>   Render only W x H pixels from column X and row Y of the frame
   --frame <n>          Starting frame index (default 0)
   --frames <count>     Consecutive frames (default 1)
   --fps <n>            Frames per second (default 30)
@@ -166,6 +168,19 @@ fn parse_uint(flag: &str, value: &str) -> io::Result<u32> {
     value
         .parse()
         .map_err(|_| invalid(format!("{flag} expects an unsigned integer, got {value:?}")))
+}
+
+fn parse_region(value: &str) -> io::Result<Region> {
+    let numbers: Result<Vec<u32>, _> = value.split(',').map(str::parse).collect();
+    match numbers.as_deref() {
+        Ok(&[x, y, width, height]) => Ok(Region {
+            x,
+            y,
+            width,
+            height,
+        }),
+        _ => Err(invalid(format!("--region expects X,Y,W,H, got {value:?}"))),
+    }
 }
 
 fn create_parent(path: &Path) -> io::Result<()> {
@@ -310,6 +325,7 @@ fn cmd_render(args: &[String]) -> io::Result<()> {
     let mut frames = 1;
     let mut out_dir = Path::new("out");
     let mut qa_json = None;
+    let mut options = RenderOptions::default();
 
     for pair in option_values(args) {
         let (flag, val) = pair?;
@@ -333,6 +349,7 @@ fn cmd_render(args: &[String]) -> io::Result<()> {
             "--samples" => cfg.samples = parse_uint(flag, val)?,
             "--out" => out_dir = Path::new(val),
             "--qa-json" => qa_json = Some(Path::new(val)),
+            "--region" => options = options.region(parse_region(val)?),
             _ => return Err(invalid(format!("unknown render option {flag:?}"))),
         }
     }
@@ -344,6 +361,7 @@ fn cmd_render(args: &[String]) -> io::Result<()> {
         .frame
         .checked_add(frames - 1)
         .ok_or_else(|| invalid("--frame plus --frames exceeds the u32 frame range"))?;
+    options.validate(&RenderConfig { frame: last, ..cfg })?;
     let schedule = if pass == RenderPass::Timeline {
         let schedule = TimelineSchedule::for_fps(cfg.fps)
             .ok_or_else(|| invalid("--fps is too large for the 30-second timeline"))?;
@@ -390,7 +408,7 @@ fn cmd_render(args: &[String]) -> io::Result<()> {
     for frame in cfg.frame..=last {
         cfg.frame = frame;
         let t0 = Instant::now();
-        let out = try_render_dual(scene.as_ref(), &backend, cfg)?;
+        let out = try_render_with(scene.as_ref(), &backend, cfg, options)?;
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let qa = QaReport::evaluate(scene.name(), frame, &out);
         let report = qa_json.map(|path| report_path(path, frame, frames));
