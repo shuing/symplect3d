@@ -1,0 +1,151 @@
+# Compares the speed and the output of two commits on Linux, on x86-64 and on ARM64.
+# Other jobs share these machines, so every table also compares the baseline with itself.
+name: Benchmark
+"on":
+  push:
+    branches: ["bench/**"]
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: Baseline branch, tag or commit. If empty, the commit where the candidate left main
+        type: string
+      candidate:
+        description: Candidate branch, tag or commit. If empty, the branch of this run
+        type: string
+permissions:
+  contents: read
+# A new push to a branch stops its older run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.baseline }}-${{ inputs.candidate }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  compare:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Choose the commits
+        env:
+          BASELINE: ${{ inputs.baseline }}
+          CANDIDATE: ${{ inputs.candidate || github.sha }}
+        run: |
+          resolve() {
+            # A branch is only known as origin/NAME here.
+            git rev-parse --verify --quiet "origin/$1^{commit}" || git rev-parse --verify "$1^{commit}"
+          }
+          candidate=$(resolve "$CANDIDATE")
+          if [ -n "$BASELINE" ]; then
+            baseline=$(resolve "$BASELINE")
+          else
+            baseline=$(git merge-base "$candidate" origin/main)
+            # A commit of main is compared with the one before it.
+            [ "$baseline" != "$candidate" ] || baseline=$(git rev-parse --verify "$candidate^")
+          fi
+          printf 'BASELINE=%s\nCANDIDATE=%s\n' "$baseline" "$candidate" | tee -a "$GITHUB_ENV"
+      - name: Install Rust and Valgrind and show versions
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends valgrind
+          rustc -Vv
+          cargo -V
+          valgrind --version
+          python3 -V
+          lscpu
+      - name: Build both commits
+        id: build
+        run: |
+          build() {
+            git worktree add --detach "$RUNNER_TEMP/$1" "$2"
+            cd "$RUNNER_TEMP/$1"
+            # An older commit may lack some of the examples.
+            local example examples=()
+            for example in thread_curtain ground_cloud shower_film; do
+              [ ! -f "examples/$example.rs" ] || examples+=(--example "$example")
+            done
+            cargo build --release --locked --bin symplect3d "${examples[@]}"
+            # The same code times both commits, unless one of them lacks something that it uses.
+            cp "$GITHUB_WORKSPACE/examples/kernel_bench.rs" examples/
+            cargo build --release --locked --example kernel_bench ||
+              { git checkout -- examples/kernel_bench.rs &&
+                cargo build --release --locked --example kernel_bench; } ||
+              echo "::warning::The $1 has no kernel_bench"
+          }
+          (build baseline "$BASELINE")
+          (build candidate "$CANDIDATE")
+          mkdir results
+      - name: Compare times and output
+        run: |
+          compare() {
+            local name=$1 status=0
+            shift
+            python3 scripts/bench.py "$@" --noise \
+              --baseline "$RUNNER_TEMP/baseline/target/release/symplect3d" \
+              --binary "$RUNNER_TEMP/candidate/target/release/symplect3d" \
+              --baseline-commit "${BASELINE::7}" --commit "${CANDIDATE::7}" \
+              --json "results/$name.json" --csv "results/$name.csv" 2>&1 |
+              tee "results/$name.txt" || status=$?
+            { printf '### %s\n\n```text\n' "$name"; cat "results/$name.txt"; printf '```\n'; } \
+              >> "$GITHUB_STEP_SUMMARY"
+            return "$status"
+          }
+          failed=0
+          compare scenes --threads 1 2 4 --runs 10 || failed=1
+          # The build has warned if an older baseline cannot run them.
+          if [ -x "$RUNNER_TEMP/baseline/target/release/examples/kernel_bench" ]; then
+            compare kernels --kernels --threads 1 4 --runs 5 || failed=1
+          fi
+          compare examples --examples --width 320 --height 180 --threads 1 4 --runs 5 || failed=1
+          exit "$failed"
+      # These counts hardly change from run to run, so they also show small differences. The misses
+      # are those of a simulated machine.
+      - name: Count instructions with Callgrind
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          RAYON_NUM_THREADS: 1
+        run: |
+          echo "scene,build,instructions,d1_misses,ll_misses,mispredicts" > results/callgrind.csv
+          for scene in sunset_pole_clouds snow_shore_macro; do
+            for build in baseline candidate baseline; do
+              valgrind --tool=callgrind --cache-sim=yes --branch-sim=yes \
+                --callgrind-out-file="results/callgrind.$scene.$build.out" \
+                "$RUNNER_TEMP/$build/target/release/symplect3d" render --scene "$scene" --pass both \
+                --width 320 --height 180 --out "$RUNNER_TEMP/out" > /dev/null 2> "$RUNNER_TEMP/log" ||
+                { cat "$RUNNER_TEMP/log"; exit 1; }
+              # Ir Dr Dw I1mr D1mr D1mw ILmr DLmr DLmw Bc Bcm Bi Bim
+              read -r ir _ _ _ d1mr d1mw _ dlmr dlmw _ bcm _ bim \
+                < <(sed -n 's/^.* Collected : //p' "$RUNNER_TEMP/log")
+              echo "$scene,$build,$ir,$((d1mr + d1mw)),$((dlmr + dlmw)),$((bcm + bim))"
+            done
+          done >> results/callgrind.csv
+          awk -F, '
+            NR == 1 { split($0, name); next }
+            {
+              printf "%-19s %-9s", $1, $2
+              for (i = 3; i <= NF; i++) {
+                if (!(($1, i) in first)) first[$1, i] = $i
+                printf "  %s %s (%+.3f%%)", name[i], $i, 100 * ($i / first[$1, i] - 1)
+              }
+              print ""
+            }' results/callgrind.csv | tee results/callgrind.txt
+          { printf '### callgrind\n\n```text\n'; cat results/callgrind.txt; printf '```\n'; } \
+            >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        with:
+          name: bench-${{ matrix.os }}
+          path: results
+          if-no-files-found: error

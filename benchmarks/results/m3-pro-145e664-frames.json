@@ -1,0 +1,977 @@
+{
+  "runs": 10,
+  "width": 640,
+  "height": 360,
+  "samples": 1,
+  "identical": true,
+  "sha256": {
+    "sunset_pole_clouds/frame0": {
+      "beauty_0000.png": "151298188f4ac104de0e920d4d6b22408f42a1ed5d2edc616fe0a57f540dab04",
+      "clay_0000.png": "c73c2b995e383eb7dba1503f84eaf4b0b63fbc7d15d55bab1be5fba257b43695",
+      "qa.json": "81e1bbf3b95c3904ed9efd1580a0519de400bb2e304ec4b67d36bf995278a257"
+    },
+    "sunset_pole_clouds/frame120": {
+      "beauty_0120.png": "f50af9a1031df5f61985e92e50cd01f1623aa9680aaaf271515bf7933108a48b",
+      "clay_0120.png": "03387a53d40d1aa1264aa2fa1598ad2e31a0f754f46ac48b3648f3af6649b546",
+      "qa.json": "921bfcf227baf8292a353e6c3e35aa6408296227bc4822f3127c1aacb982ffd0"
+    },
+    "sunset_pole_clouds/frame240": {
+      "beauty_0240.png": "2de7f4de97052f790cc97b99b6201074afc951a7fe02246cc6cad10c9eaf5d33",
+      "clay_0240.png": "09df0a089c80d2bd73979aa759796c384f600303dd033ef7d3a6268b73dec3c8",
+      "qa.json": "1f44850f7317f6d3affa1653afbffc7dc721454c849533e4657e6e965a0bbcb0"
+    },
+    "sunset_pole_clouds/frame420": {
+      "beauty_0420.png": "3b937ee8514fb9b4619df0ba1e951adbf69fd0325b44a52db7005bf80957bb90",
+      "clay_0420.png": "afcdf1bb4c01b5f0d941e65f2e5517d0227e702590acc71fb17c9791bf6bee11",
+      "qa.json": "4e2acbc70767d03dde4c40440c66944e6ed9fdd710a07a2c073a051ef61ca6ed"
+    },
+    "sunset_pole_clouds/frame630": {
+      "beauty_0630.png": "a644d5c8b358f8539884c015543833d868f33760e89096ff926fe4706ffa5a17",
+      "clay_0630.png": "ca9a12634009a837b534568d1e270b198c824050af3602984608bca7a6013abf",
+      "qa.json": "e162ed44a3eb34c2a06bf21f28ba66869ff33ab57f407874c2671c2547168de5"
+    },
+    "sunset_pole_clouds/frame899": {
+      "beauty_0899.png": "66ddea0cd654ffd3d484cd3213c61f94583f6558696f388b72e6a1373f642f5d",
+      "clay_0899.png": "0697c485b1fb9bd57ebaa3e20e64e265f4746f81bc0a87d3b75e77872fd2e994",
+      "qa.json": "8027ae9cb4aab17fe28678d1596eb2484334b737fe9a332900a20d24f43479c8"
+    },
+    "snow_shore_macro/frame0": {
+      "beauty_0000.png": "3041f51c4f4bc782bf79c2571d271b7ae310207ecd2d4fb86b7a1a53d72a2369",
+      "clay_0000.png": "eb1544480057fa5faa99ed45bc464a5f0bd277aa854da7641c122d68f6103eda",
+      "qa.json": "1022ac45a53a3d8b7aa130c36607eadd71c486e9f84b59149c8f499fbe0f1929"
+    },
+    "snow_shore_macro/frame120": {
+      "beauty_0120.png": "7e4f58f9e2d302e11cd69b180267506a4e040375f26b70be06f959b360960d31",
+      "clay_0120.png": "8b28dae8e8f589c91d0da6e5300cc8aa25c4f02681519876b643eff09fcc6249",
+      "qa.json": "919c873a8e17f84a0ce09d1f19290f69fd65500c4a5254d1a08113f100782241"
+    },
+    "snow_shore_macro/frame240": {
+      "beauty_0240.png": "66b94dd3f9c19cd447ac2fe31e38d90acf75a437b3f235d0d106296017643fa1",
+      "clay_0240.png": "82bd23a4d5429cad9407613a04a483ec1b60377e811038cea00e16dda42a9949",
+      "qa.json": "19f192fac99b8af70b05c4b3cba5987fe5aabc88c38e1ce48bb3f54d59a88c14"
+    },
+    "snow_shore_macro/frame420": {
+      "beauty_0420.png": "ac20c1513ce45b5ff80ad3a1d7c954b6c47b5a77968ed2c76edda804f20afaab",
+      "clay_0420.png": "53a19a4fe9bf0b306484aa223d1b9916605cc2d5cf441cef09bbe78fdcc9b47f",
+      "qa.json": "f20a714f1b2db105be6c15de79b5827e9290b4c2b8b17db51c2a2a8d510cbecb"
+    },
+    "snow_shore_macro/frame630": {
+      "beauty_0630.png": "381f0c889a76284b5d1a62bbb9d5f6826d91febb834e21cecbab9db60413d130",
+      "clay_0630.png": "34f99fce2e12f374ff276de395f3770a2ab587449751e2374fbefd701d27ee42",
+      "qa.json": "2131b7ac40e76859ffd3a81ee1429219e8fdb5aef978d81da3bde72ad981bb29"
+    },
+    "snow_shore_macro/frame899": {
+      "beauty_0899.png": "d503753063937af59113a53ca0fcf6477242c841b8c1229f866294ca620edc4a",
+      "clay_0899.png": "4b7ed5179c8aa82d0f34e7c779333fb3e00208e49a62a8f4506e9747b74350dd",
+      "qa.json": "559ac847c0c292cc6a94aa81cfb09d387d92f30fe4e653b7560d494fe6c93cf1"
+    }
+  },
+  "results": [
+    {
+      "scene": "sunset_pole_clouds",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 0,
+      "threads": 1,
+      "build": "current",
+      "median_ms": 111.9,
+      "min_ms": 111.1,
+      "mean_ms": 113.4,
+      "q1_ms": 111.8,
+      "q3_ms": 112.8,
+      "median_cpu_ms": 117.5,
+      "min_cpu_ms": 116.7,
+      "mean_cpu_ms": 118.8,
+      "q1_cpu_ms": 117.3,
+      "q3_cpu_ms": 118.5,
+      "median_wall_ms": 119.3,
+      "median_instructions": 1820700207,
+      "median_cycles": 441014666
+    },
+    {
+      "scene": "sunset_pole_clouds",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 0,
+      "threads": 1,
+      "build": "same",
+      "median_ms": 111.4,
+      "min_ms": 111.2,
+      "mean_ms": 111.5,
+      "q1_ms": 111.4,
+      "q3_ms": 111.6,
+      "median_cpu_ms": 117.1,
+      "min_cpu_ms": 116.7,
+      "mean_cpu_ms": 117.0,
+      "q1_cpu_ms": 116.8,
+      "q3_cpu_ms": 117.3,
+      "median_wall_ms": 118.6,
+      "median_instructions": 1820597738,
+      "median_cycles": 439933561
+    },
+    {
+      "scene": "sunset_pole_clouds",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 120,
+      "threads": 1,
+      "build": "current",
+      "median_ms": 97.2,
+      "min_ms": 96.9,
+      "mean_ms": 98.6,
+      "q1_ms": 97.1,
+      "q3_ms": 97.4,
+      "median_cpu_ms": 102.8,
+      "min_cpu_ms": 102.5,
+      "mean_cpu_ms": 103.9,
+      "q1_cpu_ms": 102.7,
+      "q3_cpu_ms": 102.8,
+      "median_wall_ms": 104.3,
+      "median_instructions": 1592471916,
+      "median_cycles": 386821852
+    },
+    {
+      "scene": "sunset_pole_clouds",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 120,
+      "threads": 1,
+      "build": "same",
+      "median_ms": 97.6,
+      "min_ms": 97.1,
+      "mean_ms": 98.3,
+      "q1_ms": 97.2,
+      "q3_ms": 97.9,
+      "median_cpu_ms": 103.2,
+      "min_cpu_ms": 102.7,
+      "mean_cpu_ms": 103.8,
+      "q1_cpu_ms": 102.9,
+      "q3_cpu_ms": 103.5,
+      "median_wall_ms": 104.9,
+      "median_instructions": 1592455744,
+      "median_cycles": 386750476
+    },
+    {
+      "scene": "sunset_pole_clouds",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 240,
+      "threads": 1,
+      "build": "current",
+      "median_ms": 83.7,
+      "min_ms": 83.4,
+      "mean_ms": 83.6,
+      "q1_ms": 83.5,
+      "q3_ms": 83.7,
+      "median_cpu_ms": 89.2,
+      "min_cpu_ms": 88.8,
+      "mean_cpu_ms": 89.2,
+      "q1_cpu_ms": 89.0,
+      "q3_cpu_ms": 89.3,
+      "median_wall_ms": 90.8,
+      "median_instructions": 1403349276,
+      "median_cycles": 335007874
+    },
+    {
+      "scene": "sunset_pole_clouds",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 240,
+      "threads": 1,
+      "build": "same",
+      "median_ms": 84.0,
+      "min_ms": 83.5,
+      "mean_ms": 84.7,
+      "q1_ms": 83.6,
+      "q3_ms": 84.3,
+      "median_cpu_ms": 89.5,
+      "min_cpu_ms": 89.0,
+      "mean_cpu_ms": 90.2,
+      "q1_cpu_ms": 89.1,
+      "q3_cpu_ms": 89.9,
+      "median_wall_ms": 91.1,
+      "median_instructions": 1403419848,
+      "median_cycles": 335174832
+    },
+    {
+      "scene": "sunset_pole_clouds",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 420,
+      "threads": 1,
+      "build": "current",
+      "median_ms": 104.1,
+      "min_ms": 103.6,
+      "mean_ms": 104.5,
+      "q1_ms": 103.8,
+      "q3_ms": 104.5,
+      "median_cpu_ms": 109.6,
+      "min_cpu_ms": 109.0,
+      "mean_cpu_ms": 110.2,
+      "q1_cpu_ms": 109.2,
+      "q3_cpu_ms": 110.1,
+      "median_wall_ms": 111.2,
+      "median_instructions": 1684666062,
+      "median_cycles": 411525586
+    },
+    {
+      "scene": "sunset_pole_clouds",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 420,
+      "threads": 1,
+      "build": "same",
+      "median_ms": 104.9,
+      "min_ms": 103.7,
+      "mean_ms": 105.4,
+      "q1_ms": 104.3,
+      "q3_ms": 106.0,
+      "median_cpu_ms": 110.5,
+      "min_cpu_ms": 109.0,
+      "mean_cpu_ms": 111.1,
+      "q1_cpu_ms": 110.0,
+      "q3_cpu_ms": 111.8,
+      "median_wall_ms": 112.2,
+      "median_instructions": 1684622259,
+      "median_cycles": 411812466
+    },
+    {
+      "scene": "sunset_pole_clouds",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 630,
+      "threads": 1,
+      "build": "current",
+      "median_ms": 113.8,
+      "min_ms": 112.8,
+      "mean_ms": 116.1,
+      "q1_ms": 113.3,
+      "q3_ms": 115.2,
+      "median_cpu_ms": 119.5,
+      "min_cpu_ms": 118.3,
+      "mean_cpu_ms": 121.7,
+      "q1_cpu_ms": 119.0,
+      "q3_cpu_ms": 121.4,
+      "median_wall_ms": 121.1,
+      "median_instructions": 1862492314,
+      "median_cycles": 446153102
+    },
+    {
+      "scene": "sunset_pole_clouds",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 630,
+      "threads": 1,
+      "build": "same",
+      "median_ms": 113.3,
+      "min_ms": 112.8,
+      "mean_ms": 113.6,
+      "q1_ms": 113.0,
+      "q3_ms": 114.1,
+      "median_cpu_ms": 119.1,
+      "min_cpu_ms": 118.3,
+      "mean_cpu_ms": 119.4,
+      "q1_cpu_ms": 118.6,
+      "q3_cpu_ms": 120.1,
+      "median_wall_ms": 120.8,
+      "median_instructions": 1862497963,
+      "median_cycles": 445993052
+    },
+    {
+      "scene": "sunset_pole_clouds",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 899,
+      "threads": 1,
+      "build": "current",
+      "median_ms": 100.4,
+      "min_ms": 99.4,
+      "mean_ms": 100.9,
+      "q1_ms": 99.8,
+      "q3_ms": 101.5,
+      "median_cpu_ms": 106.1,
+      "min_cpu_ms": 105.0,
+      "mean_cpu_ms": 106.6,
+      "q1_cpu_ms": 105.6,
+      "q3_cpu_ms": 107.2,
+      "median_wall_ms": 107.8,
+      "median_instructions": 1630674564,
+      "median_cycles": 395892958
+    },
+    {
+      "scene": "sunset_pole_clouds",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 899,
+      "threads": 1,
+      "build": "same",
+      "median_ms": 99.7,
+      "min_ms": 99.5,
+      "mean_ms": 100.6,
+      "q1_ms": 99.5,
+      "q3_ms": 100.0,
+      "median_cpu_ms": 105.3,
+      "min_cpu_ms": 104.9,
+      "mean_cpu_ms": 106.1,
+      "q1_cpu_ms": 105.1,
+      "q3_cpu_ms": 105.6,
+      "median_wall_ms": 107.1,
+      "median_instructions": 1630628088,
+      "median_cycles": 395285912
+    },
+    {
+      "scene": "snow_shore_macro",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 0,
+      "threads": 1,
+      "build": "current",
+      "median_ms": 258.1,
+      "min_ms": 253.9,
+      "mean_ms": 257.9,
+      "q1_ms": 255.3,
+      "q3_ms": 260.3,
+      "median_cpu_ms": 264.8,
+      "min_cpu_ms": 259.8,
+      "mean_cpu_ms": 263.9,
+      "q1_cpu_ms": 261.5,
+      "q3_cpu_ms": 266.0,
+      "median_wall_ms": 266.7,
+      "median_instructions": 3908442664,
+      "median_cycles": 980301368
+    },
+    {
+      "scene": "snow_shore_macro",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 0,
+      "threads": 1,
+      "build": "same",
+      "median_ms": 254.4,
+      "min_ms": 252.8,
+      "mean_ms": 255.1,
+      "q1_ms": 254.0,
+      "q3_ms": 254.9,
+      "median_cpu_ms": 260.9,
+      "min_cpu_ms": 259.1,
+      "mean_cpu_ms": 261.4,
+      "q1_cpu_ms": 260.1,
+      "q3_cpu_ms": 261.1,
+      "median_wall_ms": 262.6,
+      "median_instructions": 3908373463,
+      "median_cycles": 978060132
+    },
+    {
+      "scene": "snow_shore_macro",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 120,
+      "threads": 1,
+      "build": "current",
+      "median_ms": 259.1,
+      "min_ms": 256.6,
+      "mean_ms": 260.2,
+      "q1_ms": 257.5,
+      "q3_ms": 262.8,
+      "median_cpu_ms": 265.1,
+      "min_cpu_ms": 262.7,
+      "mean_cpu_ms": 266.1,
+      "q1_cpu_ms": 263.7,
+      "q3_cpu_ms": 268.6,
+      "median_wall_ms": 266.7,
+      "median_instructions": 3933321741,
+      "median_cycles": 993153990
+    },
+    {
+      "scene": "snow_shore_macro",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 120,
+      "threads": 1,
+      "build": "same",
+      "median_ms": 258.5,
+      "min_ms": 257.4,
+      "mean_ms": 259.1,
+      "q1_ms": 257.6,
+      "q3_ms": 259.4,
+      "median_cpu_ms": 264.6,
+      "min_cpu_ms": 263.5,
+      "mean_cpu_ms": 265.2,
+      "q1_cpu_ms": 263.7,
+      "q3_cpu_ms": 265.5,
+      "median_wall_ms": 266.3,
+      "median_instructions": 3933266010,
+      "median_cycles": 991237605
+    },
+    {
+      "scene": "snow_shore_macro",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 240,
+      "threads": 1,
+      "build": "current",
+      "median_ms": 261.6,
+      "min_ms": 260.9,
+      "mean_ms": 261.6,
+      "q1_ms": 261.3,
+      "q3_ms": 261.9,
+      "median_cpu_ms": 267.8,
+      "min_cpu_ms": 267.1,
+      "mean_cpu_ms": 267.9,
+      "q1_cpu_ms": 267.6,
+      "q3_cpu_ms": 268.0,
+      "median_wall_ms": 269.6,
+      "median_instructions": 3991866470,
+      "median_cycles": 1005685489
+    },
+    {
+      "scene": "snow_shore_macro",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 240,
+      "threads": 1,
+      "build": "same",
+      "median_ms": 263.3,
+      "min_ms": 261.0,
+      "mean_ms": 264.3,
+      "q1_ms": 261.7,
+      "q3_ms": 266.9,
+      "median_cpu_ms": 269.5,
+      "min_cpu_ms": 267.3,
+      "mean_cpu_ms": 270.4,
+      "q1_cpu_ms": 267.8,
+      "q3_cpu_ms": 272.9,
+      "median_wall_ms": 271.2,
+      "median_instructions": 3992016336,
+      "median_cycles": 1007814264
+    },
+    {
+      "scene": "snow_shore_macro",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 420,
+      "threads": 1,
+      "build": "current",
+      "median_ms": 267.9,
+      "min_ms": 265.8,
+      "mean_ms": 269.4,
+      "q1_ms": 266.4,
+      "q3_ms": 272.6,
+      "median_cpu_ms": 274.0,
+      "min_cpu_ms": 272.0,
+      "mean_cpu_ms": 275.4,
+      "q1_cpu_ms": 272.5,
+      "q3_cpu_ms": 278.3,
+      "median_wall_ms": 275.9,
+      "median_instructions": 4057325413,
+      "median_cycles": 1025900790
+    },
+    {
+      "scene": "snow_shore_macro",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 420,
+      "threads": 1,
+      "build": "same",
+      "median_ms": 266.2,
+      "min_ms": 265.4,
+      "mean_ms": 266.8,
+      "q1_ms": 265.7,
+      "q3_ms": 267.3,
+      "median_cpu_ms": 272.5,
+      "min_cpu_ms": 271.6,
+      "mean_cpu_ms": 273.0,
+      "q1_cpu_ms": 271.9,
+      "q3_cpu_ms": 273.5,
+      "median_wall_ms": 274.2,
+      "median_instructions": 4057502986,
+      "median_cycles": 1023825588
+    },
+    {
+      "scene": "snow_shore_macro",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 630,
+      "threads": 1,
+      "build": "current",
+      "median_ms": 270.1,
+      "min_ms": 268.9,
+      "mean_ms": 270.5,
+      "q1_ms": 269.7,
+      "q3_ms": 270.8,
+      "median_cpu_ms": 276.2,
+      "min_cpu_ms": 275.3,
+      "mean_cpu_ms": 276.7,
+      "q1_cpu_ms": 276.0,
+      "q3_cpu_ms": 276.9,
+      "median_wall_ms": 277.9,
+      "median_instructions": 4113061312,
+      "median_cycles": 1036708227
+    },
+    {
+      "scene": "snow_shore_macro",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 630,
+      "threads": 1,
+      "build": "same",
+      "median_ms": 273.2,
+      "min_ms": 268.8,
+      "mean_ms": 274.0,
+      "q1_ms": 269.9,
+      "q3_ms": 277.8,
+      "median_cpu_ms": 279.0,
+      "min_cpu_ms": 275.0,
+      "mean_cpu_ms": 279.6,
+      "q1_cpu_ms": 275.8,
+      "q3_cpu_ms": 282.7,
+      "median_wall_ms": 281.1,
+      "median_instructions": 4113382618,
+      "median_cycles": 1041340048
+    },
+    {
+      "scene": "snow_shore_macro",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 899,
+      "threads": 1,
+      "build": "current",
+      "median_ms": 276.8,
+      "min_ms": 274.2,
+      "mean_ms": 278.2,
+      "q1_ms": 275.3,
+      "q3_ms": 281.4,
+      "median_cpu_ms": 283.1,
+      "min_cpu_ms": 280.1,
+      "mean_cpu_ms": 284.1,
+      "q1_cpu_ms": 281.7,
+      "q3_cpu_ms": 287.4,
+      "median_wall_ms": 285.6,
+      "median_instructions": 4234550387,
+      "median_cycles": 1061488834
+    },
+    {
+      "scene": "snow_shore_macro",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 899,
+      "threads": 1,
+      "build": "same",
+      "median_ms": 275.4,
+      "min_ms": 274.5,
+      "mean_ms": 276.4,
+      "q1_ms": 275.3,
+      "q3_ms": 276.8,
+      "median_cpu_ms": 281.5,
+      "min_cpu_ms": 280.5,
+      "mean_cpu_ms": 282.3,
+      "q1_cpu_ms": 281.3,
+      "q3_cpu_ms": 282.7,
+      "median_wall_ms": 283.1,
+      "median_instructions": 4234267722,
+      "median_cycles": 1055978005
+    }
+  ],
+  "differences": [
+    {
+      "scene": "sunset_pole_clouds",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 0,
+      "threads": 1,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": -0.54,
+        "q1": -1.0,
+        "q3": -0.09
+      },
+      "cpu_ms": {
+        "median": -0.58,
+        "q1": -0.93,
+        "q3": -0.08
+      },
+      "instructions": {
+        "median": -0.01,
+        "q1": -0.01,
+        "q3": 0.0
+      },
+      "cycles": {
+        "median": -0.18,
+        "q1": -0.28,
+        "q3": 0.01
+      }
+    },
+    {
+      "scene": "sunset_pole_clouds",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 120,
+      "threads": 1,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": 0.0,
+        "q1": -0.21,
+        "q3": 0.64
+      },
+      "cpu_ms": {
+        "median": 0.27,
+        "q1": -0.02,
+        "q3": 0.62
+      },
+      "instructions": {
+        "median": -0.0,
+        "q1": -0.01,
+        "q3": 0.01
+      },
+      "cycles": {
+        "median": 0.12,
+        "q1": -0.1,
+        "q3": 0.17
+      }
+    },
+    {
+      "scene": "sunset_pole_clouds",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 240,
+      "threads": 1,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": 0.36,
+        "q1": 0.12,
+        "q3": 0.78
+      },
+      "cpu_ms": {
+        "median": 0.36,
+        "q1": 0.03,
+        "q3": 0.85
+      },
+      "instructions": {
+        "median": 0.01,
+        "q1": -0.0,
+        "q3": 0.01
+      },
+      "cycles": {
+        "median": 0.06,
+        "q1": -0.1,
+        "q3": 0.26
+      }
+    },
+    {
+      "scene": "sunset_pole_clouds",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 420,
+      "threads": 1,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": 0.77,
+        "q1": 0.1,
+        "q3": 1.31
+      },
+      "cpu_ms": {
+        "median": 0.87,
+        "q1": 0.16,
+        "q3": 1.54
+      },
+      "instructions": {
+        "median": -0.0,
+        "q1": -0.02,
+        "q3": 0.0
+      },
+      "cycles": {
+        "median": 0.01,
+        "q1": -0.11,
+        "q3": 0.28
+      }
+    },
+    {
+      "scene": "sunset_pole_clouds",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 630,
+      "threads": 1,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": -0.44,
+        "q1": -1.11,
+        "q3": -0.02
+      },
+      "cpu_ms": {
+        "median": -0.53,
+        "q1": -0.87,
+        "q3": -0.2
+      },
+      "instructions": {
+        "median": -0.0,
+        "q1": -0.0,
+        "q3": 0.01
+      },
+      "cycles": {
+        "median": -0.14,
+        "q1": -0.62,
+        "q3": 0.0
+      }
+    },
+    {
+      "scene": "sunset_pole_clouds",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 899,
+      "threads": 1,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": -0.2,
+        "q1": -0.95,
+        "q3": 0.1
+      },
+      "cpu_ms": {
+        "median": -0.67,
+        "q1": -1.23,
+        "q3": 0.04
+      },
+      "instructions": {
+        "median": -0.0,
+        "q1": -0.03,
+        "q3": 0.01
+      },
+      "cycles": {
+        "median": -0.08,
+        "q1": -0.4,
+        "q3": 0.13
+      }
+    },
+    {
+      "scene": "snow_shore_macro",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 0,
+      "threads": 1,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": -1.09,
+        "q1": -1.74,
+        "q3": -0.03
+      },
+      "cpu_ms": {
+        "median": -0.95,
+        "q1": -1.68,
+        "q3": 0.08
+      },
+      "instructions": {
+        "median": -0.0,
+        "q1": -0.01,
+        "q3": 0.0
+      },
+      "cycles": {
+        "median": -0.24,
+        "q1": -0.35,
+        "q3": -0.04
+      }
+    },
+    {
+      "scene": "snow_shore_macro",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 120,
+      "threads": 1,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": -0.08,
+        "q1": -1.68,
+        "q3": 0.63
+      },
+      "cpu_ms": {
+        "median": 0.21,
+        "q1": -1.57,
+        "q3": 0.59
+      },
+      "instructions": {
+        "median": -0.0,
+        "q1": -0.02,
+        "q3": 0.01
+      },
+      "cycles": {
+        "median": -0.16,
+        "q1": -0.61,
+        "q3": 0.04
+      }
+    },
+    {
+      "scene": "snow_shore_macro",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 240,
+      "threads": 1,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": 0.55,
+        "q1": 0.06,
+        "q3": 2.17
+      },
+      "cpu_ms": {
+        "median": 0.53,
+        "q1": 0.03,
+        "q3": 1.89
+      },
+      "instructions": {
+        "median": 0.01,
+        "q1": 0.0,
+        "q3": 0.01
+      },
+      "cycles": {
+        "median": 0.19,
+        "q1": 0.13,
+        "q3": 0.53
+      }
+    },
+    {
+      "scene": "snow_shore_macro",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 420,
+      "threads": 1,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": -0.84,
+        "q1": -2.45,
+        "q3": 0.15
+      },
+      "cpu_ms": {
+        "median": -0.78,
+        "q1": -2.18,
+        "q3": 0.17
+      },
+      "instructions": {
+        "median": -0.0,
+        "q1": -0.01,
+        "q3": 0.01
+      },
+      "cycles": {
+        "median": -0.29,
+        "q1": -0.74,
+        "q3": 0.02
+      }
+    },
+    {
+      "scene": "snow_shore_macro",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 630,
+      "threads": 1,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": 0.73,
+        "q1": -0.08,
+        "q3": 2.7
+      },
+      "cpu_ms": {
+        "median": 0.45,
+        "q1": -0.1,
+        "q3": 2.28
+      },
+      "instructions": {
+        "median": 0.01,
+        "q1": 0.0,
+        "q3": 0.02
+      },
+      "cycles": {
+        "median": 0.46,
+        "q1": 0.02,
+        "q3": 1.17
+      }
+    },
+    {
+      "scene": "snow_shore_macro",
+      "width": 640,
+      "height": 360,
+      "samples": 1,
+      "frame": 899,
+      "threads": 1,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": -0.58,
+        "q1": -1.85,
+        "q3": 0.2
+      },
+      "cpu_ms": {
+        "median": -0.67,
+        "q1": -1.73,
+        "q3": 0.07
+      },
+      "instructions": {
+        "median": -0.01,
+        "q1": -0.01,
+        "q3": 0.0
+      },
+      "cycles": {
+        "median": -0.38,
+        "q1": -0.96,
+        "q3": -0.15
+      }
+    }
+  ],
+  "only_in": {},
+  "commits": {
+    "current": "145e664",
+    "same": "145e664"
+  },
+  "environment": {
+    "machine": "Apple M3 Pro",
+    "cores": 11,
+    "arch": "arm64",
+    "os": "macOS-27.2.1-arm64-arm-64bit",
+    "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13) (Homebrew)",
+    "load": [
+      4.8,
+      6.19
+    ]
+  }
+}
