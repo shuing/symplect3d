@@ -165,6 +165,8 @@ Then run `work` on every machine with this program as `--binary` and with `SAVED
 
 Everything ran on one Mac (M3 Pro, 18 GB) with a folder on its own disk. The renderer was version 0.1.3 and the scene `sunset_pole_clouds` at 1280×720 with both passes: 24 frames with 4 samples, and 4 heavy frames with 24 samples. The threads add up to six in every row, so the table shows what the script costs and how it divides the work, **not** how much faster several machines are. That was not measured, and neither was any network.
 
+The script changed after these runs: a worker now closes the attempt before its own, and files are read in pieces. The runs were not repeated, but the version of the table and the final one took turns in twelve runs with 60 small frames each. A job took 6.7 ms with either.
+
 | Jobs | Workers | Time | Against one process | Longest wait at the end |
 | --- | --- | --- | --- | --- |
 | 24 frames, no script | 1 process with 6 threads | 6.03 s | | |
@@ -187,7 +189,7 @@ The times are medians of 12 runs that alternated between the rows, up to the las
 - **Cost of a job.** One worker took 6 to 8 ms longer per job than the run without the script. The renderer needs 3 to 4 ms of that to start, and the claim, the copies and the marks take 2 to 3 ms. With `--timeout` on macOS or Linux, Python before 3.15 looks for the end of a render only every 50 ms, which adds about 30 ms.
 - **Start and end.** The first claim came after 0.05 to 0.10 s, because each worker renders the reference region first. The last worker ended up to 2 s after the last result, because a worker that waits looks for jobs only every two seconds.
 - **Long lists.** A worker reads the names of all marks before each job. That took 3 ms with 1,000 jobs, 30 ms with 10,000 and 0.5 s with 100,000.
-- **Saved states.** To compute and save the 60 states of the sheet took 0.24 s, and to read and check them 23 ms. Each has 222 kB. With six threads, a frame at 1280×720 with 4 samples took 0.31 s, and a region of only 8×8 pixels 0.16 s.
+- **Saved states.** With version 0.2.0, to compute and save the 60 states of the sheet took 0.23 s, and to read and check them 22 ms. Each has 222 kB. With six threads, a frame at 1280×720 with 4 samples took 0.29 s, and a region of only 8×8 pixels 0.16 s.
 
 ## What does not exist yet
 
