@@ -2,10 +2,12 @@
 import contextlib
 import copy
 import functools
+import hashlib
 import io
 import itertools
 import json
 import os
+import random
 import signal
 import stat
 import struct
@@ -14,6 +16,7 @@ import sys
 import tempfile
 import threading
 import time
+import tracemalloc
 import types
 import unittest
 import zlib
@@ -135,6 +138,10 @@ def single(frame):
         return {path.name: path.read_bytes() for path in out.iterdir()}
 
 
+def png(*chunks):
+    return farm.PNG_SIGNATURE + b"".join(farm.png_chunk(kind, body) for kind, body in chunks)
+
+
 def encode(width, rows, filters):
     """A PNG whose rows use the given filters, straight from the PNG specification."""
     packed, above = b"", bytes(3 * width)
@@ -142,9 +149,8 @@ def encode(width, rows, filters):
         packed += bytes([kind]) + bytes(
             (value - predict(kind, row, above, i)) % 256 for i, value in enumerate(row))
         above = row
-    header = farm.png_header(width, len(rows))
-    return b"".join([farm.PNG_SIGNATURE, farm.png_chunk(b"IHDR", header),
-                     farm.png_chunk(b"IDAT", zlib.compress(packed)), farm.png_chunk(b"IEND", b"")])
+    return png((b"IHDR", farm.png_header(width, len(rows))), (b"IDAT", zlib.compress(packed)),
+               (b"IEND", b""))
 
 
 def predict(kind, row, above, i):
@@ -375,10 +381,83 @@ class FarmTest(unittest.TestCase):
         with open(folder.result(job, 5, "qa.json"), "ab") as file:
             file.write(b" ")
         self.assertIn("qa.json is not a file of the recorded size", self.queue("check")[1])
-        folder.write_mark(job, 6, "done", {"files": {}})
-        code, printed = self.queue("check")
+        files = folder.record(job, 5)["files"]
+        for attempt, wrong in enumerate([{}, [], {**files, "qa.json": None},
+                                         {**files, "qa.json": {**files["qa.json"], "bytes": "9"}},
+                                         {**files, "qa.json": {"bytes": 9}}], 6):
+            folder.write_mark(job, attempt, "done", {"files": wrong})
+            code, printed = self.queue("check")
+            self.assertEqual(code, 1)
+            self.assertIn("the record of its hashes is damaged", printed)
+
+    def test_join_gives_no_damaged_file_its_final_name(self):
+        self.plan()
+        self.assertEqual(self.work()[0], 0)
+        folder, out = self.folder(), self.dir / "out"
+        path = Path(folder.result(folder.manifest.jobs[0], 1, "clay.png"))
+        path.write_bytes(path.read_bytes()[:-1] + b"x")
+        code, printed = self.queue("join", "--out", out)
         self.assertEqual(code, 1)
-        self.assertIn("the record of its hashes is damaged", printed)
+        self.assertIn("clay.png does not match its hash", printed)
+        self.assertEqual([path.name for path in out.iterdir()], ["beauty_0000.png"])
+
+    def test_a_result_that_is_larger_than_its_image_is_refused(self):
+        self.plan()
+        folder = self.folder()
+        folder.create()
+        job = folder.manifest.jobs[0]
+        mark = Path(folder.mark(job, 1, "done"))  # Of a mark only the start is read.
+        mark.write_bytes(bytes(farm.MAX_MARK + 1))
+        self.assertEqual(len(farm.read_mark(mark)), farm.MAX_MARK)
+        # A row has a byte for the filter and 24 pixels. Deflate adds at most one bit to a byte.
+        for name, most in [("qa.json", 2**16), ("clay.png", 2**16 + 11 * 73 * 9 // 8)]:
+            path = Path(folder.result(job, 1, name))
+            for size in (most, most + 1):
+                path.write_bytes(bytes(size))
+                entry = {"bytes": size, "sha256": hashlib.sha256(bytes(size)).hexdigest()}
+                files = dict.fromkeys(farm.outputs(folder.manifest.render), entry)
+                folder.write_mark(job, 1, "done", {"files": files})
+                if size == most:
+                    self.assertEqual(folder.read(job, 1, name), bytes(size))
+            message = f"{name} is larger than {most} bytes"
+            with self.assertRaisesRegex(farm.Failed, message):
+                folder.read(job, 1, name)
+            with self.assertRaisesRegex(farm.Failed, message):
+                folder.publish(job, 2, {name: path}, {})
+        self.assertEqual(self.files("results/*.2.*"), [])
+        self.assertEqual(self.queue("check")[0], 1)
+
+    def test_check_and_join_do_not_need_memory_for_a_whole_frame(self):
+        width, height = 2048, 1024
+        size, noise = height * (1 + 3 * width), random.Random(1)
+        # A manifest is read into a buffer that would hold the largest one.
+        small = mock.patch.object(farm, "MAX_MANIFEST", 2**16)
+        small.start()
+        self.addCleanup(small.stop)
+        # For two bands the limit holds only if the first one is gone before the second is read.
+        for bands, most in ((1, size / 2), (2, 2 * size), (32, size / 2)):
+            with self.subTest(bands=bands):
+                self.plan("--width", width, "--height", height, "--bands", bands)
+                folder, out = self.folder(), self.dir / f"out-{bands}"
+                folder.create()
+                image, frame = self.dir / "image.png", []
+                for job in folder.manifest.jobs:
+                    rows = b"".join(b"\0" + noise.randbytes(3 * width) for _ in range(job.rows))
+                    frame.append(rows)
+                    image.write_bytes(png((b"IHDR", farm.png_header(width, job.rows)),
+                                          (b"IDAT", zlib.compress(rows, 0)), (b"IEND", b"")))
+                    folder.publish(job, 1, {"beauty.png": image, "clay.png": image,
+                                            "qa.json": self.binary}, {"worker": "any"})
+                for command in (["check"], ["join", "--out", out]):
+                    tracemalloc.start()
+                    code, printed = self.queue(*command)
+                    peak = tracemalloc.get_traced_memory()[1]
+                    tracemalloc.stop()
+                    self.assertEqual(code, 0, printed)
+                    self.assertLess(peak, most, command)
+                for kind in ("beauty", "clay"):
+                    joined = (out / f"{kind}_0000.png").read_bytes()
+                    self.assertTrue(farm.read_png(joined, width, height) == b"".join(frame))
 
     def test_check_again_finds_a_worker_with_wrong_pixels(self):
         self.plan("--frames", 3)
@@ -715,9 +794,13 @@ class FarmTest(unittest.TestCase):
                 if "1" * 100 in text:
                     self.assertIn("a number is too long", printed)
             self.assertEqual(list(self.share.iterdir()), [])
-            self.manifest.write_text(json.dumps(good) + "  ")
+            self.manifest.write_text(json.dumps(good) + " " * 10**6)
+            tracemalloc.start()
+            self.addCleanup(tracemalloc.stop)
             with mock.patch.object(farm, "MAX_MANIFEST", len(json.dumps(good))):
                 self.assertEqual(self.work()[0], 2)
+            self.assertLess(tracemalloc.get_traced_memory()[1], 10**6)
+            tracemalloc.stop()
         self.assertEqual(self.work()[0], 0)  # And the original is still accepted.
 
     def test_the_renderer_gets_only_a_fixed_form_of_arguments(self):
@@ -834,32 +917,41 @@ class FarmTest(unittest.TestCase):
         width = 5
         rows = [bytes((x * x * 31 + y * 57) % 256 for x in range(3 * width)) for y in range(12)]
         for first in range(5):
-            bands = [(encode(width, rows[top:top + 6], [first, 0, 1, 2, 3, 4]), 6)
-                     for top in (0, 6)]
-            self.assertEqual(decode(bands[1][0]), rows[6:])
-            self.assertEqual(decode(farm.join_bands(bands, width)), rows)
+            bands = [encode(width, rows[top:top + 6], [first, 0, 1, 2, 3, 4]) for top in (0, 6)]
+            self.assertEqual(decode(bands[1]), rows[6:])
+            parts = (farm.read_png(data, width, 6) for data in bands)
+            self.assertEqual(decode(b"".join(farm.joined_png(parts, width, 12))), rows)
 
     def test_damaged_or_unexpected_images_are_refused(self):
         rows = [bytes(range(y, y + 15)) for y in range(4)]
         good = encode(5, rows, [1] * 4)
         self.assertEqual(len(farm.read_png(good, 5, 4)), 4 * 16)
 
-        def image(body, header=farm.png_header(5, 4)):
-            return b"".join([good[:8], farm.png_chunk(b"IHDR", header),
-                             farm.png_chunk(b"IDAT", body), farm.png_chunk(b"IEND", b"")])
+        start, end = (b"IHDR", farm.png_header(5, 4)), (b"IEND", b"")
 
-        packed = zlib.compress(b"\1" * 64)
+        def image(*bodies, header=start[1]):
+            return png((b"IHDR", header), *((b"IDAT", body) for body in bodies), end)
+
+        packed, bomb = zlib.compress(b"\1" * 64), zlib.compress(bytes(10**7))
         self.assertEqual(farm.read_png(image(packed), 5, 4), b"\1" * 64)
+        self.assertEqual(farm.read_png(image(packed[:5], b"", packed[5:]), 5, 4), b"\1" * 64)
         bad = [good[:size] for size in range(len(good))]
         bad += [good[:i] + bytes([good[i] ^ 1]) + good[i + 1:] for i in range(len(good))]
         bad += [good + b"x", b"x" + good, image(packed[:-1]), image(zlib.compress(b"\1" * 63)),
-                image(zlib.compress(bytes(10**7))), image(zlib.compress(b"\5" * 64)),
-                image(packed, struct.pack(">IIBBBBB", 5, 4, 8, 6, 0, 0, 0)),
-                image(packed, struct.pack(">IIBBBBB", 5, 4, 8, 2, 0, 0, 1)),
-                encode(4, [row[:12] for row in rows], [1] * 4)]
+                image(bomb), image(*(bytes([byte]) for byte in bomb)),
+                image(zlib.compress(b"\5" * 64)), image(),
+                image(packed, header=struct.pack(">IIBBBBB", 5, 4, 8, 6, 0, 0, 0)),
+                image(packed, header=struct.pack(">IIBBBBB", 5, 4, 8, 2, 0, 0, 1)),
+                encode(4, [row[:12] for row in rows], [1] * 4), png(), png(start), png(end),
+                png((b"IDAT", packed), end), png(start, start, (b"IDAT", packed), end),
+                png(start, (b"tEXt", b""), (b"IDAT", packed), end), png(start, (b"IDAT", packed)),
+                png(start, (b"IDAT", packed), end, end)]
+        tracemalloc.start()
+        self.addCleanup(tracemalloc.stop)
         for data in bad:
             with self.assertRaises(farm.Failed):
                 farm.read_png(data, 5, 4)
+        self.assertLess(tracemalloc.get_traced_memory()[1], 10**6)
 
 
 if __name__ == "__main__":

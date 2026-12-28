@@ -77,7 +77,7 @@ Mount the share of the Mac on Linux, for example with `sudo mount -t cifs //mac.
 
 **Same bits.** `plan` renders a narrow column in the middle of the first frame and stores its hashes. A worker renders the same column first, and again when the program changes while it runs. It takes no job if the version or a single bit is different. This is a sample. A machine that is wrong only elsewhere is found by `check --again`, if you run it on another machine.
 
-**Bands.** The renderer draws a region with the same pixels as the whole frame. `join` puts the rows of the bands into one PNG and only rewrites the filter of the first row of each band. The pixels are those of a frame that was never split. The file is compressed differently, so its bytes are not. The QA report of a band covers that band. `join` writes no report for a frame of several bands, because `geometry_hash` of the frame cannot be computed from them.
+**Bands.** The renderer draws a region with the same pixels as the whole frame. `join` puts the rows of the bands into one PNG and only rewrites the filter of the first row of each band. The pixels are those of a frame that was never split. The file is compressed differently, so its bytes are not. Only one band is in memory at a time. The QA report of a band covers that band. `join` writes no report for a frame of several bands, because `geometry_hash` of the frame cannot be computed from them.
 
 ## Machines of different speed
 
@@ -100,7 +100,7 @@ Workers that wait look for jobs every two seconds or more often.
 | Five different jobs in a row fail on one machine | That worker stops, because the machine may be the cause, for example a full disk. Otherwise it would use up the attempts of every job. |
 | The shared folder does not answer | The worker tries again for about 20 seconds and then ends with exit code 1. No job is blamed. Start it again. Some network mounts hang instead of reporting an error. Then the worker waits until the folder answers, but `--timeout` still stops the renderer. |
 | Every worker is gone | Nothing is lost. Start one again. Claims that were left behind become free after three minutes. |
-| A result is damaged later | `check` compares every file with its hash and returns the job to the queue. Run `work` and `check` again. `join` makes the same comparison and never writes a damaged frame. |
+| A result is damaged later | `check` compares every file with its hash and returns the job to the queue. Run `work` and `check` again. `join` makes the same comparison and never gives a damaged frame its final name. |
 | Two workers render the same job | This costs time and nothing else. It happens with [sync tools](#folders-of-a-sync-tool). |
 
 A worker that dies cannot clean up. Its renderer finishes the current job, a directory `farm-…` stays in the temporary directory of that machine, and a file `~….tmp` can stay in the shared folder. Nobody reads these files. Delete them when no worker runs.
@@ -126,7 +126,7 @@ So choose jobs of a minute or more, and a beat that is at least twice the delay 
 
 ## Manifests and folders from other people
 
-A manifest cannot run a command. It holds numbers and three checked words, and the script turns them into one fixed form of `symplect3d render`. It refuses unknown and repeated fields, values beyond the limits of the renderer, gaps or overlaps between bands, more than 100,000 jobs and files larger than 32 MiB. The path of the renderer and that of the folder come from your own command line. Below the shared folder the script writes nothing through a symbolic link, a hard link or a Windows junction.
+A manifest cannot run a command. It holds numbers and three checked words, and the script turns them into one fixed form of `symplect3d render`. It refuses unknown and repeated fields, values beyond the limits of the renderer, gaps or overlaps between bands, more than 100,000 jobs and files larger than 32 MiB. The path of the renderer and that of the folder come from your own command line. Below the shared folder the script writes nothing through a symbolic link, a hard link or a Windows junction. It reads results in pieces of 1 MiB and refuses one that is larger than an image of its size can be, so a wrong file cannot fill the memory.
 
 This does not make the other people trustworthy:
 

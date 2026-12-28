@@ -14,6 +14,7 @@ invalid manifest or an unsafe folder."""
 
 import argparse
 import collections
+import errno
 import hashlib
 import io
 import json
@@ -44,6 +45,7 @@ MAX_U32 = 2**32 - 1
 MAX_JOBS = 100_000
 MAX_MANIFEST = 32 * 2**20  # bytes
 MAX_MARK = 64 * 2**10  # bytes
+BLOCK = 2**20  # bytes of a file that are in memory at once
 
 # Seconds between two signs of life. Syncthing holds back a file that changes every 10 s for up
 # to a minute, and that looked like a dead worker.
@@ -246,7 +248,7 @@ def stop(process):
 def file_hash(path):
     digest = hashlib.sha256()
     with open(path, "rb") as file:
-        while block := file.read(2**20):
+        while block := file.read(BLOCK):
             digest.update(block)
     return digest.hexdigest()
 
@@ -293,7 +295,8 @@ class Renderer:
         """The paths of the files of a render that ended with `code`, by their output name."""
         if code != 0:
             with open(os.path.join(out, "stderr.txt"), "rb") as file:
-                said = file.read()[-2000:].decode("utf-8", "replace")
+                file.seek(max(0, os.fstat(file.fileno()).st_size - 2000))
+                said = file.read(2000).decode("utf-8", "replace")
             raise Failed(f"exit code {code}: {' '.join(said.replace(out, '').split())}")
         found = {}
         for name in outputs(render):
@@ -369,15 +372,15 @@ def replace(source, target):
             time.sleep(wait)
 
 
-def write_whole(target, source):
-    """Copy a stream to a temporary name and then give it its final name."""
+def write_whole(target, blocks):
+    """Write a file under a temporary name and then give it its final name."""
     folder, name = os.path.split(target)
     temporary = os.path.join(folder, f"~{name}.{secrets.token_hex(4)}.tmp")
     digest, size = hashlib.sha256(), 0
     try:
-        # Exclusive creation never follows a link, and a rename replaces one.
+        # Nobody can put a link in the way of a random name, and a rename replaces one.
         with open(temporary, "xb") as file:
-            while block := source.read(2**20):
+            for block in blocks:
                 file.write(block)
                 digest.update(block)
                 size += len(block)
@@ -393,15 +396,24 @@ def write_whole(target, source):
     return {"bytes": size, "sha256": digest.hexdigest()}
 
 
+def open_regular(path):
+    """Open a file to read it, but nothing that leads elsewhere or blocks."""
+    if stat.S_ISREG(os.lstat(path).st_mode):  # Windows has no O_NOFOLLOW.
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        file = os.fdopen(os.open(path, flags), "rb")
+        if stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            return file
+        file.close()
+    raise OSError(errno.EINVAL, "it is not a file")
+
+
 def read_mark(path):
-    """The content of a small regular file, or nothing."""
+    """The content of a small file, or nothing."""
     try:
-        if stat.S_ISREG(os.lstat(path).st_mode):
-            with open(path, "rb") as file:
-                return file.read(MAX_MARK)
+        with open_regular(path) as file:
+            return file.read(MAX_MARK)
     except OSError:
-        pass
-    return b""
+        return b""
 
 
 def parse_mark(data):
@@ -473,15 +485,17 @@ class Folder:
     def write_mark(self, job, attempt, kind, content):
         self.guard()
         data = json.dumps(content, sort_keys=True).encode() + b"\n"
-        write_whole(self.mark(job, attempt, kind), io.BytesIO(data))
+        write_whole(self.mark(job, attempt, kind), [data])
 
     def publish(self, job, attempt, paths, about):
         """Copy the files of a finished job into the folder, and its mark as the last one."""
         self.guard()
         entries = {}
         for name, path in paths.items():
+            self.check_size(job, name, os.path.getsize(path))  # Or `check` always returns it.
             with open(path, "rb") as source:
-                entries[name] = write_whole(self.result(job, attempt, name), source)
+                entries[name] = write_whole(self.result(job, attempt, name),
+                                            iter(lambda: source.read(BLOCK), b""))
         self.write_mark(job, attempt, "done", {**about, "files": entries})
 
     def board(self):
@@ -510,31 +524,51 @@ class Folder:
         return Status("failed" if failures >= self.manifest.attempts else "free", last, failures)
 
     def record(self, job, attempt):
-        """What the worker wrote about a finished job, or None if that is damaged."""
+        """What the worker wrote about a finished job."""
         value = parse_mark(read_mark(self.mark(job, attempt, "done")))
         files = value.get("files")
-        if type(files) is not dict or set(files) != set(outputs(self.manifest.render)):
-            return None
-        sound = all(type(entry) is dict and type(entry.get("bytes")) is int
-                    and type(entry.get("sha256")) is str for entry in files.values())
-        return value if sound else None
-
-    def read(self, job, attempt, name):
-        """The bytes of a result, if they match its hash."""
-        record = self.record(job, attempt)
-        if record is None:
+        if (type(files) is not dict or set(files) != set(outputs(self.manifest.render))
+                or not all(type(entry) is dict and type(entry.get("bytes")) is int
+                           and type(entry.get("sha256")) is str for entry in files.values())):
             raise Failed("the record of its hashes is damaged")
-        entry, path = record["files"][name], self.result(job, attempt, name)
+        return value
+
+    def check_size(self, job, name, size):
+        """Fail if a result is larger than the renderer can have written it."""
+        limit = MAX_MARK
+        if name != "qa.json":
+            # The worst case of deflate is 9 bits for a byte.
+            limit += job.rows * (1 + 3 * self.manifest.render["width"]) * 9 // 8
+        if size > limit:
+            raise Failed(f"{name} is larger than {limit} bytes")
+
+    def blocks(self, job, attempt, name):
+        """The bytes of a result, piece by piece. Fails after the last one if they do not match
+        the recorded hash."""
+        entry, digest = self.record(job, attempt)["files"][name], hashlib.sha256()
+        left = entry["bytes"]
+        self.check_size(job, name, left)  # A wrong record may fit a file that is just as wrong.
         try:
-            info = os.lstat(path)
-            if not stat.S_ISREG(info.st_mode) or info.st_size != entry["bytes"]:
-                raise Failed(f"{name} is not a file of the recorded size")
-            with open(path, "rb") as file:
-                data = file.read()
+            with open_regular(self.result(job, attempt, name)) as file:
+                if os.fstat(file.fileno()).st_size != left:
+                    raise Failed(f"{name} is not a file of the recorded size")
+                while block := file.read(min(BLOCK, left)):
+                    left -= len(block)
+                    digest.update(block)
+                    yield block
         except OSError as error:
             raise Failed(f"{name} cannot be read: {error.strerror}") from None
-        if hashlib.sha256(data).hexdigest() != entry["sha256"]:
+        if digest.hexdigest() != entry["sha256"]:
             raise Failed(f"{name} does not match its hash")
+
+    def verify(self, job, attempt, name):
+        for _ in self.blocks(job, attempt, name):
+            pass
+
+    def read(self, job, attempt, name):
+        data = bytearray()  # Joining a list of blocks would need twice the memory.
+        for block in self.blocks(job, attempt, name):
+            data += block
         return data
 
 
@@ -601,9 +635,10 @@ class Watch:
 
     def silent(self, path):
         content, now = read_mark(path), self.clock()
+        digest = hashlib.sha256(content).digest()
         before, since = self.seen.get(path, (None, now))
-        if content != before:
-            self.seen[path] = content, now
+        if digest != before:
+            self.seen[path] = digest, now
             return False
         every = positive(parse_mark(content).get("every"), MAX_BEAT) or BEAT
         return now - since > PATIENCE * every
@@ -751,37 +786,49 @@ class Worker:
 # PNG files, in the one form that the renderer writes: RGB, 8 bits, not interlaced.
 
 def png_chunk(kind, body):
-    return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    return b"".join([struct.pack(">I", len(body)), kind, body,
+                     struct.pack(">I", zlib.crc32(body, zlib.crc32(kind)))])
 
 
 def png_header(width, height):
     return struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
 
 
-def read_png(data, width, height):
-    """The rows of a PNG, still filtered: one byte for the filter and then the pixels."""
-    chunks, at = [], len(PNG_SIGNATURE)
-    try:
-        while at < len(data):
+def png_chunks(data):
+    """The kind and the body of each chunk of a PNG."""
+    if not data.startswith(PNG_SIGNATURE):
+        return
+    data, at = memoryview(data), len(PNG_SIGNATURE)
+    while at < len(data):
+        try:
             size, kind = struct.unpack_from(">I4s", data, at)
             body = data[at + 8:at + 8 + size]
-            if data[at:at + 12 + size] != png_chunk(kind, body):
-                raise Failed("a chunk is damaged")
-            chunks.append((kind, body))
-            at += 12 + size
-    except struct.error:
-        raise Failed("the PNG is cut off") from None
-    kinds = [kind for kind, _ in chunks]
-    if (not data.startswith(PNG_SIGNATURE) or kinds[:1] != [b"IHDR"] or kinds[-1:] != [b"IEND"]
-            or set(kinds[1:-1]) != {b"IDAT"} or chunks[0][1] != png_header(width, height)):
-        raise Failed(f"not an RGB image of {width}x{height} in the form of the renderer")
-    size = height * (1 + 3 * width)
-    unpack = zlib.decompressobj()
+            code, = struct.unpack_from(">I", data, at + 8 + size)
+        except struct.error:
+            raise Failed("the PNG is cut off") from None
+        if code != zlib.crc32(body, zlib.crc32(kind)):
+            raise Failed("a chunk is damaged")
+        yield kind, body
+        at += 12 + size
+
+
+def read_png(data, width, height):
+    """The rows of a PNG, still filtered: one byte for the filter and then the pixels."""
+    form = f"not an RGB image of {width}x{height} in the form of the renderer"
+    chunks = png_chunks(data)
+    if next(chunks, None) != (b"IHDR", png_header(width, height)):
+        raise Failed(form)
+    size, rows, unpack, kind = height * (1 + 3 * width), bytearray(), zlib.decompressobj(), None
     try:
-        # One byte more than expected is enough to notice an image that would fill the memory.
-        rows = unpack.decompress(b"".join(body for _, body in chunks[1:-1]), size + 1)
+        for kind, body in chunks:
+            if kind != b"IDAT" or len(rows) > size:
+                break
+            # One byte more than expected is enough to notice an image that would fill the memory.
+            rows += unpack.decompress(body, size + 1 - len(rows))
     except zlib.error as error:
         raise Failed(f"the image data is damaged: {error}") from None
+    if kind != b"IEND" or next(chunks, None):
+        raise Failed(form)
     if len(rows) != size or not unpack.eof or max(rows[::1 + 3 * width]) > 4:
         raise Failed("the image data does not fit the size of the image")
     return rows
@@ -806,18 +853,17 @@ def without_row_above(row):
     return row
 
 
-def join_bands(bands, width):
-    """One PNG from (data, rows) for each band, from the top to the bottom."""
+def joined_png(bands, width, height):
+    """One PNG, piece by piece, from the rows of each band, from the top to the bottom."""
     pack, stride = zlib.compressobj(), 1 + 3 * width
-    packed = []
-    for data, height in bands:
-        rows = read_png(data, width, height)
-        packed.append(pack.compress(without_row_above(rows[:stride])))
-        packed.append(pack.compress(memoryview(rows)[stride:]))
-    packed.append(pack.flush())
-    header = png_header(width, sum(height for _, height in bands))
-    return b"".join([PNG_SIGNATURE, png_chunk(b"IHDR", header),
-                     png_chunk(b"IDAT", b"".join(packed)), png_chunk(b"IEND", b"")])
+    yield PNG_SIGNATURE + png_chunk(b"IHDR", png_header(width, height))
+    for rows in bands:
+        rows[:stride] = without_row_above(rows[:stride])
+        for at in range(0, len(rows), BLOCK):
+            if packed := pack.compress(rows[at:at + BLOCK]):
+                yield png_chunk(b"IDAT", packed)
+        del rows  # Before the next band is read.
+    yield png_chunk(b"IDAT", pack.flush()) + png_chunk(b"IEND", b"")
 
 
 # The commands.
@@ -846,7 +892,7 @@ def plan(args):
     if args.out == "-":
         sys.stdout.write(manifest.dump())
     else:
-        write_whole(args.out, io.BytesIO(manifest.dump().encode()))
+        write_whole(args.out, [manifest.dump().encode()])
         print(f"{args.out}: {len(jobs)} jobs for {manifest.renderer}")
     return 0
 
@@ -930,9 +976,10 @@ def check(args):
         if entry.state == "done":
             try:
                 for name in outputs(manifest.render):
-                    folder.read(job, entry.attempt, name)
+                    folder.verify(job, entry.attempt, name)
                 record = folder.record(job, entry.attempt)
-                intact[str(record.get("worker"))].append((job, entry.attempt, record["files"]))
+                hashes = {name: file["sha256"] for name, file in record["files"].items()}
+                intact[str(record.get("worker"))[:64]].append((job, entry.attempt, hashes))
             except Failed as error:
                 give_back(job, entry.attempt, str(error))
                 returned += 1
@@ -946,9 +993,9 @@ def check(args):
         compared = 0
         # At least one job of every worker, because one bad machine is what this looks for.
         for worker, jobs in sorted(intact.items()):
-            for job, attempt, files in random.sample(jobs, math.ceil(args.again * len(jobs))):
+            for job, attempt, hashes in random.sample(jobs, math.ceil(args.again * len(jobs))):
                 ours = renderer.hashes(manifest.render, job.frame, manifest.region(job))
-                wrong = [name for name in ours if ours[name] != files[name]["sha256"]]
+                wrong = [name for name in ours if ours[name] != hashes[name]]
                 compared += 1
                 if wrong:
                     give_back(job, attempt, f"{' and '.join(wrong)} of {worker} differs from a "
@@ -961,6 +1008,7 @@ def check(args):
 def join(args):
     manifest = Manifest.load(args.manifest)
     folder = Folder(args.folder, manifest)
+    width, height = manifest.render["width"], manifest.render["height"]
     frames = collections.defaultdict(list)
     for job, entry in zip(manifest.jobs, folder.board()):
         frames[job.frame].append((job, entry))
@@ -974,16 +1022,19 @@ def join(args):
         try:
             for name in outputs(manifest.render):
                 kind, extension = os.path.splitext(name)
-                parts = [(folder.read(job, entry.attempt, name), job.rows)
-                         for job, entry in bands]
+                target = os.path.join(args.out, f"{kind}_{frame:04d}{extension}")
                 if len(bands) == 1:
-                    data = parts[0][0]
+                    job, entry = bands[0]
+                    write_whole(target, folder.blocks(job, entry.attempt, name))
                 elif extension == ".png":
-                    data = join_bands(parts, manifest.render["width"])
+                    # One band after the other. All of them may not fit into the memory.
+                    rows = (read_png(folder.read(job, entry.attempt, name), width, job.rows)
+                            for job, entry in bands)
+                    write_whole(target, joined_png(rows, width, height))
                 else:
-                    continue  # The report of a band says nothing about the frame.
-                write_whole(os.path.join(args.out, f"{kind}_{frame:04d}{extension}"),
-                            io.BytesIO(data))
+                    # The report of a band says nothing about the frame.
+                    for job, entry in bands:
+                        folder.verify(job, entry.attempt, name)
             written += 1
         except Failed as error:
             print(f"frame {frame:04d}: {error}. Run `check` and then `work` again")
