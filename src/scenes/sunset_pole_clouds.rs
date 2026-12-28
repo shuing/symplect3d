@@ -4,6 +4,8 @@
 //! cylindrical transformer, and wind-swaying power lines
 //! silhouetted against dramatic advected sunset cumulus clouds.
 
+mod clouds;
+
 use std::cell::RefCell;
 
 use glam::{Vec2, Vec3, Vec3Swizzles, Vec4};
@@ -13,7 +15,7 @@ use crate::field::{CloudField, CloudMemo, WindField};
 use crate::material::{weathered_concrete, weathered_steel, LightingRig, Material};
 use crate::math::portable::{exp, sin};
 use crate::math::{lerp, smoothstep, Aabb, Ray};
-use crate::render::{RenderConfig, Scene, SceneFrame};
+use crate::render::{RenderConfig, SampleId, Scene, SceneFrame};
 use crate::sdf::{
     lanes_of, soft_shadow, sphere_trace, sphere_trace_batch, Hit, SdfBatch, SdfSample,
 };
@@ -69,6 +71,10 @@ const TRACE_EPSILON: f32 = 1.2e-3;
 /// No ray can hit a shape from farther away than this. The hit tolerance of
 /// [sphere_trace] is largest at the end of the ray.
 const REACH: f32 = TRACE_EPSILON * (1.0 + 0.015 * TRACE_END) + BOUND_MARGIN;
+
+const CLOUD_STEPS: usize = 14;
+/// Color of the clouds away from the sun.
+const CLOUD_SHADOW: Vec3 = Vec3::new(0.11, 0.16, 0.34);
 
 /// The X, Y and Z coordinates of four points.
 type Points = [Vec4; 3];
@@ -326,6 +332,8 @@ struct PoleFrame<'a> {
     scene: &'a SunsetPoleCloudsScene,
     time_sec: f32,
     geometry: PoleGeometry,
+    /// None for a direct query.
+    skies: Option<clouds::Skies<'a>>,
 }
 
 impl Default for SunsetPoleCloudsScene {
@@ -410,6 +418,7 @@ impl SunsetPoleCloudsScene {
             scene: self,
             time_sec,
             geometry: PoleGeometry::new(self.wire_sway(time_sec)),
+            skies: None,
         }
     }
 
@@ -566,30 +575,44 @@ impl PoleGeometry {
 
 impl SunsetPoleCloudsScene {
     fn shade_sky(&self, ray: &Ray, time_sec: f32) -> (Vec3, f32) {
-        let sky = self.lighting.sample_sky(ray.dir);
         let (cloud_col, trans) = self.march_clouds(ray, time_sec);
+        self.behind_clouds(ray, cloud_col, trans)
+    }
+
+    /// Beauty and Clay of the sky behind clouds that send this light and let this part through.
+    fn behind_clouds(&self, ray: &Ray, cloud_col: Vec3, trans: f32) -> (Vec3, f32) {
+        let sky = self.lighting.sample_sky(ray.dir);
         let base_bg = lerp(0.16, 0.34, smoothstep(-0.1, 0.65, ray.dir.y));
         (sky * trans + cloud_col, lerp(0.62, base_bg, trans))
     }
 
-    /// Lightweight volumetric cumulus ray-march for sunset sky backdrop.
-    fn march_clouds(&self, ray: &Ray, time_sec: f32) -> (Vec3, f32) {
+    /// Where a ray enters the cloud layer and the length of its steps, if it crosses it.
+    fn cloud_steps(&self, ray: &Ray) -> Option<(f32, f32)> {
         if ray.dir.y <= 0.02 {
-            return (Vec3::ZERO, 1.0);
+            return None;
         }
         let t_base = ((self.clouds.base_altitude - ray.origin.y) / ray.dir.y).max(2.0);
         let t_top = ((self.clouds.top_altitude - ray.origin.y) / ray.dir.y).min(240.0);
-        if t_top <= t_base {
-            return (Vec3::ZERO, 1.0);
-        }
+        (t_top > t_base).then(|| (t_base, (t_top - t_base) / CLOUD_STEPS as f32))
+    }
 
-        const STEPS: usize = 14;
+    /// How much the clouds scatter sunlight along a ray.
+    fn cloud_phase(&self, ray: &Ray) -> f32 {
+        let sun_dot = ray.dir.dot(self.lighting.sun_dir).clamp(-1.0, 1.0);
+        lerp(0.55, 1.75, smoothstep(-0.3, 0.95, sun_dot))
+    }
+
+    /// Lightweight volumetric cumulus ray-march for sunset sky backdrop.
+    // clouds::Skies::march repeats these operations for many rays. Change both.
+    fn march_clouds(&self, ray: &Ray, time_sec: f32) -> (Vec3, f32) {
+        let Some((t_base, dt)) = self.cloud_steps(ray) else {
+            return (Vec3::ZERO, 1.0);
+        };
+        const STEPS: usize = CLOUD_STEPS;
         const GROUPS: usize = STEPS.div_ceil(4);
-        let dt = (t_top - t_base) / STEPS as f32;
         let mut trans = 1.0f32;
         let mut light_acc = Vec3::ZERO;
-        let sun_dot = ray.dir.dot(self.lighting.sun_dir).clamp(-1.0, 1.0);
-        let phase = lerp(0.55, 1.75, smoothstep(-0.3, 0.95, sun_dot));
+        let phase = self.cloud_phase(ray);
 
         // At the same step, adjacent rays mostly sample the same lattice cells, both on the
         // ray and toward the sun. Corner values depend only on the cell, so each worker
@@ -624,7 +647,7 @@ impl SunsetPoleCloudsScene {
                         })[lane];
                         let beer = exp(-d_sun * 2.4);
                         let warm_lit = self.lighting.sun_color * (0.55 * beer * phase);
-                        let cool_shadow = Vec3::new(0.11, 0.16, 0.34) * (1.0 - beer * 0.6);
+                        let cool_shadow = CLOUD_SHADOW * (1.0 - beer * 0.6);
                         let attenuation = exp(-d * dt * 0.18);
                         let scatter = (warm_lit + cool_shadow) * (1.0 - attenuation);
                         light_acc += trans * scatter;
@@ -654,7 +677,10 @@ impl Scene for SunsetPoleCloudsScene {
     }
 
     fn prepare_frame(&self, cfg: RenderConfig) -> std::io::Result<Box<dyn SceneFrame + '_>> {
-        Ok(Box::new(self.frame(cfg.time_sec())))
+        Ok(Box::new(PoleFrame {
+            skies: Some(clouds::Skies::new(self, &cfg)),
+            ..self.frame(cfg.time_sec())
+        }))
     }
 
     fn trace_primary(&self, ray: &Ray, time_sec: f32) -> Option<Hit> {
@@ -754,6 +780,20 @@ impl SceneFrame for PoleFrame<'_> {
             for (hit, (i, far)) in found.into_iter().zip(ends).take(count) {
                 hits[i] = hit.filter(|hit| hit.t <= far);
             }
+        }
+    }
+
+    fn trace_samples(&self, rays: &[Ray], ids: &[SampleId], hits: &mut [Option<Hit>]) {
+        self.trace_batch(rays, hits);
+        if let Some(skies) = &self.skies {
+            skies.prepare(rays, ids, hits);
+        }
+    }
+
+    fn shade_sample(&self, ray: &Ray, hit: Option<&Hit>, id: SampleId) -> (Vec3, f32) {
+        match (hit, &self.skies) {
+            (None, Some(skies)) => skies.shade(ray, id),
+            _ => self.shade_pair(ray, hit),
         }
     }
 
