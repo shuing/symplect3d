@@ -1,6 +1,6 @@
 [English](guide.md) | 日本語 | [简体中文](guide.zh-CN.md) | [入口へ戻る](../README.ja.md)
 
-# symplect3d 詳しいガイド (v0.1.3)
+# symplect3d 詳しいガイド (v0.2.0)
 
 > **symplect3d** は、プロシージャル 3D シーンの構築、Beauty と Clay の同時レンダリング、自然環境音の合成を行う CUDA 非依存の Rust ライブラリと CLI です。
 
@@ -10,11 +10,11 @@
 
 - [1. 概要と設計思想](#1-概要と設計思想)
 - [2. 前提環境と動作検証済み環境](#2-前提環境と動作検証済み環境)
-  <br>[動作検証済み環境 · 2026-12-28 JST](#動作検証済み環境--2026-12-28-jst) · [macOS · Apple Silicon での検証 · 2026-12-28 JST](#macos--apple-silicon-での検証--2026-12-28-jst) · [スモークレンダリング · 640×360 · Rayon 2 スレッド](#スモークレンダリング--640360--rayon-2-スレッド)
+  <br>[macOS での実測 · 2026-12-28 JST](#macos-での実測--2026-12-28-jst) · [Linux と Windows](#linux-と-windows) · [スモークレンダリング · 640×360](#スモークレンダリング--640360)
 - [3. 導入手順と使い方（クイックスタート）](#3-導入手順と使い方クイックスタート)
-  <br>[ビルドと組み込みシーンの確認](#ビルドと組み込みシーンの確認) · [1 枚の絵を 7 段階で描く](#1-枚の絵を-7-段階で描く) · [両シーンのレンダリングと QA JSON の出力](#両シーンのレンダリングと-qa-json-の出力) · [OpenCV で 2 組の画像を検証](#opencv-で-2-組の画像を検証) · [ベンチマークと再現性の確認](#ベンチマークと再現性の確認) · [1 フレームのハードカットを確認](#1-フレームのハードカットを確認) · [布のシミュレーション](#布のシミュレーション) · [糸のシミュレーション](#糸のシミュレーション) · [皮膚のシェーディング](#皮膚のシェーディング) · [肌を流れる液体](#肌を流れる液体) · [台風に舞う葉](#台風に舞う葉) · [ししおどしの動きと打音](#ししおどしの動きと打音) · [GPU でのカーネル実行](#gpu-でのカーネル実行) · [自然環境音の合成とプレビュー動画の作成](#自然環境音の合成とプレビュー動画の作成) · [CLI リファレンス](#cli-リファレンス) · [Rust ライブラリとしての利用例](#rust-ライブラリとしての利用例)
+  <br>[ビルドと組み込みシーンの確認](#ビルドと組み込みシーンの確認) · [1 枚の絵を 7 段階で描く](#1-枚の絵を-7-段階で描く) · [両シーンのレンダリングと QA JSON の出力](#両シーンのレンダリングと-qa-json-の出力) · [OpenCV で 2 組の画像を検証](#opencv-で-2-組の画像を検証) · [ベンチマークと再現性の確認](#ベンチマークと再現性の確認) · [1 フレームのハードカットを確認](#1-フレームのハードカットを確認) · [布のシミュレーション](#布のシミュレーション) · [糸のシミュレーション](#糸のシミュレーション) · [皮膚のシェーディング](#皮膚のシェーディング) · [肌を流れる液体](#肌を流れる液体) · [台風に舞う葉](#台風に舞う葉) · [ししおどしの動きと打音](#ししおどしの動きと打音) · [水平線まで水面を描く](#水平線まで水面を描く) · [澄んだ水をのぞく](#澄んだ水をのぞく) · [地面に雲を置く](#地面に雲を置く) · [斜面に粉の雲を流す](#斜面に粉の雲を流す) · [斜面に岩を転がす](#斜面に岩を転がす) · [動くものをぶれさせる](#動くものをぶれさせる) · [水平線をかすませる](#水平線をかすませる) · [GPU でのカーネル実行](#gpu-でのカーネル実行) · [自然環境音の合成とプレビュー動画の作成](#自然環境音の合成とプレビュー動画の作成) · [CLI リファレンス](#cli-リファレンス) · [Rust ライブラリとしての利用例](#rust-ライブラリとしての利用例) · [領域、追加の画像、状態の保存](#領域追加の画像状態の保存)
 - [4. 数式と実装の対応](#4-数式と実装の対応)
-  <br>[4.1 1 枚の絵の 7 段階](#41-1-枚の絵の-7-段階) · [4.2 距離場とスフィアトレーシング](#42-距離場とスフィアトレーシング) · [4.3 滑らかな和](#43-滑らかな和) · [4.4 柔らかい影](#44-柔らかい影) · [4.5 ノイズと雲](#45-ノイズと雲) · [4.6 波の重ね合わせ](#46-波の重ね合わせ) · [4.7 積分法と名前](#47-積分法と名前) · [4.8 布と糸](#48-布と糸) · [4.9 表面下散乱](#49-表面下散乱) · [4.10 ししおどし](#410-ししおどし) · [4.11 トーンカーブ](#411-トーンカーブ) · [4.12 ディザ](#412-ディザ)
+  <br>[4.1 1 枚の絵の 7 段階](#41-1-枚の絵の-7-段階) · [4.2 距離場とスフィアトレーシング](#42-距離場とスフィアトレーシング) · [4.3 滑らかな和](#43-滑らかな和) · [4.4 柔らかい影](#44-柔らかい影) · [4.5 ノイズと雲](#45-ノイズと雲) · [4.6 波の重ね合わせ](#46-波の重ね合わせ) · [4.7 積分法と名前](#47-積分法と名前) · [4.8 布と糸](#48-布と糸) · [4.9 表面下散乱](#49-表面下散乱) · [4.10 ししおどし](#410-ししおどし) · [4.11 トーンカーブ](#411-トーンカーブ) · [4.12 ディザ](#412-ディザ) · [4.13 水を通る光](#413-水を通る光) · [4.14 海の波](#414-海の波) · [4.15 煙の中の光](#415-煙の中の光) · [4.16 体積を保つ空気](#416-体積を保つ空気) · [4.17 触れ合う岩](#417-触れ合う岩) · [4.18 動きのぶれ](#418-動きのぶれ)
 - [5. アーキテクチャと中核不変条件（AI エージェント契約）](#5-アーキテクチャと中核不変条件ai-エージェント契約)
   <br>[水・運動・音の連動](#水運動音の連動) · [モジュール構成](#モジュール構成) · [中核となる不変条件](#中核となる不変条件)
 - [6. AI ワークフロー＆オーケストレーションのコツ](#6-ai-ワークフローオーケストレーションのコツ)
@@ -42,76 +42,65 @@
 
 ライブラリと CLI のビルドには Rust と Cargo **1.85 以上**（Edition 2021）が必要です。診断には Python **3.10 以上**、OpenCV、NumPy を、動画化には libx265 対応の FFmpeg と FFprobe を任意で使用します。
 
-### 動作検証済み環境 · 2026-12-28 JST
+### macOS での実測 · 2026-12-28 JST
 
-| 項目 | この環境での実測値 |
-| --- | --- |
-| OS / Kernel | Debian GNU/Linux 13 (trixie) · `Linux 6.12.115+ x86_64` |
-| CPU / RAM | Intel(R) Xeon(R) Processor · 8 vCPUs · 15 GiB RAM · 0 B swap |
-| Rust / Cargo | `rustc 1.85.1` / `cargo 1.85.1` |
-| FFmpeg / FFprobe | `ffmpeg 7.1.6` / `ffprobe 7.1.6` |
-| Python / OpenCV / NumPy | `Python 3.13.5` / `OpenCV 5.1.0` (`opencv-python-headless 5.1.0.95`) / `NumPy 2.5.5` |
-| `CARGO_BUILD_JOBS=2 cargo test` | **189 passed, 0 failed** · ライブラリテスト 137 件 + 統合テスト 31 件 + サンプルのテスト 1 件 + ドキュメントテスト 20 件 · コンパイル警告 0 件 |
-| `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` (Clippy, rustdoc) |
-| `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py` | **11 passed, 0 failed** |
-| `cargo test --features wgpu --test gpu` | **11 passed, 0 failed** · lavapipe と llvmpipe で実行、実機の GPU は未検証 |
-| 風の環境音 · `sunset_pole_clouds` · 3.00 s | `16.0 ms` · 48 kHz / 24-bit / stereo PCM WAV · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
-
-### macOS · Apple Silicon での検証 · 2026-12-28 JST
-
-検査は `508a33c` で、時間の計測は1つ前の `b95e091` で実行しました。両者の描画結果はバイト単位で同じです。スレッド数と解像度ごとの所要時間、照合用のチェックサムを含む全体の記録は [issue #8](https://github.com/tuzuminami/symplect3d/issues/8) にあります。
+この章の数値は、v0.2.0 のコードを 1 台の Mac で実行して得たものです。測定中は他の処理も動いていました。
 
 | 項目 | この Mac での実測値 |
 | --- | --- |
 | OS / Kernel | macOS 27.2.1 · `Darwin 27.2.0 arm64` |
 | CPU / GPU / RAM | Apple M3 Pro · 高性能 5 コア + 高効率 6 コア · 14 コア GPU · 18 GB RAM |
-| Rust / Cargo | `1.99.1`。検査は `1.85.1` でも実行 |
+| Rust / Cargo | `1.99.1` |
 | Python / OpenCV / NumPy | `Python 3.10.11` / `OpenCV 5.1.0` / `NumPy 2.2.6` |
-| `cargo test` | **145 passed, 0 failed** · ライブラリテスト 103 件 + 統合テスト 26 件 + ドキュメントテスト 16 件 |
-| `cargo fmt` / `cargo clippy` / `cargo doc` | Rust 1.85.1 で **PASS** · `-D warnings` (Clippy, rustdoc) |
-| `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py` | **11 passed, 0 failed** |
-| `cargo test --features wgpu --test gpu` | **8 passed, 0 failed** · Apple M3 Pro の GPU（Metal）で実行 |
-| 風の環境音 · `sunset_pole_clouds` · 3.00 s | `11.1 ms` · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
-| スモークレンダリング · `sunset_pole_clouds` | レンダリング時間 `179.6 ms` · CPU 時間 `360.0 ms` |
-| スモークレンダリング · `snow_shore_macro` | レンダリング時間 `431.7 ms` · CPU 時間 `860.0 ms` |
+| `cargo test --locked` | **352 passed, 0 failed**、2 ignored · ライブラリ 178 + コマンドライン 2 + 統合 144 + サンプル 1 + ドキュメント 27 · コンパイラ警告 0 |
+| `SYMPLECT3D_REQUIRE_GPU=1 cargo test --locked --features wgpu` | **368 passed, 0 failed** · Apple M3 Pro の GPU テスト 11 件（Metal）を含む |
+| `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` （Clippy、rustdoc）、`--features wgpu` でも同じ |
+| `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_release_check.py` | **30 passed, 0 failed** |
+| 風の音 · `sunset_pole_clouds` · 3.00 秒 | `12.4 ms` · 48 kHz / 24-bit / stereo PCM WAV · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
+| 風の音 · `snow_shore_macro` · 3.00 秒 | `12.4 ms` · RMS `-17.27 dBFS` · Peak `-3.00 dBFS` |
 
-スモークレンダリングの条件は次の節と同じです。次の節の表にある QA の値は、両シーンの `geometry_hash` を含め、この Mac でもすべて同じでした。4 枚の PNG は Linux の出力とバイト単位で一致しました。計測中は、この Mac で他の処理も動いていました。
+どちらの WAV ファイルも、v0.1.3 のものとバイト単位で一致します。
 
-その後の変更で、両シーンとも速くなりました。v0.1.2 に、海岸のシーンで 4 本ずつレイを追跡する変更と、雲の密度を 4 段ずつまとめて計算する変更を加えた版では、同じスモークレンダリングが `sunset_pole_clouds` でレンダリング時間 `67.0 ms`、CPU 時間 `120.0 ms`、`snow_shore_macro` でレンダリング時間 `153.1 ms`、CPU 時間 `270.0 ms` でした（2 スレッド、10 回の中央値、他の処理も動作中）。
+### Linux と Windows
 
-Windows（x86-64）では、GitHub Actions の自動テストだけを実行しています。Linux ARM64 と Intel Mac は未検証です。
+この版では、Linux での測定をやり直していません。GitHub Actions が、プルリクエストのたびに [`.github/workflows`](../.github/workflows) の検査を実行します。内容は、Linux x86-64 の Rust 1.85.0 と stable での整形、テスト、ドキュメント生成、Clippy、macOS と Windows でのテスト、Linux での Python テストです。これらの実行環境に GPU はありません。Linux ARM64 と Intel Mac は未検証です。
 
-どの環境でも `cargo test --lib portable` を実行すると、正弦、指数関数、べき乗がこのホストと同じビットを返すか確認できます。
+どの環境でも `cargo test --lib portable` を実行すると、正弦、指数関数、べき乗が基準値と同じビットを返すか確認できます。
 
-### スモークレンダリング · 640×360 · Rayon 2 スレッド
+### スモークレンダリング · 640×360
 
-リリースビルドで `--pass both --frame 0 --frames 1 --fps 30 --samples 1`、`RAYON_NUM_THREADS=2` を指定し、各シーンを 10 回描画した中央値を示します。`scripts/bench.py` で v0.1.0 と交互に計測しました。レンダリング時間はレイの追跡、シェーディング、形状ハッシュの算出を含みます。CPU 時間は QA と PNG 出力を含むプロセス全体で全スレッドが使った時間の合計です。所要時間は共有環境の負荷で変動します。
+設定は `--pass both --frame 0 --frames 1 --fps 30 --samples 1` です。`scripts/bench.py` で v0.1.3 と交互に、Rayon のスレッド数ごとに 11 回描画しました。表は中央値を「レンダリング時間 / CPU 時間」の順に ms で示します。レンダリング時間は、レイの追跡、シェーディング、形状ハッシュの算出を含みます。CPU 時間は、QA と PNG 出力を含むプロセス全体で、全スレッドが使った時間の合計です。
 
-同じ環境で Rayon のスレッド数を 1、2、4 に設定して各 5 回描画しました。どちらのシーンも、両パスの PNG と QA JSON が毎回 v0.1.0（`4810ba3`）とバイト単位で一致しました。
-
-| 指標 | `sunset_pole_clouds` | `snow_shore_macro` |
+| シーンとスレッド数 | v0.1.3 | v0.2.0 |
 | --- | --- | --- |
-| レンダリング時間 | `288.4 ms` | `550.1 ms` |
-| 同時に計測した v0.1.0 のレンダリング時間 | `614.9 ms` | `1469.7 ms` |
-| CPU 時間 | `580.0 ms` | `1100.0 ms` |
-| 同時に計測した v0.1.0 の CPU 時間 | `1230.0 ms` | `2940.0 ms` |
+| `sunset_pole_clouds` · 1 | 110.4 / 116.0 | 111.4 / 117.0 |
+| `sunset_pole_clouds` · 2 | 56.6 / 117.8 | 57.2 / 118.9 |
+| `sunset_pole_clouds` · 4 | 34.3 / 137.2 | 34.5 / 137.8 |
+| `snow_shore_macro` · 1 | 288.2 / 281.6 | 276.1 / 281.9 |
+| `snow_shore_macro` · 2 | 179.0 / 329.5 | 183.1 / 335.5 |
+| `snow_shore_macro` · 4 | 76.3 / 307.1 | 81.9 / 326.1 |
+
+2 つの版の画像には、意図した違いがあります。v0.2.0 では空の反射を修正したため、両シーンの Beauty の画素が変わります（[#19](https://github.com/tuzuminami/symplect3d/issues/19)）。Clay の PNG は v0.1.3 とバイト単位で一致し、2 つの `geometry_hash` も変わりません。
+
+| 指標（2 スレッド） | `sunset_pole_clouds` | `snow_shore_macro` |
+| --- | --- | --- |
 | `total_pixels` | `230,400` | `230,400` |
 | `geometry_parity_mismatch_px` | `0 px` | `0 px` |
 | `clay_max_chroma_diff` | `0` | `0` |
 | `clay_non_neutral_px` | `0` | `0` |
 | `clay_pct_neutral` | `100.0%` | `100.0%` |
-| `clay_edge_overlap_ratio` | `0.9608` | `0.7868` |
-| `sobel_gradient_correlation` | `0.905393` | `0.490933` |
-| `beauty_mean_luma` | `202.609` | `172.217` |
+| `clay_edge_overlap_ratio` | `0.9671` | `0.8096` |
+| `sobel_gradient_correlation` | `0.910735` | `0.562612` |
+| `beauty_mean_luma` | `202.369` | `173.436` |
 | `clay_mean_luma` | `124.997` | `137.001` |
-| `beauty_clipped_white_pct` | `0.0000%` | `0.7622%` |
+| `beauty_clipped_white_pct` | `0.0000%` | `0.7535%` |
 | `geometry_hash` | `d3ae9c45d33a497d` | `a1bea83164558379` |
 | `engine_matches_images` | `true` | `true` |
 | Rust + OpenCV | **PASS** | **PASS** |
 
-#10 と #11 の反映後、同じ Linux x86_64 環境で `scripts/bench.py` により `b4250b9` の `main` と比較しました（交互に 10 回ずつ描画した中央値、他の処理も動作中）。`sunset_pole_clouds` のレンダリング時間は、1 スレッドで `749.2 ms` から `252.1 ms`、2 スレッドで `377.8 ms` から `128.1 ms`、4 スレッドで `192.1 ms` から `68.2 ms` に短縮し、CPU 時間は `760.0 ms` から `260.0 ms` に減りました。`snow_shore_macro` は `b4250b9` との差が約 1% 以内でした。両シーンの PNG と QA JSON はすべて `b4250b9` とバイト単位で一致し、160×90 のタイムライン全 900 フレームでも一致しました。3 秒の WAV も一致しました。
-
 ## 3. 導入手順と使い方（クイックスタート）
+
+以下の節で、共有ホストでの値として挙げている所要時間と負荷は、以前の版を Linux の仮想マシンで測ったもので、この版では測り直していません。この版の値は 2 章にあります。
 
 ### ビルドと組み込みシーンの確認
 
@@ -172,6 +161,8 @@ python3 scripts/qa_diagnostics.py \
 同じ解像度の RGB8 画像を 2 枚指定します。`--qa-json` を指定すると、解像度とデコード後の各 RGB バッファの CRC32 を Rust レポートと照合し、別の画像との取り違えを検出します。省略時は Clay の無彩色だけで `pass` を判定し、形状関連の値は `null` になります。終了コードは合格が `0`、QA 不合格が `1`、引数や入出力のエラーが `2` です。2 つの CRC32 項目がない旧形式のレポートは再生成してください。
 
 Canny の重なり率は Beauty のエッジから 1 px 以内にある Clay エッジの割合です。Sobel 値は勾配強度のピアソン相関係数です。どちらも陰影で変動し、定義できない場合は `null` になります。平均輝度は出力画素に Rec.709 の重みを適用し、白飛び率は全チャンネルが 250 以上の画素から求めます。トーンカーブは全チャンネルが 255 になる値を出力せず、250 以上ではハイライトの階調が失われます。
+
+透明な面の奥が写るシーンでは、その奥の様子を Clay でも保存できます。`--clay-behind` に渡すと、レポートに `clay_behind_max_chroma_diff`、`clay_behind_non_neutral_px`、`clay_behind_edge_overlap_ratio` が加わり、画像が無彩色でなければ不合格になります。
 
 | `--diag-out` | 診断マップの見方 |
 | --- | --- |
@@ -263,6 +254,63 @@ RAYON_NUM_THREADS=2 cargo run --release --example shishi_odoshi -- 20 640 360 1 
 
 このコマンドでの状態のハッシュは `e96d8358d1f493f5`、モノラル音声のハッシュは `b30837ca51bfc773` でした。1、2、4 スレッドで 4 ファイルすべてがバイト単位で一致しました。この環境で各 3 回実行した中央値は、20 秒分の運動の計算に 22.4～22.5 ms、ハッシュ計算を含む音声合成に 14.2～14.6 ms、描画にスレッド数順で 1544.3、791.9、392.1 ms でした。
 
+### 水平線まで水面を描く
+
+```bash
+cargo run --release --example open_sea -- 1 1280 720 8 ./out/sea
+cargo run --release --example open_water -- 1 1280 720 8 ./out/water
+```
+
+`open_sea` は、FFT で作るさまざまな長さの波 `Sea` を、`HeightMap` を使って水平線まで描きます。`open_water` は、3 つの波からなる軽量な `WaveField` を同じ方法で描きます。引数はフレーム数、幅、高さ、画素あたりのサンプル数、出力先（省略可）です。どちらも処理時間と形状ハッシュを表示します。ハッシュはスレッド数で変わりません。
+
+### 澄んだ水をのぞく
+
+```bash
+cargo run --release --example clear_water -- 1280 720 16 ./out/clear
+```
+
+岩と 2 本の杭が、波立つ澄んだ水の下にあり、水は砂の土手へ浅くなっていきます。底には光の模様が映ります。波の形を確かめられるように Clay では水面を不透明な灰色で描き、出力先には水の奥を Clay で描いた `clay_behind.png` も保存します。引数は幅、高さ、サンプル数、出力先（省略可）です。
+
+### 地面に雲を置く
+
+```bash
+cargo run --release --example ground_cloud -- 1280 720 8 ./out/cloud
+```
+
+輪、柱、球のまわりに雲が横たわります。物体は雲に影を落とし、雲は自分自身と地面に影を落とします。引数は幅、高さ、サンプル数、出力先（省略可）、レイを進める刻み（m）、最初の一歩の終わり方（`spread`、`same`、`plain`）です。
+
+### 斜面に粉の雲を流す
+
+```bash
+cargo run --release --example powder_slope -- ./out/powder
+```
+
+30 度の斜面で放した重い粉の雲を、体積を保つ空気のソルバー `FluidGrid` で運びます。`powder_slope.png` は 4 つの時刻を、斜面に沿った断面と、上から見た厚みの組で示します。引数は出力先、3 方向のセル数、ステップ数です。1 ステップの時間、量、状態のハッシュを表示します。
+
+### 斜面に岩を転がす
+
+```bash
+cargo run --release --example rolling_rocks -- 120 120 1 1280 720 ./out/rocks
+```
+
+大きさの違う岩が斜面を転がり、ぶつかり合って止まる様子を `RigidWorld` で解きます。引数は最初と最後のフレーム、間隔、幅、高さ、出力先です。30 fps の連番のうち指定したフレームの Beauty と Clay を PNG に書き、スレッド数に依存しないハッシュを表示します。
+
+### 動くものをぶれさせる
+
+```bash
+cargo run --release --example motion_blur -- ./out/blur
+```
+
+風に流れる円板と回る車輪を、180 度のシャッターで撮ります。画素の各サンプルが別々の瞬間を写し、各方式が等間隔の 64 瞬間からどれだけ離れているかを表示します。`motion_blur.png` は、ぶれなし、レイごとのでたらめな時刻、サンプルごとの瞬間（4 サンプルと 16 サンプル）を比べます。
+
+### 水平線をかすませる
+
+```bash
+cargo run --release --example horizon_haze -- 1280 720 ./out/haze
+```
+
+水平線まで続く灰色の平面を、既定のかすみと、地面が空の色につながる `AerialPerspective::horizon` の 2 通りで描きます。水平線付近の行の色を表示し、後者に 1 階調以上の段差が残ると失敗します。
+
 ### GPU でのカーネル実行
 
 ```bash
@@ -325,11 +373,13 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 | --- | --- | --- |
 | `info` | — | バージョン、バックエンド、スレッド数、CUDA の要否。feature `wgpu` が有効なら GPU アダプタも表示 |
 | `list-scenes` | — | シーン名と説明 |
-| `render` | `--scene`, `--pass`, `--width`, `--height`, `--frame`, `--frames`, `--fps`, `--samples`, `--out`, `--qa-json` | PNG 連番と任意の QA レポート |
+| `render` | `--scene`, `--pass`, `--width`, `--height`, `--region`, `--frame`, `--frames`, `--fps`, `--samples`, `--shutter`, `--out`, `--qa-json` | PNG 連番と任意の QA レポート |
 | `audio` | `--scene`, `--duration`, `--out` | 48 kHz / 24-bit / stereo WAV |
 
 - `--scene` は `sunset_pole_clouds`（`pole`、既定）と `snow_shore_macro`（`shore`）に対応します。`--pass` は `beauty`、`clay`、`both`（既定）、`split`、`timeline` から選びます。
 - 幅、高さ、フレーム数、fps、サンプル数には正の整数を指定します。上限は各辺 32,768 px、1 フレーム 67,108,864 画素、1 画素 16,777,216 サンプルです。フレーム番号は 0 始まりで、`u32` の範囲内に収めます。
+- `--region X,Y,W,H` は、フレームのうちその部分だけを描きます。画素は全体を描いたときと同じビットになり、レポートと `geometry_hash` はその領域のものです。
+- `--shutter` には、180（半フレーム）のように 360 を割り切る角度を指定します。画素の各サンプルが別々の瞬間を写します。サンプル数が 1 だと、ぶれは出ません。動く形は、多くてもサンプル数と同じ枚数の鮮明な像になり、カメラは静止したままで、すべての瞬間をまとめて準備します。
 - `--duration` は正の有限値で、丸めた結果がステレオ 1 サンプルフレーム以上かつ 32 ビット RIFF の容量内である必要があります。既定値は `--help`、バージョンは `--version` で確認できます。
 - 終了コードは成功が `0`、レンダリング・QA・入出力の失敗が `1`、引数の誤りが `2` です。`| head` などで標準出力が先に閉じても、レンダリングは最後まで続きます。
 - PNG、レポート、WAV は、書き込みが完了した時点で指定の名前になります。失敗や中断があっても不完全なファイルは残らず、以前のファイルがあればそのまま残ります。書き終えたファイルの名前を変更できない場合は失敗となり、新しい内容を持つ隠しファイル `.symplect3d-*.tmp` の名前をエラーに表示します。プロセスを強制終了した場合も、このファイルが残ることがあります。出力先を使う処理がないことを確認してから削除してください。出力名にはこの形式の名前を使わないでください。`render` は、2 つの出力がシンボリックリンク、または Linux と macOS ではハードリンクにより同じファイルになる場合と、出力先を確認できない場合に停止します。
@@ -365,9 +415,26 @@ fn main() -> std::io::Result<()> {
 
 独自の形状を描くには `render::Scene` を実装します。独自の力を加えるには `ParticleField::step_with` にクロージャを渡します。ベクトル型の `glam` はこのクレートから再エクスポートしています。
 
+### 領域、追加の画像、状態の保存
+
+`try_render_with` は、`RenderOptions` で領域やシャッターを指定できます。`try_render_layers` は、透明な面の奥の Clay 画像も返します。
+
+```rust,ignore
+let options = RenderOptions::default().clay_behind(true);
+let layers = try_render_layers(&scene, &CpuRayonBackend::new(), cfg, options)?;
+layers.pair.beauty.save_png("beauty.png")?;
+if let Some(behind) = layers.clay_behind {
+    behind.save_png("clay_behind.png")?;
+}
+```
+
+`SceneFrame` は、各サンプルの番号を受け取ります。呼び出しの順ではなくサンプルから瞬間やでたらめなずれを決めたい場合は、`trace_samples` と `shade_sample` を実装します。追加の画像を埋めるには `shade_clay_behind` を実装します。既定の実装は、これまでどおり `trace_batch` と `shade_pair` を呼びます。
+
+長いシミュレーションを途中から再開するには、同じ設定でソルバーを作り、状態を戻します。`Cloth` と `Strands` は `positions` と `velocities`（先にピンで固定）、`Leaves` はさらに角速度と向き（`set_orientation`）、`Film` は `state` と `set_state`、`ShishiOdoshi` は `state` と `set_state`（`strikes()` を併せて渡す）を使います。このクレートは保存ファイルの形式を定めません。
+
 ## 4. 数式と実装の対応
 
-どの項目も「絵 → 一言の説明 → 数式 → 計算しているコード」の順に並べています。数式を飛ばしても話は通じます。関数名のリンクは v0.1.3 の該当行へ、横のファイル名のリンクは現在のファイルへ移動します。
+どの項目も「絵 → 一言の説明 → 数式 → 計算しているコード」の順に並べています。数式を飛ばしても話は通じます。関数名のリンクは v0.2.0 の該当行へ、横のファイル名のリンクは現在のファイルへ移動します。
 
 図の曲線、等値線、メッシュは、公開 API の実際の出力から描いたものです。`python3 docs/figures/build.py` が [`examples/figure_data.rs`](../examples/figure_data.rs) を実行して描き直します。図の描き方の決まりは [`docs/figures/STYLE.md`](figures/STYLE.md) にあります（英語）。
 
@@ -387,7 +454,7 @@ fn main() -> std::io::Result<()> {
 
 5 と 7 は 1 回の呼び出しで同時に得られます。サンプルごとにレイを 1 回だけ追跡し、同じ交差を両方の陰影計算に渡します。
 
-[`try_render_dual`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/render.rs#L291-L393), [`save_png`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/render.rs#L111-L123) · [`src/render.rs`](../src/render.rs)
+[`try_render_layers`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/render.rs#L583-L731), [`save_png`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/render.rs#L119-L123) · [`src/render.rs`](../src/render.rs)
 
 ### 4.2 距離場とスフィアトレーシング
 
@@ -418,7 +485,7 @@ $`d_i`$：$`i`$ 歩目での距離。$`t_i`$：それまでに進んだ長さ。
 
 $`\mathbf k_j`$：4 つの頂点 $`(1,-1,-1)`$、$`(-1,-1,1)`$、$`(-1,1,-1)`$、$`(1,1,1)`$。$`\eta`$：ずらす幅で、許容誤差 $`\tau_i`$ 以上。
 
-[`sphere_trace`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/sdf.rs#L363-L403), [`estimate_normal`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/sdf.rs#L506-L511) · [`src/sdf.rs`](../src/sdf.rs)
+[`sphere_trace`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/sdf.rs#L363-L403), [`estimate_normal`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/sdf.rs#L506-L511) · [`src/sdf.rs`](../src/sdf.rs)
 
 ### 4.3 滑らかな和
 
@@ -440,7 +507,7 @@ d &= (1-h)\,d_2 + h\,d_1 - k\,h\,(1-h)
 
 $`d_1, d_2`$：2 つの形までの距離。$`|d_2-d_1| \lt k`$ の範囲の外では、小さい方をそのまま使います。2 つの距離が等しい所では、表面が $`k/4`$ だけ膨らみます。
 
-[`op_smooth_union`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/sdf.rs#L337-L353) · [`src/sdf.rs`](../src/sdf.rs)
+[`op_smooth_union`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/sdf.rs#L337-L353) · [`src/sdf.rs`](../src/sdf.rs)
 
 ### 4.4 柔らかい影
 
@@ -462,7 +529,7 @@ t_{i+1} &= t_i + \mathrm{clamp}(h_i,\ \Delta_{\min},\ 0.3\,t_{\max})
 
 $`h_i`$：長さ $`t_i`$ の点から物までの距離。$`k`$：影の鋭さ。$`\Delta_{\min}=\min(t_{\max}/250,\,0.02)`$。物との距離が $`\min(t_{\max}/50000,\,10^{-4})`$ を下回ると、遮られたとみなして 0 を返します。
 
-[`soft_shadow`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/sdf.rs#L615-L651) · [`src/sdf.rs`](../src/sdf.rs)
+[`soft_shadow`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/sdf.rs#L615-L651) · [`src/sdf.rs`](../src/sdf.rs)
 
 ### 4.5 ノイズと雲
 
@@ -496,7 +563,7 @@ r &= b - 0.18\,\bigl(1 - F_2(2.7\,\mathbf q + (0,\,0.03\,t,\,0))\bigr) \\
 
 $`h`$：層の中での高さ（0〜1）。$`S`$：`smoothstep`。$`c`$：雲の量（`coverage`）。$`\mathbf w`$：風。$`\sigma`$：`density_scale`。$`\rho`$：密度。ノイズで座標をゆがめる処理（ドメインワープ）は行っていません。
 
-[`value_noise3`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/math.rs#L249-L264), [`fbm`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/math.rs#L269-L291), [`shift_octave3`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/math.rs#L314-L319) · [`src/math.rs`](../src/math.rs)<br>[`CloudField::density_from`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/field.rs#L332-L365) · [`src/field.rs`](../src/field.rs)
+[`value_noise3`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/math.rs#L249-L264), [`fbm`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/math.rs#L269-L291), [`shift_octave3`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/math.rs#L314-L319) · [`src/math.rs`](../src/math.rs)<br>[`CloudField::density_from`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/field.rs#L332-L365) · [`src/field.rs`](../src/field.rs)
 
 ### 4.6 波の重ね合わせ
 
@@ -519,7 +586,7 @@ $`h`$：層の中での高さ（0〜1）。$`S`$：`smoothstep`。$`c`$：雲の
 
 $`A`$：振幅。$`k=2\pi/\lambda`$：波数。$`\varphi = k\,s\,t`$：速さ $`s`$ で進む位相。$`\mathbf d`$：進む向き。$`\mathbf d'`$：それを約 31° 回した向き。$`F_3`$：2D ノイズ `fbm2` の 3 段分。泡は、主なうねりの高い所と、別のノイズの高い所が重なる場所に現れます。
 
-[`WaveField::at_time`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/field.rs#L131-L155), [`WaveFrame::swell`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/field.rs#L195-L197), [`WaveFrame::ripple`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/field.rs#L219-L224), [`WaveFrame::foam`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/field.rs#L228-L232) · [`src/field.rs`](../src/field.rs)
+[`WaveField::at_time`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/field.rs#L131-L155), [`WaveFrame::swell`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/field.rs#L195-L197), [`WaveFrame::ripple`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/field.rs#L219-L224), [`WaveFrame::foam`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/field.rs#L228-L232) · [`src/field.rs`](../src/field.rs)
 
 ### 4.7 積分法と名前
 
@@ -545,7 +612,7 @@ $`\mathbf p, \mathbf v`$：位置と速度。$`\mathbf a`$：加速度。$`\Delt
 
 これが成り立つのは、抵抗のない力を `step_with` に渡した場合です。`ParticleField::step` は速度に依存する風の抗力を含むため、エネルギーは意図どおり減っていきます。布と糸には、次に説明する別の方法を使います。
 
-[`ParticleField::step_with`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/field.rs#L438-L480), [`ParticleField::step`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/field.rs#L415-L421) · [`src/field.rs`](../src/field.rs)
+[`ParticleField::step_with`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/field.rs#L438-L480), [`ParticleField::step`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/field.rs#L415-L421) · [`src/field.rs`](../src/field.rs)
 
 ### 4.8 布と糸
 
@@ -570,7 +637,7 @@ $`C`$：各区間がどれだけ長すぎるか。$`J`$：位置による $`C`$ 
 
 この方法は XPBD（拡張された位置ベースの力学）と呼ばれます。糸に沿うと行列は三重対角になるため、往復 1 回の計算で直接解けます。その後、速度を $`(\mathbf x - \mathbf x_{\text{old}})/\Delta t`$ とします。図は `Fabric::LINEN`、41 × 41 頂点の、5、13、45 フレーム目です。
 
-[`newton`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/yarn.rs#L224-L318), [`finish`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/yarn.rs#L393-L449) · [`src/yarn.rs`](../src/yarn.rs)<br>[`Cloth::step_with`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/cloth.rs#L332-L455), [`springs`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/cloth.rs#L571-L605) · [`src/cloth.rs`](../src/cloth.rs)
+[`newton`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/yarn.rs#L224-L318), [`finish`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/yarn.rs#L393-L449) · [`src/yarn.rs`](../src/yarn.rs)<br>[`Cloth::step_with`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/cloth.rs#L332-L455), [`springs`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/cloth.rs#L571-L605) · [`src/cloth.rs`](../src/cloth.rs)
 
 ### 4.9 表面下散乱
 
@@ -600,7 +667,7 @@ q = \sqrt{3\,\mu_a\,(\mu_a + \mu_s') + k^2}
 
 $`\mu_a`$：吸収係数。$`\mu_s'`$：換算散乱係数。図は、プリセット `Skin::LIGHT`、`MEDIUM`、`DARK` について、平らな面と半径 8 mm の指を比べたものです。
 
-[`Subsurface::new`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/subsurface.rs#L178-L262), [`Subsurface::diffuse`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/subsurface.rs#L274-L284), [`exitance`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/subsurface.rs#L57-L90) · [`src/subsurface.rs`](../src/subsurface.rs)
+[`Subsurface::new`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/subsurface.rs#L178-L262), [`Subsurface::diffuse`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/subsurface.rs#L274-L284), [`exitance`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/subsurface.rs#L57-L90) · [`src/subsurface.rs`](../src/subsurface.rs)
 
 ### 4.10 ししおどし
 
@@ -634,7 +701,7 @@ $`m, v`$：打つ点での実効質量と速さ。$`K`$：ヘルツ接触の剛�
 
 図では、`Tube::BAMBOO` の口が上がっている間だけ毎秒 0.1 L を注いでいます。約 0.54 L で傾き、約 7.2 秒ごとに石を打ちます。
 
-[`rates`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/shishi_odoshi.rs#L710-L740), [`midpoint`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/shishi_odoshi.rs#L743-L759), [`spill`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/shishi_odoshi.rs#L696-L705), [`Strike::blow`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/shishi_odoshi.rs#L227-L237), [`Tube::modes`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/shishi_odoshi.rs#L126-L155) · [`src/shishi_odoshi.rs`](../src/shishi_odoshi.rs)<br>[`ring`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/audio.rs#L274-L356) · [`src/audio.rs`](../src/audio.rs)
+[`rates`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/shishi_odoshi.rs#L823-L853), [`midpoint`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/shishi_odoshi.rs#L856-L872), [`spill`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/shishi_odoshi.rs#L809-L818), [`Strike::blow`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/shishi_odoshi.rs#L227-L237), [`Tube::modes`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/shishi_odoshi.rs#L126-L155) · [`src/shishi_odoshi.rs`](../src/shishi_odoshi.rs)<br>[`ring`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/audio.rs#L276-L358) · [`src/audio.rs`](../src/audio.rs)
 
 ### 4.11 トーンカーブ
 
@@ -663,7 +730,7 @@ Clay は、1 つの輝度 $`L`$ に、より単純な曲線を使います。
 \text{Clay} = \frac{L}{1 + L}
 ```
 
-[`tonemap_agx`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/color.rs#L11-L33), [`clay_to_u8`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/color.rs#L79-L86) · [`src/color.rs`](../src/color.rs)
+[`tonemap_agx`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/color.rs#L11-L33), [`clay_to_u8`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/color.rs#L79-L86) · [`src/color.rs`](../src/color.rs)
 
 ### 4.12 ディザ
 
@@ -685,7 +752,140 @@ p(x) &= 1 - |x| \quad (|x| \le 1)
 
 $`s`$：0〜1 に符号化した値。$`u_1, u_2`$：画素とフレームから作る、0〜1 の独立な 2 つの一様乱数。$`p`$：その差の分布で、三角形になります。3 色に同じノイズを足すため、灰色は灰色のまま変わらず、Clay は `R == G == B` を保ちます。
 
-[`triangular_dither`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/color.rs#L58-L64), [`clay_to_u8`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/color.rs#L79-L86) · [`src/color.rs`](../src/color.rs)
+[`triangular_dither`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/color.rs#L58-L64), [`clay_to_u8`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/color.rs#L79-L86) · [`src/color.rs`](../src/color.rs)
+
+### 4.13 水を通る光
+
+<p><picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="images/plates/refraction-narrow-dark.svg">
+  <source media="(max-width: 600px)" srcset="images/plates/refraction-narrow-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="images/plates/refraction-dark.svg">
+  <img src="images/plates/refraction-light.svg" width="100%" alt="波立つ水面を横から見た図。平行な太陽の光が曲がり、底で明るい筋に集まる。下は底の明るさの曲線で、平らな水の値を超える鋭い山がある。">
+</picture></p>
+
+水に当たった光は、一部がはね返り、残りは曲がって入ります。曲がった光が集まる所で、底が明るくなります。
+
+```math
+\begin{aligned}
+\mathbf t &= \eta\,\mathbf d + (\eta\,c_i - c_t)\,\mathbf m \\
+c_t &= \sqrt{1 - \eta^2 (1 - c_i^2)}
+\end{aligned}
+```
+
+```math
+\begin{aligned}
+s &= \frac{\eta\,c_i - c_t}{\eta\,c_i + c_t}, \quad p = \frac{c_i - \eta\,c_t}{c_i + \eta\,c_t} \\
+R &= \tfrac{1}{2}\,(s^2 + p^2)
+\end{aligned}
+```
+
+```math
+T(\ell) = e^{-a\,\ell}
+```
+
+$`\mathbf d`$: 光の向き。$`\mathbf m`$: 光の来る側を向いた水面の法線。$`\eta`$: 屈折率の比で、水に入るときは $`1/1.333`$。$`c_i, c_t`$: 曲がる前と後の、法線との角の余弦。$`R`$: はね返る割合。根号の中が負になると、光はすべてはね返ります。$`T`$: $`\ell`$ m 進んだあとに残る割合。$`a`$ は色ごとの吸収です。底の模様は、波の下に届く光を、平らな水の下に届く光で割った値です。
+
+[`ClearMedium::split`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/refraction.rs#L75-L117), [`transmittance`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/refraction.rs#L121-L137), [`caustics`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/caustics.rs#L414-L430) · [`src/refraction.rs`](../src/refraction.rs), [`src/caustics.rs`](../src/caustics.rs)
+
+模様の計算で扱わないもの: 戻る途中の 2 回目の屈折、波の影、底までの吸収と散乱、底に立つ物体。
+
+### 4.14 海の波
+
+<p><picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="images/plates/sea-narrow-dark.svg">
+  <source media="(max-width: 600px)" srcset="images/plates/sea-narrow-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="images/plates/sea-dark.svg">
+  <img src="images/plates/sea-light.svg" width="100%" alt="波の長さと速さの関係を両対数で描いた図。いちばん遅いのは長さ 1.8 cm の波。長い波ほど速く、深い水では増え続け、深さ 1 m では秒速約 3 m で頭打ちになる。">
+</picture></p>
+
+長い波は短い波を追い越します。だから、さまざまな長さの波でできた海は、形を変え続けます。
+
+```math
+\omega^2 = (g\,k + \sigma\,k^3)\tanh(k\,h)
+```
+
+```math
+\hat z(\mathbf k, t) = \hat z_0(\mathbf k)\,e^{-i\omega t} + \overline{\hat z_0(-\mathbf k)}\,e^{+i\omega t}
+```
+
+$`k`$: 波数（$`2\pi`$ を波の長さで割った値）。$`\omega`$: 角振動数。波の山は $`\omega/k`$ の速さで進みます。$`g = 9.81`$ m/s²、表面張力の項は $`\sigma = 7.2\cdot10^{-5}`$ m³/s²、$`h`$ は水深。$`\hat z`$: 時刻 $`t`$ まで位相を進めた、1 つの波の振幅。FFT ですべてを足して繰り返し模様のタイルにするため（Tessendorf, 2001）、どの時刻でも直接計算できます。
+
+[`angular_frequency`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/sea.rs#L111-L122), [`Waves::at_time`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/sea.rs#L381-L420) · [`src/sea.rs`](../src/sea.rs)
+
+扱わないもの: 波どうしの影響、砕ける波、山を尖らせる水平方向の動き。
+
+### 4.15 煙の中の光
+
+<p><picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="images/plates/smoke-narrow-dark.svg">
+  <source media="(max-width: 600px)" srcset="images/plates/smoke-narrow-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="images/plates/smoke-dark.svg">
+  <img src="images/plates/smoke-light.svg" width="100%" alt="左は左上から照らした煙の球の断面で、日が差し込む側がいちばん明るい。右は 1 本のレイに沿った変化で、集めた光が増え、奥から届く光の割合が減る。">
+</picture></p>
+
+レイは煙の中を少しずつ進みます。一歩ごとに、そこで散らばった光を足し、奥にあるものを少し隠します。
+
+```math
+\begin{aligned}
+T_i &= \exp\Bigl(-\sum_{j \le i} \kappa_j\,\Delta_j\Bigr) \\
+L &= \sum_i S_i\,\bigl(T_{i-1} - T_i\bigr)
+\end{aligned}
+```
+
+```math
+p(\cos\theta) = \frac{1 - a^2}{4\pi\,(1 + a^2 - 2a\cos\theta)^{3/2}}
+```
+
+$`\kappa_j`$: 区間 $`j`$ の煙が光を奪う強さ（1 m あたり）。$`\Delta_j`$: 区間の長さ。$`T_i`$: 奥からの光が最初の $`i`$ 区間を通り抜ける割合。$`S_i`$: その場所の煙が目に向けて送る光で、煙自身の影を通った日光と、空と地面の光からなります。$`p`$: 日光が角度 $`\theta`$ へ曲がる量。$`a`$ が前寄りか後ろ寄りかを決めます。散乱は 1 回だけ数えます。
+
+[`Medium::march`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/medium.rs#L278-L370), [`henyey_greenstein`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/medium.rs#L374-L379) · [`src/medium.rs`](../src/medium.rs)
+
+### 4.16 体積を保つ空気
+
+セルに流れ込んだ空気は、同じだけ出ていかなければなりません。空気を運んで力を加えたあと、ソルバーはこの釣り合いを戻す圧力を求めます。
+
+```math
+\begin{aligned}
+\sum_{n} (q_n - q_c) &= \sum_{f} u^{*}_f \\
+u_f &= u^{*}_f - (q_{\text{high}} - q_{\text{low}})
+\end{aligned}
+```
+
+$`u^{*}_f`$: 補正前の、面 $`f`$ を通る速度。1 行目では外向きを正とします。$`q`$: 速度の単位にそろえた圧力で、セル $`c`$ とその隣 $`n`$ の値。壁は何も通さず、開いた面の外では $`q`$ を 0 とします。マルチグリッド法の V サイクルを 4 回行うため、わずかな誤差は残ります。
+
+[`FluidGrid::project`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/fluid.rs#L473-L517), [`solve`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/fluid.rs#L1004-L1022) · [`src/fluid.rs`](../src/fluid.rs)
+
+扱わないもの: 粒の沈降、粘性、箱の中の障害物。
+
+### 4.17 触れ合う岩
+
+接触点ごとに、物体がめり込み合わない分だけの小さな力積を与え、全体の釣り合いがとれるまで繰り返します。
+
+```math
+\begin{aligned}
+j &\leftarrow \max\Bigl(j + \frac{v^{+} - v_n}{m_n},\ 0\Bigr) \\
+\lVert \mathbf j_t \rVert &\le \mu\,j
+\end{aligned}
+```
+
+$`j`$: 接触面の法線方向の力積。押すだけで、引くことはありません。$`v_n`$: 2 点が離れていく速さ。$`m_n`$: 力積 1 単位で $`v_n`$ が変わる量で、質量と慣性モーメントから決まります。$`v^{+}`$: 目標の速さ。0.5 m/s より速くぶつかったときは接近速度に反発係数を掛けた値、それ以外は 0。$`\mathbf j_t`$: 摩擦の力積で、大きさは $`j`$ の $`\mu`$ 倍まで。これを 16 回繰り返します。
+
+[`solve`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/rigid.rs#L867-L935) · [`src/rigid.rs`](../src/rigid.rs)
+
+### 4.18 動きのぶれ
+
+カメラが写すのは一瞬ではなく、短い時間の幅です。画素の各サンプルが、その中の別々の瞬間を受け持ちます。
+
+```math
+\begin{aligned}
+t_s &= \frac{f\,k + s}{r\,k}, \quad k = N\,d \\
+C &= \frac{1}{N} \sum_{s=0}^{N-1} C_s(t_s)
+\end{aligned}
+```
+
+$`f`$: フレーム番号。$`r`$: 毎秒のフレーム数。$`N`$: 画素あたりのサンプル数。$`d`$: 360 度をシャッター角で割った値で、半フレームなら 2。$`s`$: サンプル番号。$`C`$: 画素の色。瞬間はサンプル番号だけで決まるため、絵はスレッド数に依存しません。
+
+[`Exposure::prepare`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/render.rs#L412-L429), [`RenderOptions::shutter`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/render.rs#L215-L235) · [`src/render.rs`](../src/render.rs)
 
 ## 5. アーキテクチャと中核不変条件（AI エージェント契約）
 
@@ -704,6 +904,8 @@ $`s`$：0〜1 に符号化した値。$`u_1, u_2`$：画素とフレームから
 糸を描くには、`Strands::segments` を `sdf::CapsuleTree` に渡します。半径が共通の何千本ものカプセルから最も近いものを探し、全部を調べた場合とビット単位で同じ距離を返します。`CapsuleTree::distance_below` は、ほかの面のほうが近ければ木の大部分を省きます。
 
 `subsurface::Subsurface` は、半透明の物体について `LightingRig::shade_beauty` の拡散項を置き換えます。画素ごとではなく、材質ごとに 1 回だけ作成します。`subsurface::Skin` はメラニン、血液、酸素飽和度、表皮の厚さから層を組み立て、プリセットとして `LIGHT`、`MEDIUM`、`DARK` を備えます。`Subsurface::new` には、蝋など任意の `Layer` の積み重ねを SI 単位で渡せます。拡散方程式を空間周波数ごとに解いて 2 つのテーブルに保存するため、`Subsurface::shade` は表引きだけで済みます。シーンの長さはメートル単位にしてください。法線と平均曲率は `sdf::normal_and_curvature` で、厚さは内向き法線に沿った `sdf::path_inside` で求めます。物体自身の影は明暗境界の先に回り込む光を消してしまうため、`shadow` に含めないでください。同じ層を通るランダムウォークと比べると、平らな明るい肌は 4～9% 明るめでした。球の光が当たる側は、半径 10 mm では 5% 以内で一致し、半径 4 mm では赤が 9～22% 暗めでした。
+
+`refraction::ClearMedium` は水などの透明な媒質の表面で光を分け、`caustics::caustics` は底に映る光の模様を計算します。`sea::Sea` はさまざまな長さの波を作り、`heightmap::HeightMap` はその水面を水平線までレイで捉えます。`medium::DensityGrid` と `medium::Medium` は煙、粉じん、雲を保持してレイを進めます。`fluid::FluidGrid` は箱の中の空気とそれが運ぶ粒を動かし、`rigid::RigidWorld` は凸形の剛体を接触、摩擦、反発とともに動かします。それぞれの限界は、各モジュールのドキュメントに記しています。
 
 `film::Film` は、正方形の格子で区切った平らな面を、1 種類の `film::Liquid` の薄い層で覆います。プリセットの `WATER`、`SALIVA`、`MUCUS`、`SHAMPOO` は代表的な SI 単位の値で、`Liquid::simple` は粘度がせん断によって変わらない液体を作ります。面は独自の座標系を持ち、X が右、Y が面に沿って上、Z が面から外向きです。そのため、重力の向きを変えるだけで壁にも床にも天井にもなります。`Film::set_relief` は緩やかな凹凸を付け、`Film::pour` は液体を一度に加えます。`Film::step_with` には、1 秒間に降り注ぐ厚さを返すクロージャを渡します。縁は壁として扱われ、`Drains` で指定した辺からだけ流れ出ます。速度は膜の深さ方向に平均し、重力、表面張力、慣性、壁の抵抗を計算します。理論値との差は、Nusselt と Ellis の流下膜で 0.1% 以内、Jeffreys の排液で 1% 以内、乾いた壁を下る液の先端（Huppert）で 3% 以内、さざ波が平らになる速さで 1% 以内であることをテストで確認しています。サブステップ数は自動で決まり、体積は丸め誤差の範囲で保存されます。表面張力があると、サブステップ数は 1 m あたりのセル数の 2 乗と最大の厚さの平方根に比例して増えるため、厚い液体には 1 mm 以上のセルを使ってください。正確に丸められる演算だけを使うため、スレッド数を変えてもビット単位で同じ結果になります。計算に失敗した場合は元の状態を保持します。液体は面全体を濡らすものとして扱うため、玉になる、滴り落ちる、糸を引くといった動きは再現しません。
 
@@ -761,6 +963,13 @@ $`s`$：0〜1 に符号化した値。$`u_1, u_2`$：画素とフレームから
 | `src/subsurface.rs` | 皮膚の色素 `Skin`、多層の拡散ソルバー `Subsurface`、半透明の物体のシェーディング |
 | `src/gpu.rs` | feature `wgpu`：ビット照合つきの GPU 選択 `Gpu`、カーネル `Kernel` の実行、ノイズの一括計算、粒子の更新 |
 | `src/gpu/*.wgsl` | `u32` またはネイティブの `f32` による正確な演算、ノイズ、粒子の更新、各カーネルの共通の枠組み |
+| `src/heightmap.rs` | `HeightMap`。地面の上の高さで与えた面とレイの交差 |
+| `src/refraction.rs` | `ClearMedium`。水などの透明な媒質の屈折、フレネル反射、吸収 |
+| `src/caustics.rs` | 波立つ水面の下の底に集まる光 |
+| `src/sea.rs` | FFT で作る、さまざまな長さの波 `Sea` |
+| `src/medium.rs` | `DensityGrid` と `Medium`。単一散乱と影をもつ煙、粉じん、雲 |
+| `src/fluid.rs` | `FluidGrid`。箱の中で体積を保ち、粒を運ぶ空気 |
+| `src/rigid.rs` | `RigidWorld`。接触、摩擦、反発をもつ凸形の剛体 |
 | `src/material.rs` | PBR シェーディング、プロシージャル経年劣化（コンクリート・錆・雪・濡れ砂）、`LightingRig`、空気遠近法 |
 | `src/color.rs` | リニア Rec.709 → sRGB パイプライン、AgX 着想フィルムトーンマップ、無彩色 Clay 量子化、三角ディザ |
 | `src/render.rs` | ロックステップ `try_render_dual` / `render_dual`、`TimelineSchedule`（1 フレーム Beauty⇔Clay ハードカット）、PNG＆分割出力 |
@@ -776,6 +985,14 @@ $`s`$：0〜1 に符号化した値。$`u_1, u_2`$：画素とフレームから
 | `examples/shower_film.rs` | 水、粘液、シャンプーを肌に流し、所要時間と状態のハッシュを表示して Beauty と Clay に描画する例 |
 | `examples/gpu_particles.rs` | 粒子を CPU と GPU で進め、所要時間と状態のハッシュを表示し、結果が違えば失敗する例 |
 | `examples/render_stages.rs` | 1 つの場面を、距離場から Beauty まで 7 段階で描く例 |
+| `examples/open_water.rs` | `WaveField` を `HeightMap` で水平線まで描く例 |
+| `examples/open_sea.rs` | `Sea` を `HeightMap` で水平線まで描く例 |
+| `examples/clear_water.rs` | 波立つ澄んだ水の下の岩と杭を、底の光の模様とともに描く例 |
+| `examples/ground_cloud.rs` | 物体のまわりの地面に雲を描く例 |
+| `examples/powder_slope.rs` | 粒の雲を斜面に流して描く例 |
+| `examples/rolling_rocks.rs` | 斜面に岩を転がし、Beauty と Clay を描く例 |
+| `examples/motion_blur.rs` | 動きのぶれの作り方を比べる例 |
+| `examples/horizon_haze.rs` | 水平線の 2 種類のかすみを比べる例 |
 | `examples/figure_data.rs` | 図に使う曲線、等値線、メッシュを公開 API で計算し、JSON に書き出す例 |
 | `scripts/qa_diagnostics.py` | OpenCV（`cv2`）定量 QA ＆診断マップ生成スクリプト |
 | `scripts/bench.py` | レンダリングのベンチマークと、実行・スレッド数・ビルド間のバイト単位の再現性検査 |
@@ -784,12 +1001,13 @@ $`s`$：0〜1 に符号化した値。$`u_1, u_2`$：画素とフレームから
 
 ### 中核となる不変条件
 
-1. **C1 · 形状**　各サンプルの交差判定は 1 回だけ行います。`SceneFrame::trace_batch` は 1 行の連続するサンプルを受け取り、既定では 1 つずつ `SceneFrame::trace_primary` を呼びます。交差結果は `SceneFrame::shade_pair` が共有します。1 サンプルでは画素中心、4 サンプルでは 2×2 格子、それ以外では基数 2 と 3 の決定論的な Halton 列を使います。
+1. **C1 · 形状**　各サンプルの交差判定は 1 回だけ行います。`SceneFrame::trace_samples` は 1 行の連続するサンプルを受け取り、既定では `SceneFrame::trace_batch` を呼びます。`trace_batch` は 1 つずつ `SceneFrame::trace_primary` を呼びます。交差の有無と結果は、`SceneFrame::shade_sample`（既定では `SceneFrame::shade_pair`）が共有します。1 サンプルでは画素中心、4 サンプルでは 2×2 格子、それ以外では基数 2 と 3 の決定論的な Halton 列を使います。
 2. **C2 · Clay**　`clay_to_u8` はディザと量子化の後で `[v, v, v]` を書き込み、全画素で `R == G == B` を保証します。
 3. **C3 · タイムライン**　`TimelineSchedule::is_clay_frame` はフレームごとに片方のパスだけを選び、混ぜずに切り替えます。
 4. **C4 · ハイライト**　`tonemap_agx` は sRGB 変換前に高輝度域を滑らかに圧縮し、`triangular_dither` はグラデーションの縞を抑えます。
 5. **C5 · 音声**　決定論的な 2 回の処理で 48 kHz 24-bit ステレオ PCM を正規化します。CLI は一定のメモリ量で環境音を順次生成します。`audio::ring` はモノラル音声全体のバッファを返します。RMS 目標は `-17.0 dBFS`、ピーク上限は `-3.0 dBFS` です。上限を優先するため、組み込みの 30 秒音声の RMS は約 `-20 dBFS` になります。
 6. **C6 · 移植可能なビット。** 正弦、指数関数、べき乗には `f32` と `f64` のメソッドではなく `math::portable` を使います。標準のメソッドは C の数学ライブラリを呼び、その丸めは OS やプロセッサで異なります。glibc 2.41 だけを見ても、FMA を備えたプロセッサでは `sinf`、`cosf`、`expf` の計 36 個の入力で結果のビットが変わります。`cargo clippy` はテスト以外での使用をエラーにします。同じライブラリを呼ぶ、または ARM64 で丸めが変わる glam のメソッド（`Quat::from_rotation_z`、`Quat::normalize` など）も対象です。`f32::min` と `f32::max` は、`0.0` と `-0.0` のどちらを返すかが決まっていません。どちらか一方に固定した 2 種類の検証用ビルドは、すべてのテストに合格し、画像と音声も一致しました。
+7. **C7 · 瞬間。** シャッターを使うとき、サンプルの瞬間はサンプル番号から決まり、スレッドや呼び出し順には依存しません。
 
 ## 6. AI ワークフロー＆オーケストレーションのコツ
 
@@ -812,9 +1030,10 @@ Claude Opus 5.6 などのマルチモーダルモデルに、元の 2 枚、診�
 
 ## 7. ロードマップ
 
-- **v0.1.0** では CPU レンダラー、物理フィールド、2 シーン、音声、タイムライン CLI、OpenCV 診断、3 言語のドキュメントを提供します。
-- **v0.2.0** では CPU の高速化とビット単位の再現性に取り組みます（[#1](https://github.com/tuzuminami/symplect3d/issues/1)）。
-- **以降のリリース** では、布の描画・水風船（[#2](https://github.com/tuzuminami/symplect3d/issues/2)）、皮膚・粘液・液膜（[#3](https://github.com/tuzuminami/symplect3d/issues/3)）、音まで連動するししおどしと組み込みシーンでの葉の利用（[#4](https://github.com/tuzuminami/symplect3d/issues/4)）、`wgpu`/WGSL による GPU カーネルの拡充と GPU での描画（[#5](https://github.com/tuzuminami/symplect3d/issues/5)）を予定しています。流体格子、剛体の接触ソルバー、シーングラフのシリアライズも引き続き予定しています。布、糸、葉のソルバー、皮膚のシェーディング、液膜、音を含むししおどしのシミュレーション、最初の GPU カーネルはすでに `main` で利用できます。
+- **v0.1.0** では CPU レンダラー、物理フィールド、2 シーン、音声、タイムライン CLI、OpenCV 診断、3 言語のドキュメントを公開しました。
+- **v0.2.0** では、澄んだ水で曲がる光、海、煙と雲、空気の流れ、剛体、動きのぶれをライブラリに追加し、それぞれの例を用意しました。
+- **作業中:** 三角形の網と細かい形の配置（[#1](https://github.com/tuzuminami/symplect3d/issues/1)）、泡、しずく、液の糸（[#3](https://github.com/tuzuminami/symplect3d/issues/3)）、動画の検査（[#5](https://github.com/tuzuminami/symplect3d/issues/5)）。
+- **今後の検討:** 水風船と糸どうしの接触（[#2](https://github.com/tuzuminami/symplect3d/issues/2)）、砕ける波。いずれも方向性であり、時期は決めていません。
 
 ## コントリビューション
 
