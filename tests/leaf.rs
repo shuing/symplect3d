@@ -165,3 +165,356 @@ fn set_orientation_keeps_every_bit_and_rejects_other_lengths() {
 fn set_orientation_of_a_missing_leaf_panics_like_the_getters() {
     let _ = swarm().set_orientation(64, Quat::IDENTITY);
 }
+
+/// Mass in proportion to the area of the blades.
+fn mass(leaves: &Leaves, i: usize) -> f64 {
+    f64::from(leaves.size(i)) * f64::from(leaves.size(i))
+}
+
+/// Sum of mass times `value` over all leaves.
+fn weighted(leaves: &Leaves, value: impl Fn(usize) -> Vec3) -> [f64; 3] {
+    (0..leaves.len()).fold([0.0; 3], |sum, i| {
+        let v = value(i).to_array();
+        std::array::from_fn(|c| sum[c] + mass(leaves, i) * f64::from(v[c]))
+    })
+}
+
+fn length(v: [f64; 3]) -> f64 {
+    v.iter().map(|v| v * v).sum::<f64>().sqrt()
+}
+
+const VACUUM: LeafStep = LeafStep {
+    dt: 1.0 / 30.0,
+    substeps: 16,
+    gravity: Vec3::ZERO,
+    air_density: 0.0,
+};
+
+fn contacts(leaves: &mut Leaves, step: LeafStep) {
+    leaves
+        .step_with_contacts(
+            &CpuRayonBackend,
+            step,
+            |_| Vec3::ZERO,
+            |_| SdfSample::new(f32::INFINITY, 0),
+        )
+        .unwrap();
+}
+
+/// Momentum and the path of the center of mass, which shows that the pushes are shared by
+/// mass, for two leaves and for a crowd.
+#[test]
+fn contacts_in_a_vacuum_keep_the_momentum() {
+    let pair = [
+        (Vec3::new(-0.04, 0.0, 0.0), Vec3::new(1.0, 0.1, 0.0), 1.0),
+        (
+            Vec3::new(0.04, 0.004, 0.01),
+            Vec3::new(-0.3, 0.0, 0.05),
+            1.4,
+        ),
+    ];
+    let crowd: Vec<_> = (0..65)
+        .map(|i| {
+            let r = |k| hash3(i, k, 9) - 0.5;
+            let place = Vec3::new(r(0), r(1), r(2)) * 0.2;
+            let velocity = Vec3::new(0.3, 0.1, 0.0) - place * 4.0;
+            (place, velocity, 1.0 + 0.6 * r(3))
+        })
+        .collect();
+    for (name, start) in [("pair", pair.to_vec()), ("crowd", crowd)] {
+        let mut leaves = Leaves::new(Leaf::MAPLE).unwrap();
+        for (i, &(place, velocity, size)) in start.iter().enumerate() {
+            let r = |k| hash3(i as i32, k, 3) - 0.5;
+            let turn = Quat::from_xyzw(0.3 * r(0), r(1), 0.3 * r(2), 1.0);
+            leaves.push(place, velocity, turn, size).unwrap();
+        }
+        let momentum = weighted(&leaves, |i| leaves.velocities.get(i));
+        let center = weighted(&leaves, |i| leaves.positions.get(i));
+        let total: f64 = (0..leaves.len()).map(|i| mass(&leaves, i)).sum();
+        let mut free = leaves.clone();
+        for _ in 0..8 {
+            contacts(&mut leaves, VACUUM);
+            free.step_with(
+                &CpuRayonBackend,
+                VACUUM,
+                |_| Vec3::ZERO,
+                |_| SdfSample::new(f32::INFINITY, 0),
+            )
+            .unwrap();
+        }
+        // They did meet.
+        let changed = (leaves.velocities.get(0) - free.velocities.get(0)).length();
+        assert!(changed > 0.1, "{name}: {changed}");
+        let after = weighted(&leaves, |i| leaves.velocities.get(i));
+        let error = length(std::array::from_fn(|c| after[c] - momentum[c])) / length(momentum);
+        println!("{name}: relative error of the momentum {error:e}");
+        assert!(error < 1e-5, "{name}: {error}");
+        let moved = weighted(&leaves, |i| leaves.positions.get(i));
+        let time = 8.0 / 30.0;
+        let drift = length(std::array::from_fn(|c| {
+            (moved[c] - center[c] - time * momentum[c]) / total
+        }));
+        println!("{name}: the center of mass strays {drift:e} m");
+        assert!(drift < 1e-6, "{name}: {drift}");
+    }
+}
+
+/// Coulomb: a fast slide passes on `friction` times the push that keeps the blades apart.
+#[test]
+fn contacts_between_leaves_use_the_friction_of_the_leaf() {
+    for friction in [0.0, 0.2, 0.5] {
+        let leaf = Leaf {
+            friction,
+            ..Leaf::MAPLE
+        };
+        let mut leaves = Leaves::new(leaf).unwrap();
+        let above = Vec3::Y * 0.012;
+        leaves
+            .push(Vec3::ZERO, Vec3::ZERO, Quat::IDENTITY, 1.0)
+            .unwrap();
+        leaves
+            .push(above, Vec3::new(3.0, -0.5, 0.0), Quat::IDENTITY, 1.0)
+            .unwrap();
+        let step = LeafStep {
+            dt: 1e-6,
+            substeps: 1,
+            ..VACUUM
+        };
+        contacts(&mut leaves, step);
+        let pushed = leaves.velocities.get(0);
+        assert!(pushed.y < -0.1, "{pushed}");
+        let share = pushed.x / -pushed.y;
+        assert!((share - friction).abs() < 1e-3, "{share} for {friction}");
+    }
+}
+
+/// A box that is open at the top, with its floor at y = 0.
+fn tray(p: Vec3, half: f32) -> SdfSample {
+    SdfSample::new(p.y.min(half - p.x.abs()).min(half - p.z.abs()), 0)
+}
+
+/// Leaves held above the tray in layers.
+fn heap(count: usize, half: f32) -> Leaves {
+    let mut leaves = Leaves::new(Leaf::MAPLE).unwrap();
+    let columns = 4;
+    for i in 0..count {
+        let r = |k| hash3(i as i32, k, 17) - 0.5;
+        let cell = 2.0 * half / columns as f32;
+        let place = Vec3::new(
+            cell * ((i % columns) as f32 + 0.5 + 0.2 * r(0)) - half,
+            0.03 + 0.012 * (i / columns / columns) as f32,
+            cell * ((i / columns % columns) as f32 + 0.5 + 0.2 * r(1)) - half,
+        );
+        let turn = Quat::from_xyzw(0.3 * r(2), r(3), 0.3 * r(4), 0.8);
+        leaves.push(place, Vec3::ZERO, turn, 1.0).unwrap();
+    }
+    leaves
+}
+
+fn drop_into_tray(backend: &impl ComputeBackend, leaves: &mut Leaves, half: f32, frames: u32) {
+    for _ in 0..frames {
+        leaves
+            .step_with_contacts(
+                backend,
+                LeafStep::default(),
+                |_| Vec3::ZERO,
+                |p| tray(p, half),
+            )
+            .unwrap();
+    }
+}
+
+/// Deepest overlap between the spheres of two leaves, and between their middle spheres, as
+/// shares of the radius. Also the mean number of overlapping pairs per leaf.
+fn overlaps(leaves: &Leaves) -> (f32, f32, f64) {
+    let spheres: Vec<_> = (0..leaves.len())
+        .map(|i| leaves.contact_spheres(i))
+        .collect();
+    let (mut any, mut middle, mut pairs) = (0.0_f32, 0.0_f32, 0_u32);
+    for (i, (a, ra)) in spheres.iter().enumerate() {
+        for (b, rb) in &spheres[i + 1..] {
+            for (s, p) in a.iter().enumerate() {
+                for (t, q) in b.iter().enumerate() {
+                    let depth = (ra + rb - p.distance(*q)) / ra.min(*rb);
+                    pairs += u32::from(depth > 0.0);
+                    any = any.max(depth);
+                    if s == 0 && t == 0 {
+                        middle = middle.max(depth);
+                    }
+                }
+            }
+        }
+    }
+    (any, middle, 2.0 * f64::from(pairs) / leaves.len() as f64)
+}
+
+#[test]
+fn a_hundred_leaves_settle_in_a_box_without_sinking_into_each_other() {
+    let half = 0.1;
+    let mut leaves = heap(100, half);
+    drop_into_tray(&CpuRayonBackend, &mut leaves, half, 30);
+    let mut speeds: Vec<f32> = (0..leaves.len())
+        .map(|i| leaves.velocities.get(i).length())
+        .collect();
+    speeds.sort_by(f32::total_cmp);
+    let (median, fastest) = (speeds[speeds.len() / 2], speeds[speeds.len() - 1]);
+    let (any, middle, pairs) = overlaps(&leaves);
+    println!(
+        "deepest overlap {any} and {middle} between middles, {pairs} per leaf, \
+         speed {median} m/s median and {fastest} m/s at most"
+    );
+    // At rest a few leaves still twitch by the few cm/s that gravity adds in a substep.
+    assert!(median < 0.03 && fastest < 0.2, "{median} {fastest}");
+    assert!(middle < 0.2, "{middle}");
+    // Outer spheres, which the single contact of two blades holds less well.
+    assert!(any < 0.4, "{any}");
+    // They rest on each other, not all on the floor.
+    let top = leaves.positions.y.iter().copied().fold(0.0, f32::max);
+    assert!(top > 0.02 && pairs > 1.0, "{top} {pairs}");
+    for i in 0..leaves.len() {
+        let p = leaves.positions.get(i);
+        assert!(tray(p, half).dist > -2e-3, "{p}");
+    }
+}
+
+#[test]
+fn contacts_keep_the_same_bits_at_any_thread_count() {
+    for count in [7, 8, 9, 65] {
+        let run = |backend: &CpuRayonBackend, threads: usize| {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            pool.install(|| {
+                let mut leaves = heap(count, 0.05);
+                drop_into_tray(backend, &mut leaves, 0.05, 4);
+                bits(&leaves)
+            })
+        };
+        let mut serial = heap(count, 0.05);
+        drop_into_tray(&Serial, &mut serial, 0.05, 4);
+        let expected = bits(&serial);
+        for threads in [1, 3, 8] {
+            assert!(
+                run(&CpuRayonBackend, threads) == expected,
+                "{count} leaves, {threads} threads"
+            );
+        }
+        // Contacts did act.
+        let mut apart = heap(count, 0.05);
+        for _ in 0..20 {
+            apart
+                .step_with(
+                    &CpuRayonBackend,
+                    LeafStep::default(),
+                    |_| Vec3::ZERO,
+                    |p| tray(p, 0.05),
+                )
+                .unwrap();
+        }
+        assert!(bits(&apart) != expected, "{count} leaves");
+    }
+}
+
+#[test]
+fn contacts_reject_bad_input_and_keep_the_state() {
+    let mut leaves = heap(20, 0.1);
+    let before = leaves.state_hash();
+    let open = |_: Vec3| SdfSample::new(f32::INFINITY, 0);
+    let still = |_: Vec3| Vec3::ZERO;
+    let step = LeafStep::default();
+    let bad = LeafStep {
+        substeps: 0,
+        ..step
+    };
+    assert!(leaves
+        .step_with_contacts(&CpuRayonBackend, bad, still, open)
+        .is_err());
+    assert!(leaves
+        .step_with_contacts(&CpuRayonBackend, step, |_| Vec3::NAN, open)
+        .is_err());
+    assert!(leaves
+        .step_with_contacts(&CpuRayonBackend, step, still, |_| SdfSample::new(
+            f32::NAN,
+            0
+        ))
+        .is_err());
+    assert_eq!(leaves.state_hash(), before);
+    // Leaves at one point have no direction to part in, but must not fail.
+    let mut stacked = Leaves::new(Leaf::BAMBOO).unwrap();
+    for _ in 0..9 {
+        stacked
+            .push(Vec3::ZERO, Vec3::ZERO, Quat::IDENTITY, 1.0)
+            .unwrap();
+    }
+    contacts(&mut stacked, step);
+    let mut empty = Leaves::new(Leaf::MAPLE).unwrap();
+    contacts(&mut empty, step);
+}
+
+/// Time per step with and without contacts at the density of a loose heap. Run with
+/// `cargo test --release --test leaf -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn report_the_cost_of_contacts() {
+    for count in [1000_usize, 10_000] {
+        // Spread over a floor that grows with the count.
+        let mut leaves = Leaves::new(Leaf::MAPLE).unwrap();
+        let side = (count as f32 / 4.0).sqrt().ceil() as usize;
+        for i in 0..count {
+            let r = |k| hash3(i as i32, k, 23) - 0.5;
+            let place = Vec3::new(
+                0.045 * ((i % side) as f32 + 0.3 * r(0)),
+                0.015 + 0.012 * (i / side / side) as f32,
+                0.045 * ((i / side % side) as f32 + 0.3 * r(1)),
+            );
+            let turn = Quat::from_xyzw(0.2 * r(2), r(3), 0.2 * r(4), 0.8);
+            leaves.push(place, Vec3::ZERO, turn, 1.0).unwrap();
+        }
+        let ground = |p: Vec3| SdfSample::new(p.y, 0);
+        for _ in 0..30 {
+            leaves
+                .step_with_contacts(
+                    &CpuRayonBackend,
+                    LeafStep::default(),
+                    |_| Vec3::ZERO,
+                    ground,
+                )
+                .unwrap();
+        }
+        let mut times = [Vec::new(), Vec::new()];
+        for _ in 0..5 {
+            for (with, times) in times.iter_mut().enumerate() {
+                let mut run = leaves.clone();
+                let start = std::time::Instant::now();
+                if with == 1 {
+                    run.step_with_contacts(
+                        &CpuRayonBackend,
+                        LeafStep::default(),
+                        |_| Vec3::ZERO,
+                        ground,
+                    )
+                } else {
+                    run.step_with(
+                        &CpuRayonBackend,
+                        LeafStep::default(),
+                        |_| Vec3::ZERO,
+                        ground,
+                    )
+                }
+                .unwrap();
+                times.push(start.elapsed().as_secs_f64() * 1e3);
+            }
+        }
+        let [without, with] = times.map(|mut t| {
+            t.sort_by(f64::total_cmp);
+            t[t.len() / 2]
+        });
+        // The pairs of spheres per leaf show that the pile does not get denser with more.
+        let (.., pairs) = overlaps(&leaves);
+        println!(
+            "{count} leaves: without {without:.2} ms, with {with:.2} ms, \
+             {pairs:.2} sphere pairs per leaf"
+        );
+    }
+}
