@@ -82,3 +82,86 @@ fn leaf_bits_never_change() {
     let leaves = blow(&CpuRayonBackend, gust);
     assert_eq!(leaves.state_hash(), 0x2cc6_949c_c31e_fbe1);
 }
+
+/// Drops maple leaves in a breeze for some frames, as in the report that asked for resuming.
+fn breeze(leaves: &mut Leaves, frames: u32) {
+    let ground = |p: Vec3| SdfSample::new(p.y, 0);
+    let wind = |_: Vec3| Vec3::new(2.0, 0.0, 0.5);
+    for _ in 0..frames {
+        leaves
+            .step_with(&CpuRayonBackend, LeafStep::default(), wind, ground)
+            .unwrap();
+    }
+}
+
+fn swarm() -> Leaves {
+    let mut leaves = Leaves::new(Leaf::MAPLE).unwrap();
+    for i in 0..64 {
+        let place = Vec3::new(0.2 * (i % 8) as f32, 3.0, 0.2 * (i / 8) as f32);
+        // Quaternions from sines would round differently on other platforms.
+        let s = i as f32 * 0.13;
+        let turn = Quat::from_xyzw(0.1 * s - 0.4, 0.7 - 0.05 * s, 0.03 * s, 0.6);
+        leaves.push(place, Vec3::ZERO, turn, 1.0).unwrap();
+    }
+    leaves
+}
+
+#[test]
+fn a_saved_swarm_resumes_with_the_same_bits() {
+    let mut running = swarm();
+    breeze(&mut running, 30);
+    let mut loaded = Leaves::new(*running.leaf()).unwrap();
+    for i in 0..running.len() {
+        loaded
+            .push(
+                running.positions.get(i),
+                running.velocities.get(i),
+                running.orientation(i),
+                running.size(i),
+            )
+            .unwrap();
+    }
+    loaded.spins = running.spins.clone();
+    // push divides by the length, which changes some of these quaternions.
+    assert_ne!(loaded.state_hash(), running.state_hash());
+    for i in 0..running.len() {
+        loaded.set_orientation(i, running.orientation(i)).unwrap();
+    }
+    assert_eq!(loaded.state_hash(), running.state_hash());
+    breeze(&mut running, 300);
+    // The running one uses the global pool; the loaded one a single thread.
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap()
+        .install(|| breeze(&mut loaded, 300));
+    assert_eq!(loaded.state_hash(), running.state_hash());
+}
+
+#[test]
+fn set_orientation_keeps_every_bit_and_rejects_other_lengths() {
+    let mut leaves = swarm();
+    // Within the tolerance but not normalized, so a division would show.
+    let turn = [0.0, 0.0, 0.0, 1.000_05_f32];
+    leaves.set_orientation(3, Quat::from_array(turn)).unwrap();
+    assert_eq!(leaves.orientation(3).to_array(), turn);
+    let before = leaves.state_hash();
+    for bad in [
+        [0.0; 4],
+        [f32::NAN, 0.0, 0.0, 1.0],
+        [0.0, f32::INFINITY, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0002],
+        [0.0, 0.0, 0.0, 0.9998],
+        [0.0, 0.0, 2.0, 0.0],
+    ] {
+        let turn = Quat::from_array(bad);
+        assert!(leaves.set_orientation(3, turn).is_err(), "{bad:?}");
+    }
+    assert_eq!(leaves.state_hash(), before);
+}
+
+#[test]
+#[should_panic]
+fn set_orientation_of_a_missing_leaf_panics_like_the_getters() {
+    let _ = swarm().set_orientation(64, Quat::IDENTITY);
+}
