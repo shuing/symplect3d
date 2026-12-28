@@ -373,24 +373,24 @@ impl Film {
         if step.dt == 0.0 {
             return Ok(());
         }
-        let stride = self.stride();
-        let mut rate = vec![0.0; self.relief.len()];
-        let mut rows: Vec<_> = rate.chunks_exact_mut(stride).collect();
-        backend.try_for_each_mut(&mut rows, |row, cells| {
-            for (column, cell) in cells[PAD..PAD + self.columns].iter_mut().enumerate() {
-                *cell = source(self.center(column, row));
-                if !cell.is_finite() {
-                    return Err("non-finite film source");
-                }
-            }
-            Ok(())
-        })?;
-
-        // The outer launch moves the whole loop onto a worker thread, where the many small
-        // launches of the substeps cost much less.
         let solver = Solver::new(self, step.gravity);
         let mut flow = self.flow.clone();
-        backend.try_for_each_mut(std::slice::from_mut(&mut flow), |_, flow| {
+        // The outer launch moves all the work onto a worker thread, where the many small
+        // launches of the substeps cost much less. Rayon runs a launch with a single item on
+        // the calling thread, so an empty second item goes along.
+        backend.try_for_each_mut(&mut [Some(&mut flow), None], |_, flow| {
+            let Some(flow) = flow else { return Ok(()) };
+            let mut rate = vec![0.0; self.relief.len()];
+            let mut rows: Vec<_> = rate.chunks_exact_mut(self.stride()).collect();
+            backend.try_for_each_mut(&mut rows, |row, cells| {
+                for (column, cell) in cells[PAD..PAD + self.columns].iter_mut().enumerate() {
+                    *cell = source(self.center(column, row));
+                    if !cell.is_finite() {
+                        return Err("non-finite film source");
+                    }
+                }
+                Ok(())
+            })?;
             solver.advance(backend, step.dt, &rate, flow)
         })?;
         self.flow = flow;

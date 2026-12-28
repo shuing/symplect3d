@@ -1,4 +1,6 @@
 //! The film solver must return the same bits for any backend, thread count and run.
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use symplect3d::backend::{BackendCapabilities, ComputeBackend, CpuRayonBackend};
 use symplect3d::film::{Drains, Film, FilmStep, Liquid};
 use symplect3d::glam::{Vec2, Vec3};
@@ -12,6 +14,30 @@ impl ComputeBackend for Serial {
     }
     fn par_rows<T: Send, F: Fn(u32) -> T + Sync + Send>(&self, height: u32, row: F) -> Vec<T> {
         (0..height).map(row).collect()
+    }
+}
+
+/// Counts the launches that start outside the thread pool.
+#[derive(Default)]
+struct Outside(AtomicU32);
+
+impl ComputeBackend for Outside {
+    fn capabilities(&self) -> BackendCapabilities {
+        CpuRayonBackend.capabilities()
+    }
+    fn par_rows<T: Send, F: Fn(u32) -> T + Sync + Send>(&self, height: u32, row: F) -> Vec<T> {
+        CpuRayonBackend.par_rows(height, row)
+    }
+    fn try_for_each_mut<T, E, F>(&self, items: &mut [T], kernel: F) -> Result<(), E>
+    where
+        T: Send,
+        E: Send,
+        F: Fn(usize, &mut T) -> Result<(), E> + Sync + Send,
+    {
+        if rayon::current_thread_index().is_none() {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+        CpuRayonBackend.try_for_each_mut(items, kernel)
     }
 }
 
@@ -72,6 +98,16 @@ fn films_match_bit_for_bit_across_backends_and_thread_counts() {
             assert_eq!(actual.state_hash(), expected.state_hash());
         }
     }
+}
+
+#[test]
+fn substeps_launch_from_a_worker() {
+    // From any other thread, each of these many small launches would wake up a worker and
+    // wait for it. On a busy host that takes far longer than the work itself.
+    let backend = Outside::default();
+    shower(&backend, Liquid::WATER);
+    let outside = backend.0.into_inner();
+    assert!(outside <= 4, "{outside} launches from outside in 4 frames");
 }
 
 #[test]
