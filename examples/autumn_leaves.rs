@@ -251,16 +251,16 @@ impl Autumn {
     }
 
     /// Sunlight and skylight on a blade, seen from `to_view`, with `lit` 1 in the sun.
-    fn leaf_color(&self, id: u16, hit: &Hit, to_view: Vec3, lit: f32) -> Vec3 {
+    fn leaf_color(&self, id: u16, hit: &Hit, normal: Vec3, to_view: Vec3, lit: f32) -> Vec3 {
         let light = &self.lighting;
         let leaf = &self.drawn[usize::from(id)];
         let q = self.swarms[leaf.leaves].to_blade(leaf.index, hit.position);
         let vein = leaf.blade.vein(q.x, q.z);
         let on_vein = 1.0 - smoothstep(0.6, 1.4, vein.distance / vein.half_width);
         let pigment = self.pigment(leaf);
-        let split = pigment.split(hit.normal, light.sun_dir, to_view, on_vein, false);
+        let split = pigment.split(normal, light.sun_dir, to_view, on_vein, false);
         // The color of the blade itself. Its shine at a slant comes from the material.
-        let flat = pigment.split(hit.normal, hit.normal, hit.normal, on_vein, false);
+        let flat = pigment.split(normal, normal, normal, on_vein, false);
         let split = split.expect("unit directions and preset pigments");
         let flat = flat.expect("unit directions and preset pigments");
         let blotches = 1.0 + 0.5 * (fbm3(q * 140.0 + Vec3::splat(f32::from(id)), 3) - 0.5);
@@ -269,12 +269,34 @@ impl Autumn {
             flat.reflectance * 1.6 + Vec3::new(0.10, 0.08, 0.03),
             on_vein,
         ) * blotches;
-        let facing = hit.normal.dot(light.sun_dir);
-        if facing * hit.normal.dot(to_view) >= 0.0 {
-            self.matte(albedo, hit.normal, to_view, lit)
+        let facing = normal.dot(light.sun_dir);
+        if facing * normal.dot(to_view) >= 0.0 {
+            self.matte(albedo, normal, to_view, lit)
         } else {
             let sun = light.sun_color * (facing.abs() * lit);
             (sun * 0.7 + light.sky_horizon) * split.transmittance * blotches
+        }
+    }
+
+    /// Normal of the middle surface of a leaf in the world. At the rim the normal of the hit
+    /// points sideways, which would light the leaf as if it faced there.
+    fn face(&self, id: u16, position: Vec3) -> Vec3 {
+        let leaf = &self.drawn[usize::from(id)];
+        let swarm = &self.swarms[leaf.leaves];
+        let q = swarm.to_blade(leaf.index, position);
+        swarm.orientation(leaf.index) * leaf.blade.normal(q.x, q.z)
+    }
+
+    /// 1 if the sun reaches `position` from the side of `normal` that faces it, else 0.
+    fn sunlit(&self, position: Vec3, normal: Vec3) -> f32 {
+        // Start on the sunny side of the blade, which may face away from the camera.
+        let facing = normal.dot(self.lighting.sun_dir);
+        let start = position + normal * (6e-4 * facing.signum());
+        let ray = Ray::new(start, self.lighting.sun_dir);
+        if self.trace(&ray, 3.0).is_none() {
+            1.0
+        } else {
+            0.0
         }
     }
 
@@ -325,18 +347,17 @@ impl Scene for Autumn {
         let Some(hit) = hit else {
             return (light.sample_sky(ray.dir), 0.30);
         };
-        // Start on the sunny side of the blade, which may face away from the camera.
-        let facing = hit.normal.dot(light.sun_dir);
-        let start = hit.position + hit.normal * (6e-4 * facing.signum());
-        let sunny = self.trace(&Ray::new(start, light.sun_dir), 3.0).is_none();
-        let lit = if sunny { 1.0 } else { 0.0 };
+        let lit = self.sunlit(hit.position, hit.normal);
         let clay = light.shade_clay(hit.normal, -ray.dir, lit, 1.0);
         let color = if hit.surface_id == GROUND {
             let grain = fbm3(hit.position * 60.0, 4);
             let soil = Vec3::new(0.085, 0.055, 0.032) * (0.4 + 1.2 * grain);
             self.matte(soil, hit.normal, -ray.dir, lit)
         } else {
-            self.leaf_color(hit.surface_id - FIRST_LEAF, hit, -ray.dir, lit)
+            let id = hit.surface_id - FIRST_LEAF;
+            let normal = self.face(id, hit.position);
+            let lit = self.sunlit(hit.position, normal);
+            self.leaf_color(id, hit, normal, -ray.dir, lit)
         };
         (light.apply_aerial_perspective(color, ray.dir, hit.t), clay)
     }

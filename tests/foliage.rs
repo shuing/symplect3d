@@ -348,3 +348,50 @@ fn translucency_rejects_bad_input() {
         assert_eq!(blade.split(up, up, up, 0.0, false), None);
     }
 }
+
+#[test]
+fn normals_of_a_blade_stand_on_its_middle_surface() {
+    for shape in SHAPES {
+        let leaf = shape.leaf();
+        let flat = blade(shape);
+        assert_eq!(flat.normal(0.3 * leaf.length, 0.2 * leaf.width), Vec3::Y);
+        for (camber, fold) in [(0.25_f32, 0.3_f32), (-0.6, 1.0)] {
+            let bent = blade(shape).bent(camber, fold).unwrap();
+            let mut compared = 0;
+            for i in -20..=20 {
+                for k in -20..=20 {
+                    let (x, z) = (i as f32 / 40.0 * leaf.length, k as f32 / 40.0 * leaf.width);
+                    let n = bent.normal(x, z);
+                    assert!((n.length() - 1.0).abs() < 1e-6, "{n}");
+                    let mirrored = bent.normal(x, -z);
+                    assert_eq!(mirrored, Vec3::new(n.x, n.y, -n.z));
+                    // Well inside the face, away from the outline and the fold.
+                    let h = 2e-4;
+                    if flat.outline(x, z) > -2.0 * h || z.abs() < 2.0 * h {
+                        continue;
+                    }
+                    // Above the upper face by more than the step, so both sides stay above it.
+                    let half = 0.5 * leaf.length;
+                    let middle = camber * x * x / half + fold * z.abs();
+                    let p = Vec3::new(x, middle + 5.0 * h, z);
+                    let slope = |d: Vec3| bent.distance(p + d * h) - bent.distance(p - d * h);
+                    let gradient = Vec3::new(slope(Vec3::X), slope(Vec3::Y), slope(Vec3::Z));
+                    let gradient = gradient.normalize();
+                    assert!(
+                        n.dot(gradient) > 0.999,
+                        "{shape:?} ({x}, {z}): {n} {gradient}"
+                    );
+                    compared += 1;
+                }
+            }
+            assert!(compared > 50, "{shape:?}: {compared}");
+            for far in [1.0, 1e30, f32::INFINITY] {
+                assert!(bent.normal(far, far).is_finite());
+                assert!(bent.normal(-far, -far).is_finite());
+                // Beyond the tip the slope stays that of the tip.
+                assert_eq!(bent.normal(far, 0.0), bent.normal(0.5 * leaf.length, 0.0));
+            }
+            assert!(bent.normal(f32::NAN, 0.0).is_nan());
+        }
+    }
+}

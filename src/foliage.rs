@@ -205,6 +205,28 @@ impl Blade {
         distance * self.step
     }
 
+    /// Unit normal of the middle surface at `(x, z)` in the frame of the blade, on the side of
+    /// +Y. `x` stops at the ends of the blade as in [Blade::distance]. On the fold, `z = 0`,
+    /// the slopes of both halves cancel and the normal has no Z component.
+    ///
+    /// Shade thin leaves with it: where a ray meets the rim, the normal of the SDF points
+    /// sideways. A NaN coordinate gives NaN.
+    pub fn normal(&self, x: f32, z: f32) -> Vec3 {
+        let [a, _] = self.half;
+        if x.is_nan() || z.is_nan() {
+            return Vec3::NAN;
+        }
+        let along = 2.0 * self.camber * x.clamp(-a, a) / a;
+        let across = if z > 0.0 {
+            self.fold
+        } else if z < 0.0 {
+            -self.fold
+        } else {
+            0.0
+        };
+        Vec3::new(-along, 1.0, -across).normalize()
+    }
+
     /// The vein nearest to `(x, z)`: the midrib or main veins and the thinner side veins.
     /// Nearest counts from the edge of a vein, so a side vein does not cut into the midrib.
     pub fn vein(&self, x: f32, z: f32) -> Vein {
