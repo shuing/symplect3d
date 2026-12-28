@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -250,6 +250,100 @@ fn failed_png_write_does_not_publish_a_success_report() {
     assert!(!dir.0.join("report.json").exists());
 }
 
+/// The message of the platform for writing a file over a directory.
+fn write_over_directory(dir: &Path) -> String {
+    fs::File::create(dir).unwrap_err().to_string()
+}
+
+#[test]
+fn a_failed_write_names_the_frame_and_the_file() {
+    let render = "render --width 24 --height 16 --frames 2 --out case --qa-json case/qa.json";
+    let render: Vec<_> = render.split(' ').collect();
+    let good = Scratch::new();
+    good.run(&render, 0);
+    let outputs = ["beauty", "clay", "qa"].map(|kind| {
+        let extension = if kind == "qa" { "json" } else { "png" };
+        move |frame: u32| format!("{kind}_{frame:04}.{extension}")
+    });
+    for (written_before, blocked) in outputs.iter().enumerate() {
+        let dir = Scratch::new();
+        let path = Path::new("case").join(blocked(1));
+        fs::create_dir_all(dir.0.join(&path)).unwrap();
+        let output = dir.run(&render, 1);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!(
+                "symplect3d: frame 0001: cannot write {}: {}\n",
+                path.display(),
+                write_over_directory(&dir.0.join(&path))
+            )
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(stdout.lines().count(), 1, "{stdout}");
+        assert!(stdout.contains("frame 0000"), "{stdout}");
+        // The first frame and the earlier files of the second one, and nothing else.
+        let mut expected: Vec<_> = outputs.iter().map(|name| name(0)).collect();
+        expected.extend(outputs[..written_before].iter().map(|name| name(1)));
+        for name in &expected {
+            let name = format!("case/{name}");
+            assert_eq!(dir.read(&name), good.read(&name), "{name}");
+        }
+        let count = fs::read_dir(dir.0.join("case")).unwrap().count();
+        assert_eq!(count, expected.len() + 1, "{}", path.display());
+    }
+}
+
+#[test]
+fn a_failed_audio_write_or_directory_names_the_path() {
+    let dir = Scratch::new();
+    fs::create_dir(dir.0.join("wind.wav")).unwrap();
+    let output = dir.run(&["audio", "--duration", "0.01", "--out", "wind.wav"], 1);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        format!(
+            "symplect3d: cannot write wind.wav: {}\n",
+            write_over_directory(&dir.0.join("wind.wav"))
+        )
+    );
+    fs::write(dir.0.join("file"), b"").unwrap();
+    let output = dir.run(&["audio", "--out", "file/wind.wav"], 1);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let start = "symplect3d: cannot create the directory file: ";
+    assert!(stderr.starts_with(start), "{stderr}");
+}
+
+/// An access control list can allow writing a file and creating one beside it, but not
+/// replacing it. That message names both files itself.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_refused_rename_is_named_once() {
+    let dir = Scratch::new();
+    fs::create_dir(dir.0.join("out")).unwrap();
+    fs::write(dir.0.join("out/beauty_0000.png"), b"old").unwrap();
+    let chmod = |args: &[&str]| {
+        let mut command = Command::new("/bin/chmod");
+        assert!(command
+            .current_dir(&dir.0)
+            .args(args)
+            .status()
+            .unwrap()
+            .success());
+    };
+    chmod(&["+a", "everyone deny delete", "out/beauty_0000.png"]);
+    chmod(&["+a", "everyone deny delete_child", "out"]);
+    let line = "render --pass beauty --width 8 --height 4";
+    let output = dir.command(&line.split(' ').collect::<Vec<_>>()).output();
+    chmod(&["-N", "out", "out/beauty_0000.png"]);
+    let output = output.unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    let start = "symplect3d: frame 0000: cannot replace out/beauty_0000.png (";
+    assert!(stderr.starts_with(start), "{stderr}");
+    assert!(!stderr.contains("cannot write"), "{stderr}");
+    assert!(stderr.contains(".symplect3d-0.tmp"), "{stderr}");
+    assert_eq!(dir.read("out/beauty_0000.png"), b"old");
+}
+
 /// A file size limit of zero stops every write like a full disk or a kill signal does.
 #[cfg(unix)]
 #[test]
@@ -381,6 +475,7 @@ fn an_image_is_never_replaced_by_a_report_under_another_spelling() {
             );
             let stderr = String::from_utf8_lossy(&output.stderr);
             assert_eq!(stderr.contains("same file"), one_file, "{image}: {stderr}");
+            assert!(!stderr.contains("cannot write"), "{image}: {stderr}");
             assert_eq!(&dir.read("beauty_0000.png")[..4], b"\x89PNG", "{image}");
         }
     }

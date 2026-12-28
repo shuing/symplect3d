@@ -88,6 +88,23 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(ErrorKind::InvalidInput, message.into())
 }
 
+/// Puts `what` in front of a message. The kind stays, because it decides the exit code.
+fn context(e: io::Error, what: impl fmt::Display) -> io::Error {
+    io::Error::new(e.kind(), format!("{what}: {e}"))
+}
+
+/// Says which file an action failed on, unless the message already names the files.
+fn name_file(e: io::Error, action: &str, path: &Path) -> io::Error {
+    // The messages of replace_file, write_target and same_file.
+    let named = ["cannot replace ", "cannot check the output ", "outputs "];
+    let message = e.to_string();
+    if named.iter().any(|start| message.starts_with(start)) {
+        e
+    } else {
+        context(e, format_args!("cannot {action} {}", path.display()))
+    }
+}
+
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -170,7 +187,7 @@ fn parse_uint(flag: &str, value: &str) -> io::Result<u32> {
 
 fn create_parent(path: &Path) -> io::Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent)?;
+        fs::create_dir_all(parent).map_err(|e| name_file(e, "create the directory", parent))?;
     }
     Ok(())
 }
@@ -273,6 +290,22 @@ fn require_separate_files(outputs: impl Iterator<Item = PathBuf>) -> io::Result<
         }
     }
     Ok(())
+}
+
+/// Writes an output of `frame` unless it is a file that this run has written. An error says
+/// which frame and file it is about.
+fn write_frame_output(
+    written: &mut HashMap<Target, PathBuf>,
+    frame: u32,
+    path: &Path,
+    write: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    write_output(written, path, write).map_err(|e| {
+        context(
+            name_file(e, "write", path),
+            format_args!("frame {frame:04}"),
+        )
+    })
 }
 
 /// Writes an output unless it is a file that this run has written. Only the file system knows
@@ -390,23 +423,23 @@ fn cmd_render(args: &[String]) -> io::Result<()> {
     for frame in cfg.frame..=last {
         cfg.frame = frame;
         let t0 = Instant::now();
-        let out = try_render_dual(scene.as_ref(), &backend, cfg)?;
+        let out = try_render_dual(scene.as_ref(), &backend, cfg)
+            .map_err(|e| context(e, format_args!("frame {frame:04}: cannot render")))?;
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let qa = QaReport::evaluate(scene.name(), frame, &out);
         let report = qa_json.map(|path| report_path(path, frame, frames));
         if !qa.pass {
-            if let Some(path) = report {
-                write_output(&mut written, &path, |path| qa.save_json(path))?;
+            if let Some(path) = &report {
+                write_frame_output(&mut written, frame, path, |path| qa.save_json(path)).map_err(
+                    |e| io::Error::new(e.kind(), format!("{e} (QA failed for this frame)")),
+                )?;
             }
-            return Err(io::Error::other(format!(
-                "QA failed for frame {frame}: {}",
-                qa.to_json()
-            )));
+            return Err(qa_failure(&qa, report.as_deref()));
         }
 
         let mut save = |name: &str, image: &ImageBuffer| {
             let path = image_path(name, frame);
-            write_output(&mut written, &path, |path| image.save_png(path))
+            write_frame_output(&mut written, frame, &path, |path| image.save_png(path))
         };
         match pass {
             RenderPass::Beauty => save("beauty", &out.beauty)?,
@@ -424,7 +457,7 @@ fn cmd_render(args: &[String]) -> io::Result<()> {
         }
         // A successful report must only be published after all requested PNGs flush.
         if let Some(path) = report {
-            write_output(&mut written, &path, |path| qa.save_json(path))?;
+            write_frame_output(&mut written, frame, &path, |path| qa.save_json(path))?;
         }
         print_line(format_args!(
             "Rendered {} frame {frame:04} ({}x{}, {} spp) in {elapsed_ms:.1} ms | geo_hash={} | clay_max_chroma={} | pass={}",
@@ -432,6 +465,17 @@ fn cmd_render(args: &[String]) -> io::Result<()> {
         ))?;
     }
     Ok(())
+}
+
+fn qa_failure(qa: &QaReport, report: Option<&Path>) -> io::Error {
+    let report = report.map_or_else(String::new, |path| {
+        format!(", report in {}", path.display())
+    });
+    io::Error::other(format!(
+        "frame {:04}: QA failed, no PNG was written{report}: {}",
+        qa.frame,
+        qa.to_json()
+    ))
 }
 
 fn cmd_audio(args: &[String]) -> io::Result<()> {
@@ -450,10 +494,39 @@ fn cmd_audio(args: &[String]) -> io::Result<()> {
     audio_frame_count(duration)?;
     create_parent(path)?;
     let t0 = Instant::now();
-    let metrics = synthesize_wav(scene.ambience(), duration, path)?;
+    let metrics = synthesize_wav(scene.ambience(), duration, path)
+        .map_err(|e| name_file(e, "write", path))?;
     print_line(format_args!(
         "Synthesized {} ({duration:.2}s, {} Hz, {}-bit {}ch) in {:.1} ms | RMS={:.2} dBFS | Peak={:.2} dBFS -> {}",
         scene.name(), metrics.sample_rate, metrics.bit_depth, metrics.channels,
         t0.elapsed().as_secs_f64() * 1000.0, metrics.rms_dbfs, metrics.peak_dbfs, path.display()
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_message_names_each_file_once_and_keeps_its_kind() {
+        let path = Path::new("out/clay_0001.png");
+        let plain = io::Error::new(ErrorKind::PermissionDenied, "denied");
+        let named = name_file(plain, "write", path);
+        assert_eq!(named.kind(), ErrorKind::PermissionDenied);
+        assert_eq!(
+            named.to_string(),
+            format!("cannot write {}: denied", path.display())
+        );
+        for message in [
+            "cannot replace a (b), the new contents may be in c",
+            "cannot check the output a: b",
+        ] {
+            let kept = name_file(io::Error::other(message), "write", path);
+            assert_eq!(kept.to_string(), message);
+        }
+        // Exit code 2 rests on this kind.
+        let shared = name_file(same_file(path, path), "write", path);
+        assert_eq!(shared.kind(), ErrorKind::InvalidInput);
+        assert!(shared.to_string().starts_with("outputs "), "{shared}");
+    }
 }
