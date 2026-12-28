@@ -53,6 +53,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 - `scripts/bench.py` now rejects a directory passed to `--json` before rendering and reports write errors without a Python traceback.
 - `CpuRayonBackend` could return a different error on each run if several items failed. It now returns the one with the lowest index, like the serial default.
+- `sdf::path_inside` never returned if a step was too short to change the distance in `f32`, for example with a `max_length` of 1e4 and a `min_step` of 2e-4. It now returns `max_length`.
 - `CloudField::density` filled clear air when `density_scale` was infinite.
 - `op_smooth_union` returned NaN next to a field at an infinite distance, so rays missed the whole scene.
 - `soft_shadow` took steps of 0.02 to 1.5 in any scene. They jumped over the occluders of small scenes and ended before the far end of long ranges. The steps now follow `t_max`. Ranges of 5, as in `sunset_pole_clouds`, keep their bits.
