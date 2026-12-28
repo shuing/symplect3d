@@ -30,7 +30,27 @@ Rust and Cargo **1.85+** (Edition 2021) build the library and CLI. Optional tool
 | `cargo test --features wgpu --test gpu` | **8 passed, 0 failed** · lavapipe and llvmpipe, no hardware GPU |
 | Wind audio · `sunset_pole_clouds` · 3.00 s | `16.0 ms` · 48 kHz / 24-bit / stereo PCM WAV · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
 
-Only Linux x86_64 was verified for this release. Linux ARM64, macOS and Windows remain untested here.
+### Verified on macOS · Apple Silicon · 2026-12-28 JST
+
+The checks ran at `508a33c` and the timings at its parent `b95e091`, which renders the same bytes. [Issue #8](https://github.com/tuzuminami/symplect3d/issues/8) has the full report with timings by thread count and resolution, and checksums for comparison.
+
+| Item | Measured on this Mac |
+| --- | --- |
+| OS / Kernel | macOS 27.2.1 · `Darwin 27.2.0 arm64` |
+| CPU / GPU / RAM | Apple M3 Pro · 5 performance + 6 efficiency cores · 14-core GPU · 18 GB RAM |
+| Rust / Cargo | `1.99.1`, and `1.85.1` for a second run of the checks |
+| Python / OpenCV / NumPy | `Python 3.10.11` / `OpenCV 5.1.0` / `NumPy 2.2.6` |
+| `cargo test` | **145 passed, 0 failed** · 103 library + 26 integration + 16 documentation |
+| `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** with Rust 1.85.1 · `-D warnings` (Clippy, rustdoc) |
+| `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py` | **11 passed, 0 failed** |
+| `cargo test --features wgpu --test gpu` | **8 passed, 0 failed** · Apple M3 Pro GPU through Metal |
+| Wind audio · `sunset_pole_clouds` · 3.00 s | `11.1 ms` · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
+| Smoke render · `sunset_pole_clouds` | Render time `179.6 ms` · CPU time `360.0 ms` |
+| Smoke render · `snow_shore_macro` | Render time `431.7 ms` · CPU time `860.0 ms` |
+
+The smoke renders used the settings below. Every value in the QA rows of that table was the same on this Mac, including both `geometry_hash` values. The PNG files have not been compared byte for byte with those from Linux. Other jobs were running on the Mac during the measurements.
+
+Linux ARM64, Intel Macs and Windows remain untested.
 
 ### Smoke renders · 640×360 · 2 Rayon threads
 
@@ -206,7 +226,7 @@ WGPU_BACKEND=vulkan LP_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
   cargo run --release --features wgpu --example gpu_particles -- 20000 20 any
 ```
 
-With 20,000 particles and 20 steps, the CPU and both Mesa 25.0.7 software drivers returned state hash `bc81b0a03c94d436` with 1, 2 and 4 threads. The example compares every position and velocity bit, including the sign of zero. On one thread, median elapsed time per step was 3.48 ms in Rust (10 runs), 14.01 ms on lavapipe (Vulkan) and 13.65 ms on llvmpipe (OpenGL), including transfers (5 runs each). Both drivers use the CPU. Hardware GPU performance remains unverified.
+With 20,000 particles and 20 steps, the CPU and both Mesa 25.0.7 software drivers returned state hash `bc81b0a03c94d436` with 1, 2 and 4 threads. The example compares every position and velocity bit, including the sign of zero. On one thread, median elapsed time per step was 3.48 ms in Rust (10 runs), 14.01 ms on lavapipe (Vulkan) and 13.65 ms on llvmpipe (OpenGL), including transfers (5 runs each). Both drivers use the CPU. An Apple M3 Pro returned the same hash through Metal. There the median time per step was 0.49 ms on the GPU, including transfers, and 3.35 ms on one CPU thread (10 runs each, with other jobs running).
 
 `ParticleField::step` computes the time-dependent gust once per step and shares it across particles. For 20,000 particles over 40 steps, median CPU time fell 7.5–8.9% at 1, 2 and 4 threads compared with computing the gust per particle (7 alternating runs per build and thread count). Elapsed times varied with host load.
 

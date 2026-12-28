@@ -30,7 +30,27 @@
 | `cargo test --features wgpu --test gpu` | **8 passed, 0 failed** · lavapipe と llvmpipe で実行、実機の GPU は未検証 |
 | 風の環境音 · `sunset_pole_clouds` · 3.00 s | `16.0 ms` · 48 kHz / 24-bit / stereo PCM WAV · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
 
-今回の実測環境は Linux x86_64 です。Linux ARM64、macOS、Windows は未検証です。
+### macOS · Apple Silicon での検証 · 2026-12-28 JST
+
+検査は `508a33c` で、時間の計測は1つ前の `b95e091` で実行しました。両者の描画結果はバイト単位で同じです。スレッド数と解像度ごとの所要時間、照合用のチェックサムを含む全体の記録は [issue #8](https://github.com/tuzuminami/symplect3d/issues/8) にあります。
+
+| 項目 | この Mac での実測値 |
+| --- | --- |
+| OS / Kernel | macOS 27.2.1 · `Darwin 27.2.0 arm64` |
+| CPU / GPU / RAM | Apple M3 Pro · 高性能 5 コア + 高効率 6 コア · 14 コア GPU · 18 GB RAM |
+| Rust / Cargo | `1.99.1`。検査は `1.85.1` でも実行 |
+| Python / OpenCV / NumPy | `Python 3.10.11` / `OpenCV 5.1.0` / `NumPy 2.2.6` |
+| `cargo test` | **145 passed, 0 failed** · ライブラリテスト 103 件 + 統合テスト 26 件 + ドキュメントテスト 16 件 |
+| `cargo fmt` / `cargo clippy` / `cargo doc` | Rust 1.85.1 で **PASS** · `-D warnings` (Clippy, rustdoc) |
+| `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py` | **11 passed, 0 failed** |
+| `cargo test --features wgpu --test gpu` | **8 passed, 0 failed** · Apple M3 Pro の GPU（Metal）で実行 |
+| 風の環境音 · `sunset_pole_clouds` · 3.00 s | `11.1 ms` · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
+| スモークレンダリング · `sunset_pole_clouds` | レンダリング時間 `179.6 ms` · CPU 時間 `360.0 ms` |
+| スモークレンダリング · `snow_shore_macro` | レンダリング時間 `431.7 ms` · CPU 時間 `860.0 ms` |
+
+スモークレンダリングの条件は次の節と同じです。次の節の表にある QA の値は、両シーンの `geometry_hash` を含め、この Mac でもすべて同じでした。PNG が Linux の出力とバイト単位で一致するかは確認していません。計測中は、この Mac で他の処理も動いていました。
+
+Linux ARM64、Intel Mac、Windows は未検証です。
 
 ### スモークレンダリング · 640×360 · Rayon 2 スレッド
 
@@ -206,7 +226,7 @@ WGPU_BACKEND=vulkan LP_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
   cargo run --release --features wgpu --example gpu_particles -- 20000 20 any
 ```
 
-20,000 粒子を 20 ステップ進めた結果、CPU と Mesa 25.0.7 のソフトウェアドライバ 2 種で、1、2、4 スレッドのいずれも状態のハッシュは `bc81b0a03c94d436` でした。この例では、位置と速度の各ビットを 0 の符号まで比較します。1 スレッドでの 1 ステップあたりの経過時間の中央値は、Rust が 3.48 ms（10 回）、lavapipe（Vulkan）が 14.01 ms、llvmpipe（OpenGL）が 13.65 ms でした（各 5 回、転送を含む）。両ドライバとも CPU 上で動作します。実機の GPU での性能は未検証です。
+20,000 粒子を 20 ステップ進めた結果、CPU と Mesa 25.0.7 のソフトウェアドライバ 2 種で、1、2、4 スレッドのいずれも状態のハッシュは `bc81b0a03c94d436` でした。この例では、位置と速度の各ビットを 0 の符号まで比較します。1 スレッドでの 1 ステップあたりの経過時間の中央値は、Rust が 3.48 ms（10 回）、lavapipe（Vulkan）が 14.01 ms、llvmpipe（OpenGL）が 13.65 ms でした（各 5 回、転送を含む）。両ドライバとも CPU 上で動作します。Apple M3 Pro の Metal でも同じハッシュになりました。1 ステップあたりの中央値は、GPU が転送を含めて 0.49 ms、CPU の 1 スレッドが 3.35 ms でした（各 10 回、他の処理も動作中）。
 
 `ParticleField::step` は時刻で決まる突風の成分を 1 ステップに 1 回だけ計算し、全粒子で共有します。20,000 粒子を 40 ステップ進めたとき、粒子ごとに計算する場合と比べて、1、2、4 スレッドで CPU 時間の中央値が 7.5～8.9% 減りました（各スレッド数で両ビルドを交互に 7 回ずつ実行）。経過時間はホストの負荷によってばらつきます。
 
