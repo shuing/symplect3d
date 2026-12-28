@@ -229,7 +229,7 @@ impl Fog {
             let f = g.floor();
             let t = g - f;
             for corner in 0..8 {
-                let o = [corner & 1, corner >> 1 & 1, corner >> 2];
+                let o = [corner & 1, (corner >> 1) & 1, corner >> 2];
                 let mut index = 0;
                 let mut weight = 1.0;
                 let mut inside = true;
