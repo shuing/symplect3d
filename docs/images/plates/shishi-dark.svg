@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="596" viewBox="0 0 1000 596" role="img" stroke-linecap="round" stroke-linejoin="round"><title>A bamboo tube fills, tips and knocks</title><clipPath id="s"><rect width="1000" height="596"/></clipPath><rect width="1000" height="596" fill="#14161D"/><g clip-path="url(#s)"><path d="M180 132L180 216" fill="none" stroke="#A3A0A3" stroke-width="3"/>
+<path d="M63.7 198.1L300.1 92.5L272.7 76.4L53.1 174.5Z" fill="#14161D" stroke="#EDE8DF" stroke-width="1.6"/>
+<path d="M177.5 144.5L299.1 90.2L275.8 77.9L169 125.6Z" fill="#393C49" opacity="0.6"/>
+<path d="M177.5 144.5L269.5 103.4L218.7 103.4L169 125.6Z" fill="#4A8CC9"/>
+<path d="M177.5 144.5L169 125.6" fill="none" stroke="#EDE8DF" stroke-width="1.6"/>
+<circle cx="180" cy="132" r="4.5" fill="#EDE8DF"/>
+<path d="M29.7 224.1q4 -24 30 -25q30 0 36 25z" fill="#77747A"/>
+<path d="M281.4 28.7L281.4 86.7" fill="none" stroke="#4A8CC9" stroke-width="2.6"/>
+<path d="M327.4 20.7L280.4 26.7" fill="none" stroke="#EDE8DF" stroke-width="5"/>
+<text x="180" y="244" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#EDE8DF" text-anchor="middle">fills</text>
+<path d="M500 132L500 216" fill="none" stroke="#A3A0A3" stroke-width="3"/>
+<path d="M376.9 79.5L604.2 203.7L600.4 172.1L389.3 56.8Z" fill="#14161D" stroke="#EDE8DF" stroke-width="1.6"/>
+<path d="M488.5 137.5L605.4 201.4L601.1 175.4L498.5 119.4Z" fill="#393C49" opacity="0.6"/>
+<path d="M488.5 137.5L498.5 119.4" fill="none" stroke="#EDE8DF" stroke-width="1.6"/>
+<circle cx="500" cy="132" r="4.5" fill="#EDE8DF"/>
+<path d="M349.7 224.1q4 -24 30 -25q30 0 36 25z" fill="#77747A"/>
+<path d="M603.6 197q14 16 16 44" fill="none" stroke="#4A8CC9" stroke-width="3"/>
+<text x="500" y="244" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#EDE8DF" text-anchor="middle">tips</text>
+<path d="M820 132L820 216" fill="none" stroke="#A3A0A3" stroke-width="3"/>
+<path d="M703.7 198.1L940.1 92.5L912.7 76.4L693.1 174.5Z" fill="#14161D" stroke="#EDE8DF" stroke-width="1.6"/>
+<path d="M817.5 144.5L939.1 90.2L915.8 77.9L809 125.6Z" fill="#393C49" opacity="0.6"/>
+<path d="M817.5 144.5L809 125.6" fill="none" stroke="#EDE8DF" stroke-width="1.6"/>
+<circle cx="820" cy="132" r="4.5" fill="#EDE8DF"/>
+<path d="M669.7 224.1q4 -24 30 -25q30 0 36 25z" fill="#77747A"/>
+<path d="M691.7 191.5a13.8 13.8 0 0 0 0 13.2" fill="none" stroke="#DB7A35" stroke-width="2"/>
+<path d="M682.7 186.6a24.1 24.1 0 0 0 0 23.1" fill="none" stroke="#DB7A35" stroke-width="2"/>
+<path d="M673.7 181.6a34.5 34.5 0 0 0 0 33" fill="none" stroke="#DB7A35" stroke-width="2"/>
+<text x="820" y="244" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#EDE8DF" text-anchor="middle">knocks</text>
+<text x="28" y="308" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#A3A0A3" text-anchor="start">tilt</text>
+<path d="M28 378.4L972 378.4" fill="none" stroke="#393C49" stroke-width="1"/>
+<path d="M28 334.4L213.4 334.4L216.8 334.5L219 334.8L222.4 335.8L224.7 337L226.9 338.8L229.2 341.3L231.4 344.7L233.7 348.9L234.8 351.5L238.2 361L241.5 373.9L244.9 390.9L247.1 404.9L250.5 429.6L251.6 429.1L252.8 427.8L253.9 426.9L255 426.4L258.4 425.8L259.5 425.4L260.6 424.6L261.8 423.4L262.9 421.6L264 419.1L265.1 415.7L266.2 411.5L267.4 406.3L269.6 392.7L271.9 374.6L275.2 338.2L276.4 336.7L277.5 338.8L278.6 339.7L279.7 339.4L280.9 338L282 335.5L283.1 334.7L284.2 334.4L457.3 334.4L461.8 334.7L465.2 335.7L467.4 336.9L469.7 338.7L471.9 341.1L474.2 344.4L476.4 348.6L477.5 351.1L480.9 360.5L484.3 373.2L486.5 383.8L489.9 403.7L493.3 428.2L494.4 429.4L495.5 428L496.6 427.1L497.8 426.5L502.2 425.5L503.4 424.8L504.5 423.6L505.6 421.9L506.7 419.5L507.9 416.3L510.1 407.2L511.2 401.1L513.5 385.6L515.7 365.5L518 340.4L519.1 336.2L520.2 338.5L521.4 339.6L522.5 339.5L523.6 338.3L524.7 335.9L525.8 334.7L527 334.4L700 334.4L704.5 334.7L707.9 335.6L710.2 336.8L712.4 338.5L714.6 340.9L716.9 344.1L719.1 348.2L720.3 350.7L723.6 359.9L727 372.4L729.3 382.9L732.6 402.5L736 426.8L737.1 429.7L738.2 428.2L739.4 427.2L740.5 426.6L745 425.5L746.1 424.9L747.2 423.9L748.4 422.2L749.5 420L750.6 416.9L751.7 412.9L754 402.1L756.2 387L758.5 367.2L760.7 342.5L761.8 335.8L763 338.2L764.1 339.5L765.2 339.6L766.3 338.6L768.6 334.6L770.8 334.4L942.8 334.4L946.2 334.5L948.4 334.9L951.8 336.1L954 337.4L955.1 338.3L957.4 340.7L958.5 342.1L960.8 345.7L964.1 353L966.4 359.3L968.6 367.2L970.9 376.6" fill="none" stroke="#4A8CC9" stroke-width="2.4"/>
+<text x="28" y="464" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#A3A0A3" text-anchor="start">sound</text>
+<path d="M28 514L972 514" fill="none" stroke="#393C49" stroke-width="1"/>
+<path d="M250.5 481.2v65.5M251.2 494.2v39.6M251.9 499.6v28.8M252.5 503.2v21.6M253.2 505.9v16.3M253.9 507.8v12.4M254.6 509.2v9.6M255.2 510.3v7.4M255.9 511.1v5.8M256.6 511.7v4.5M257.3 512.3v3.5M257.9 512.6v2.7M258.6 512.9v2.2M259.3 513.1v1.7M493.3 481.3v65.5M493.9 490.7v46.7M494.6 498.4v31.1M495.3 502.8v22.3M496 505.7v16.7M496.6 507.7v12.6M497.3 509.2v9.7M498 510.3v7.5M498.7 511.1v5.8M499.3 511.7v4.6M500 512.2v3.7M500.7 512.5v2.9M501.3 512.8v2.3M502 513.1v1.8M736 481.3v65.5M736.7 490.1v47.8M737.3 496.5v34.9M738 501.2v25.5M738.7 504.4v19.1M739.4 506.8v14.5M740 508.5v11.1M740.7 509.9v8.3M741.4 510.8v6.5M742.1 511.5v5.1M742.7 512v4M743.4 512.4v3.1M744.1 512.8v2.5M744.8 513v1.9" fill="none" stroke="#4A8CC9" stroke-width="1.2"/>
+<path d="M275.5 478v72M276.1 492.7v42.6M276.8 500v27.9M277.5 504v20M278.2 506.4v15.1M278.8 508.2v11.6M279.5 509.5v9.1M280.2 510.4v7.1M280.9 511.2v5.6M281.5 511.9v4.3M282.2 497.7v32.6M282.9 504.1v19.8M283.6 506.8v14.4M284.2 509.7v8.7M284.9 510.8v6.4M285.6 511.8v4.4M286.3 512.4v3.2M286.9 512.8v2.4M287.6 513.1v1.8M518.2 478v72M518.9 492.7v42.6M519.6 498.2v31.5M520.2 502.5v22.9M520.9 505.5v16.9M521.6 507.6v12.8M522.3 509.1v9.7M522.9 510.2v7.5M523.6 511.1v5.9M524.3 511.7v4.6M524.9 497.7v32.6M525.6 502.3v23.5M526.3 506.3v15.5M527 508.8v10.5M527.6 510.1v7.8M528.3 511.4v5.3M529 512.1v3.7M529.7 512.6v2.7M530.3 513v2.1M760.9 478v72M761.6 487.2v53.7M762.3 496.6v34.8M763 501.5v25M763.6 504.8v18.4M764.3 507v13.9M765 508.7v10.7M765.7 510.2v7.7M766.3 511v6.1M767 511.6v4.8M767.7 497.7v32.6M768.4 502v24M769 505.3v17.4M769.7 507.7v12.7M770.4 510.1v7.8M771.1 511.4v5.3M771.7 512.1v3.7M772.4 512.6v2.7M773.1 512.9v2.1M773.8 513.2v1.6" fill="none" stroke="#DB7A35" stroke-width="1.2"/>
+<text x="289.5" y="496" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#EDE8DF" text-anchor="start" stroke="#14161D" stroke-width="4" stroke-linejoin="round" paint-order="stroke">tail on stone</text>
+<text x="242.7" y="496" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#EDE8DF" text-anchor="end" stroke="#14161D" stroke-width="4" stroke-linejoin="round" paint-order="stroke">front stop</text>
+<text x="28" y="578" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#A3A0A3" text-anchor="start">0 s</text>
+<text x="264" y="578" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#A3A0A3" text-anchor="middle">7 s</text>
+<text x="500" y="578" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#A3A0A3" text-anchor="middle">14 s</text>
+<text x="736" y="578" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#A3A0A3" text-anchor="middle">21 s</text>
+<text x="972" y="578" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#A3A0A3" text-anchor="end">28 s</text></g></svg>

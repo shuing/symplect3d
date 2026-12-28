@@ -6,10 +6,14 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ### Added
 
+- `docs/guide.md`, also in Japanese and Chinese: the measurements, commands, architecture and workflow that used to be in the README, and a new section that pairs each formula with the lines that compute it. Its Rust examples are compiled as doctests.
+- `examples/render_stages.rs` draws one scene in seven stages, from its distance field to Beauty. `examples/figure_data.rs` writes the curves and meshes of the figures as JSON.
+- `docs/figures/build.py` redraws the plates and the seven stages of the README and the guide from the output of the engine.
 - `prompts/`: the requests given to AI agents to make the samples, templates to try them, an abstract version of the request the repository started from (`prompts/origin/`), and the sample pictures in `docs/images/gallery/`. Both are left out of the published crate.
 
 ### Changed
 
+- The READMEs are now a short illustrated introduction in three languages. The details moved to the guide.
 - When a complete output cannot be renamed over its destination, for example because a directory or another program forbids it, the write fails instead of copying into the old file. The old file stays, and the error names the `.symplect3d-*.tmp` file that may hold the new contents.
 - `render` stops with exit code 2 when two of its PNGs and reports are the same file, through symbolic links or, on Linux and macOS, hard links. It checks all outputs before rendering, and each output again before writing it, which also catches names that only the file system treats as one. It fails before rendering if it cannot check an output. Do not use `.symplect3d-<number>.tmp`, the name of a temporary file, as the name of an output.
 
