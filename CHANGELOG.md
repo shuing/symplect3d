@@ -7,7 +7,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 ### Changed
 
 - When a complete output cannot be renamed over its destination, for example because a directory or another program forbids it, the write fails instead of copying into the old file. The old file stays, and the error names the `.symplect3d-*.tmp` file that may hold the new contents.
-- `render` stops before rendering, with exit code 2, when two of its PNGs and reports are the same file, through symbolic links or, on Linux and macOS, hard links.
+- `render` stops with exit code 2 when two of its PNGs and reports are the same file, through symbolic links or, on Linux and macOS, hard links. It checks all outputs before rendering, and each output again before writing it, which also catches names that only the file system treats as one. It fails before rendering if it cannot check an output. Do not use `.symplect3d-<number>.tmp`, the name of a temporary file, as the name of an output.
 
 ### Fixed
 

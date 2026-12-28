@@ -316,7 +316,6 @@ fn outputs_that_share_a_file_are_rejected_before_rendering() {
     for (link, target, existing) in [
         ("qa.json", "beauty_0000.png", true),
         ("qa.json", "beauty_0000.png", false),
-        ("qa.json", "BEAUTY_0000.png", false),
         ("beauty_0000.png", "qa.json", false),
     ] {
         let dir = Scratch::new();
@@ -351,4 +350,96 @@ fn links_to_separate_files_and_devices_are_still_written() {
     let line = "render --pass beauty --width 8 --height 4 --frames 2 --out . --qa-json qa.json";
     dir.run(&line.split(' ').collect::<Vec<_>>(), 0);
     assert_eq!(&dir.read("image.png")[..4], b"\x89PNG");
+}
+
+/// Two links to names that a file system may or may not treat as one, such as the composed
+/// and the decomposed form of a letter. Neither file exists yet.
+#[cfg(unix)]
+#[test]
+fn an_image_is_never_replaced_by_a_report_under_another_spelling() {
+    use std::os::unix::fs::symlink;
+    for (image, report, linked) in [
+        ("\u{30AC}", "\u{30AB}\u{3099}", true),
+        ("caf\u{e9}", "cafe\u{301}", true),
+        ("image", "IMAGE", true),
+        ("beauty_0000.png", "BEAUTY_0000.png", false),
+    ] {
+        let dir = Scratch::new();
+        fs::write(dir.0.join(image), b"probe").unwrap();
+        let one_file = dir.0.join(report).exists();
+        fs::remove_file(dir.0.join(image)).unwrap();
+        if linked {
+            symlink(image, dir.0.join("beauty_0000.png")).unwrap();
+        }
+        symlink(report, dir.0.join("qa.json")).unwrap();
+        let line = "render --pass beauty --width 8 --height 4 --out . --qa-json qa.json";
+        // The second run finds the files of the first one.
+        for _ in 0..2 {
+            let output = dir.run(
+                &line.split(' ').collect::<Vec<_>>(),
+                if one_file { 2 } else { 0 },
+            );
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(stderr.contains("same file"), one_file, "{image}: {stderr}");
+            assert_eq!(&dir.read("beauty_0000.png")[..4], b"\x89PNG", "{image}");
+        }
+    }
+}
+
+/// An access control list can hide which file a link leads to, but still allow writing it.
+#[cfg(target_os = "macos")]
+#[test]
+fn outputs_that_cannot_be_checked_are_not_written() {
+    use std::os::unix::fs::symlink;
+    // The attributes of an existing file, or of the directory that would hold a new one.
+    for (denied, existing) in [("dest/both", true), ("dest", false)] {
+        let dir = Scratch::new();
+        fs::create_dir(dir.0.join("dest")).unwrap();
+        if existing {
+            fs::write(dir.0.join("dest/both"), b"old").unwrap();
+        }
+        for name in ["beauty_0000.png", "qa.json"] {
+            symlink("dest/both", dir.0.join(name)).unwrap();
+        }
+        let chmod = |args: &[&str]| {
+            let mut command = Command::new("/bin/chmod");
+            command.current_dir(&dir.0).args(args).arg(denied);
+            assert!(command.status().unwrap().success());
+        };
+        chmod(&["+a", "everyone deny readattr"]);
+        let line = "render --pass beauty --width 8 --height 4 --out . --qa-json qa.json";
+        let output = dir.command(&line.split(' ').collect::<Vec<_>>()).output();
+        chmod(&["-N"]);
+        let output = output.unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{denied}: {stderr}");
+        assert!(stderr.contains("beauty_0000.png"), "{stderr}");
+        if existing {
+            assert_eq!(dir.read("dest/both"), b"old");
+        } else {
+            assert!(!dir.0.join("dest/both").exists());
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_report_can_go_to_standard_output() {
+    let dir = Scratch::new();
+    for path in ["/dev/stdout", "/dev/fd/1"] {
+        let line = "render --pass beauty --width 8 --height 4 --out . --qa-json";
+        let mut args: Vec<_> = line.split(' ').collect();
+        args.push(path);
+        let output = dir.run(&args, 0);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("\"pass\": true"), "{path}: {stdout}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_report_can_be_discarded() {
+    let dir = Scratch::new();
+    let line = "render --pass beauty --width 8 --height 4 --out . --qa-json NUL";
+    dir.run(&line.split(' ').collect::<Vec<_>>(), 0);
 }

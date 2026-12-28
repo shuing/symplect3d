@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
+use crate::device::is_windows_device;
+
 /// Writes a temporary file beside `path` and renames it when it is complete. Then an error
 /// or an interruption leaves `path` with its previous contents or absent. If the rename fails,
 /// the temporary file stays with the new contents and the error names it, except after a full
@@ -19,8 +21,9 @@ use std::time::Duration;
 /// attributes, which the standard library cannot read. So a list that the temporary file
 /// inherits can give access that the old file did not. On Linux the group bits of a file with
 /// a list are the mask of the list, so its group can gain access. These are the permissions
-/// just before the rename, so a change at that very moment can be lost. Nothing is synced, so
-/// a power failure can still lose the file.
+/// just before the rename, so a change at that very moment can be lost. Another file that has
+/// taken the name by then can narrow them, but not widen them. Nothing is synced, so a power
+/// failure can still lose the file.
 pub(crate) fn replace_file<T>(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<&File>) -> io::Result<T>,
@@ -78,13 +81,6 @@ fn rename(from: &Path, to: &Path) -> io::Result<()> {
             renamed => return renamed,
         }
     }
-}
-
-/// Devices such as `NUL` have no attributes on Windows.
-fn is_windows_device(path: &Path) -> bool {
-    cfg!(windows)
-        && std::path::absolute(path)
-            .is_ok_and(|full| full.as_os_str().as_encoded_bytes().starts_with(br"\\.\"))
 }
 
 /// Opens a file that no other thread or process is writing. Returns `None` if `old` has to be
@@ -167,9 +163,11 @@ fn is_at(_: &File, _: &Path) -> bool {
 /// Like a write in place, this drops the set-user-ID and set-group-ID bits.
 #[cfg(unix)]
 fn copy_permissions(old: &Metadata, path: &Path, file: &File) -> io::Result<()> {
-    // They may have been narrowed while the file was written.
+    // They may have been narrowed while the file was written. Another file that has taken the
+    // name may narrow them too, but never widens them.
     let now = match fs::symlink_metadata(path) {
-        Ok(now) if now.is_file() => now.mode(),
+        Ok(now) if (now.dev(), now.ino()) == (old.dev(), old.ino()) => now.mode(),
+        Ok(now) if now.is_file() => old.mode() & now.mode(),
         Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
         _ => old.mode(),
     };
@@ -416,6 +414,24 @@ mod tests {
             w.write_all(b"new")?;
             set_mode(&file, 0o600);
             Ok(())
+        })
+        .unwrap();
+        assert_eq!(mode(&file), 0o600);
+        assert_eq!(fs::read(&file).unwrap(), b"new");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn another_file_at_the_destination_does_not_widen_the_permissions() {
+        let dir = Scratch::new("swapped");
+        let [file, other] = ["file", "other"].map(|name| dir.0.join(name));
+        for (path, mode) in [(&file, 0o600), (&other, 0o640)] {
+            put(path, b"old").unwrap();
+            set_mode(path, mode);
+        }
+        replace_file(&file, |w| {
+            w.write_all(b"new")?;
+            fs::rename(&other, &file)
         })
         .unwrap();
         assert_eq!(mode(&file), 0o600);
