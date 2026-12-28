@@ -9,6 +9,9 @@
 //! acts through the drag of a round cylinder, which depends on the Reynolds number. That
 //! matters for fibers: the finer one is, the more it simply follows the air.
 //!
+//! [Strands::step_with] ignores contact between strands and twist. See [crate::rope] for
+//! [Strands::step_with_contacts] and [Strands::step_twisted].
+//!
 //! The solver works on fixed groups of eight strands and uses only `+ - * /` and `sqrt`,
 //! which IEEE 754 rounds exactly. Its output bits do not depend on the thread count.
 
@@ -19,6 +22,7 @@ use glam::Vec3;
 
 use crate::backend::ComputeBackend;
 use crate::math::Vec3SoA;
+use crate::rope::{Touch, Twist};
 use crate::sdf::SdfSample;
 use crate::yarn::{
     dot, lane3, Contact, Lane, Lane3, YarnProperties, Yarns, LANES, MIN_COMPLIANCE, MIN_LENGTH,
@@ -345,18 +349,7 @@ impl Strands {
         A: Fn(Vec3) -> Vec3 + Send + Sync,
         C: Fn(Vec3) -> SdfSample + Send + Sync,
     {
-        if !step.dt.is_finite() || step.dt < 0.0 || step.substeps == 0 {
-            return Err("dt must be finite and nonnegative, with one or more substeps");
-        }
-        let medium = [step.air_density, step.air_viscosity];
-        if !step.gravity.is_finite() || !medium.iter().all(|v| v.is_finite() && *v >= 0.0) {
-            return Err("gravity and air must be finite, and density and viscosity nonnegative");
-        }
-        for field in [&self.positions, &self.velocities] {
-            if [field.x.len(), field.y.len(), field.z.len()] != [self.inv_mass.len(); 3] {
-                return Err("strand component lengths differ from the bundle");
-            }
-        }
+        self.check(&step)?;
         if step.dt == 0.0 {
             return Ok(());
         }
@@ -384,6 +377,195 @@ impl Strands {
         self.positions = positions;
         self.velocities = velocities;
         Ok(())
+    }
+
+    fn check(&self, step: &StrandStep) -> Result<(), &'static str> {
+        if !step.dt.is_finite() || step.dt < 0.0 || step.substeps == 0 {
+            return Err("dt must be finite and nonnegative, with one or more substeps");
+        }
+        let medium = [step.air_density, step.air_viscosity];
+        if !step.gravity.is_finite() || !medium.iter().all(|v| v.is_finite() && *v >= 0.0) {
+            return Err("gravity and air must be finite, and density and viscosity nonnegative");
+        }
+        for field in [&self.positions, &self.velocities] {
+            if [field.x.len(), field.y.len(), field.z.len()] != [self.inv_mass.len(); 3] {
+                return Err("strand component lengths differ from the bundle");
+            }
+        }
+        Ok(())
+    }
+
+    /// Like [Self::step_with], but the strands also push each other apart and rub against
+    /// each other with the friction of the [Fiber].
+    ///
+    /// The axes of two segments are kept one diameter apart, within one strand as well
+    /// except for close neighbours. Contacts are found after each substep's prediction and
+    /// never between substeps, so a strand may tunnel through another one if it moves
+    /// farther than the diameter past it in one substep. See [Self::contact_substeps].
+    /// Strands that already overlap are pushed apart at once, which can be violent.
+    ///
+    /// Strands under tension or compression against each other or their own bends need
+    /// short substeps. [Fiber::damping] that is long against a substep makes compressed
+    /// or tightly pressed strands kink and overlap; set it to zero or well below it.
+    pub fn step_with_contacts<B, A, C>(
+        &mut self,
+        backend: &B,
+        step: StrandStep,
+        air: A,
+        collider: C,
+    ) -> Result<(), &'static str>
+    where
+        B: ComputeBackend + ?Sized,
+        A: Fn(Vec3) -> Vec3 + Send + Sync,
+        C: Fn(Vec3) -> SdfSample + Send + Sync,
+    {
+        self.step_coupled(backend, None, step, air, collider)
+    }
+
+    /// Like [Self::step_with_contacts], with the torque of `twist` acting on the shape of
+    /// each strand. `twist` must have been made for a bundle of the same size.
+    pub fn step_twisted<B, A, C>(
+        &mut self,
+        backend: &B,
+        twist: &mut Twist,
+        step: StrandStep,
+        air: A,
+        collider: C,
+    ) -> Result<(), &'static str>
+    where
+        B: ComputeBackend + ?Sized,
+        A: Fn(Vec3) -> Vec3 + Send + Sync,
+        C: Fn(Vec3) -> SdfSample + Send + Sync,
+    {
+        if !twist.fits(self) {
+            return Err("twist was made for a bundle of another size");
+        }
+        self.step_coupled(backend, Some(twist), step, air, collider)
+    }
+
+    /// Fewest substeps of a step of `dt` seconds in which a strand that passes another one
+    /// at `speed` m/s moves at most one diameter per substep, or `None` if that needs more
+    /// than `u32::MAX` or an argument is negative or not finite. It is
+    /// `ceil(dt * speed / diameter)`, at least 1. Take twice as many to be safe.
+    pub fn contact_substeps(&self, dt: f32, speed: f32) -> Option<u32> {
+        let valid = |v: f32| v.is_finite() && v >= 0.0;
+        let substeps = (dt * speed / self.fiber.diameter).ceil().max(1.0);
+        (valid(dt) && valid(speed) && substeps < u32::MAX as f32).then_some(substeps as u32)
+    }
+
+    /// Advances all groups together, one substep at a time, so that they can act on each
+    /// other in between.
+    fn step_coupled<B, A, C>(
+        &mut self,
+        backend: &B,
+        twist: Option<&mut Twist>,
+        step: StrandStep,
+        air: A,
+        collider: C,
+    ) -> Result<(), &'static str>
+    where
+        B: ComputeBackend + ?Sized,
+        A: Fn(Vec3) -> Vec3 + Send + Sync,
+        C: Fn(Vec3) -> SdfSample + Send + Sync,
+    {
+        self.check(&step)?;
+        if step.dt == 0.0 {
+            return Ok(());
+        }
+        let solver = Solver::new(&self.fiber, &step)?;
+        let nodes = self.nodes;
+        let mut groups: Vec<Option<Bundle>> = Vec::new();
+        groups.resize_with(self.count().div_ceil(LANES), || None);
+        backend.try_for_each_mut(&mut groups, |b, group| {
+            let mut bundle = Bundle::load(self, b * LANES, &solver, &air)?;
+            bundle.yarns.factor_bending(solver.damping);
+            *group = Some(bundle);
+            Ok::<_, &'static str>(())
+        })?;
+        let mut groups: Vec<Bundle> = groups.into_iter().flatten().collect();
+        let touch = Touch {
+            nodes,
+            diameter: self.fiber.diameter,
+            friction: self.fiber.friction,
+            inv_mass: &self.inv_mass,
+            spacing: &self.spacing,
+        };
+        let vertices = self.inv_mass.len();
+        let mut now = vec![Vec3::ZERO; vertices];
+        let mut old = vec![Vec3::ZERO; vertices];
+        // Displacement by the torque within one substep.
+        let mut kick = vec![Vec3::ZERO; vertices];
+        let mut held = twist.as_deref().cloned();
+        let h2 = solver.contact.substep * solver.contact.substep;
+        for _ in 0..step.substeps {
+            if let Some(twist) = held.as_mut() {
+                gather(&groups, nodes, &mut now, |bundle| &bundle.yarns.now);
+                for (s, (points, kick)) in now
+                    .chunks_exact(nodes)
+                    .zip(kick.chunks_exact_mut(nodes))
+                    .enumerate()
+                {
+                    twist.force(s, points, kick)?;
+                }
+                for (kick, &w) in kick.iter_mut().zip(&self.inv_mass) {
+                    *kick *= w * h2;
+                }
+            }
+            backend.try_for_each_mut(&mut groups, |b, bundle| {
+                bundle.predict(&solver);
+                for (node, position) in bundle.yarns.now.iter_mut().enumerate() {
+                    for l in 0..LANES.min(self.count() - b * LANES) {
+                        let kick = kick[(b * LANES + l) * nodes + node];
+                        for c in 0..3 {
+                            position[c][l] += kick[c];
+                        }
+                    }
+                }
+                bundle.yarns.settle(solver.damping);
+                Ok::<_, &'static str>(())
+            })?;
+            gather(&groups, nodes, &mut now, |bundle| &bundle.yarns.now);
+            gather(&groups, nodes, &mut old, |bundle| &bundle.yarns.old);
+            touch.resolve(backend, &mut now, &old, &collider)?;
+            backend.try_for_each_mut(&mut groups, |b, bundle| {
+                for (node, position) in bundle.yarns.now.iter_mut().enumerate() {
+                    for l in 0..LANES.min(self.count() - b * LANES) {
+                        let p = now[(b * LANES + l) * nodes + node];
+                        for c in 0..3 {
+                            position[c][l] = p[c];
+                        }
+                    }
+                }
+                bundle
+                    .yarns
+                    .finish(&mut bundle.velocity, &solver.contact, &collider)
+            })?;
+        }
+        let (mut positions, mut velocities) = (self.positions.clone(), self.velocities.clone());
+        let band = LANES * nodes;
+        for (bundle, (mut positions, mut velocities)) in groups.iter().zip(
+            positions
+                .chunks_mut(0, band)
+                .zip(velocities.chunks_mut(0, band)),
+        ) {
+            bundle.store(nodes, &mut positions, &mut velocities)?;
+        }
+        self.positions = positions;
+        self.velocities = velocities;
+        if let (Some(twist), Some(held)) = (twist, held) {
+            *twist = held;
+        }
+        Ok(())
+    }
+}
+
+/// Copies one vertex buffer of all groups into `out`, strand by strand.
+fn gather(groups: &[Bundle], nodes: usize, out: &mut [Vec3], field: impl Fn(&Bundle) -> &[Lane3]) {
+    for (strand, out) in out.chunks_exact_mut(nodes).enumerate() {
+        let (from, l) = (field(&groups[strand / LANES]), strand % LANES);
+        for (out, from) in out.iter_mut().zip(from) {
+            *out = Vec3::new(from[0][l], from[1][l], from[2][l]);
+        }
     }
 }
 

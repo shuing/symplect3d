@@ -15,7 +15,7 @@ A close-up of a wave running up a sand beach and draining back: a thin sheet of 
 The first `cargo` command checks that the engine builds and runs on your machine. The last three create your own crate next to the repository and run it.
 
 ```bash
-git clone --branch v0.1.3 https://github.com/tuzuminami/symplect3d
+git clone --branch v0.2.0 https://github.com/tuzuminami/symplect3d
 cd symplect3d
 cargo run --release --locked -- render --scene shore --pass both --width 640 --height 360 --samples 1 --out ./out/reference --qa-json ./out/reference/qa.json
 cargo new ../shoreline-work
@@ -40,7 +40,7 @@ Check this against the current source first. Comment every approximation and lis
 
 - Run-up and backwash of the sheet. `WaveField` is a wave shape, not a flow over a beach.
 - Foam lace that is carried by the water and thins out.
-- Refraction through the water, and a wetness memory for the sand.
+- A wetness memory for the sand. For refraction through the water use `refraction::ClearMedium`.
 
 ## Look and motion
 
@@ -61,5 +61,5 @@ Check this against the current source first. Comment every approximation and lis
 - Clay and Beauty share the primary hit: `QaReport::evaluate` reports `geometry_parity_mismatch_px == 0` and `clay_max_chroma_diff == 0`. This does not prove that the shape is right, so also look at the images.
 - One frame rendered with `RAYON_NUM_THREADS=1` and with more threads gives identical PNG bytes.
 - No flicker, jumps, objects passing through each other or floating objects in consecutive frames.
-- No large clipped areas. `beauty_clipped_white_pct` counts pixels with all channels at 250 or more. Up to v0.1.3 it counted only 255 and stayed at zero, so count them yourself there.
+- No large clipped areas. `beauty_clipped_white_pct` counts pixels with all channels at 250 or more.
 - A report lists what was built, what was approximated, render time per frame, samples, and everything that is unfinished or unverified.

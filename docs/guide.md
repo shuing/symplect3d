@@ -1,6 +1,6 @@
 English | [日本語](guide.ja.md) | [简体中文](guide.zh-CN.md) | [Back to the introduction](../README.md)
 
-# symplect3d guide (v0.1.3)
+# symplect3d guide (v0.2.0)
 
 > **symplect3d** is a CUDA-independent Rust library and CLI for procedural 3D scenes, paired Beauty and Clay renders, and synthesized natural ambience.
 
@@ -10,11 +10,11 @@ The details behind the [introduction](../README.md): measured environments, ever
 
 - [1. Overview & Philosophy](#1-overview--philosophy)
 - [2. Prerequisites & Verified Environments](#2-prerequisites--verified-environments)
-  <br>[Verified environment · 2026-12-28 JST](#verified-environment--2026-12-28-jst) · [Verified on macOS · Apple Silicon · 2026-12-28 JST](#verified-on-macos--apple-silicon--2026-12-28-jst) · [Smoke renders · 640×360 · 2 Rayon threads](#smoke-renders--640360--2-rayon-threads)
+  <br>[Measured on macOS · 2026-12-28 JST](#measured-on-macos--2026-12-28-jst) · [Linux and Windows](#linux-and-windows) · [Smoke renders · 640×360](#smoke-renders--640360)
 - [3. Installation & Quick Start](#3-installation--quick-start)
-  <br>[Build and inspect the scenes](#build-and-inspect-the-scenes) · [Draw one picture in seven stages](#draw-one-picture-in-seven-stages) · [Render both scenes and export QA JSON](#render-both-scenes-and-export-qa-json) · [Check both pairs with OpenCV](#check-both-pairs-with-opencv) · [Benchmark and check reproducibility](#benchmark-and-check-reproducibility) · [Preview a one-frame cut](#preview-a-one-frame-cut) · [Simulate cloth](#simulate-cloth) · [Swing threads in the wind](#swing-threads-in-the-wind) · [Shade skin](#shade-skin) · [Pour liquids down skin](#pour-liquids-down-skin) · [Blow leaves through a typhoon](#blow-leaves-through-a-typhoon) · [Simulate a shishi-odoshi and hear the knocks](#simulate-a-shishi-odoshi-and-hear-the-knocks) · [Run a kernel on the GPU](#run-a-kernel-on-the-gpu) · [Synthesize natural ambience and encode a preview](#synthesize-natural-ambience-and-encode-a-preview) · [CLI reference](#cli-reference) · [Rust library usage](#rust-library-usage)
+  <br>[Build and inspect the scenes](#build-and-inspect-the-scenes) · [Draw one picture in seven stages](#draw-one-picture-in-seven-stages) · [Render both scenes and export QA JSON](#render-both-scenes-and-export-qa-json) · [Check both pairs with OpenCV](#check-both-pairs-with-opencv) · [Benchmark and check reproducibility](#benchmark-and-check-reproducibility) · [Preview a one-frame cut](#preview-a-one-frame-cut) · [Simulate cloth](#simulate-cloth) · [Swing threads in the wind](#swing-threads-in-the-wind) · [Shade skin](#shade-skin) · [Pour liquids down skin](#pour-liquids-down-skin) · [Blow leaves through a typhoon](#blow-leaves-through-a-typhoon) · [Simulate a shishi-odoshi and hear the knocks](#simulate-a-shishi-odoshi-and-hear-the-knocks) · [Draw water to the horizon](#draw-water-to-the-horizon) · [Look into clear water](#look-into-clear-water) · [Lay a cloud on the ground](#lay-a-cloud-on-the-ground) · [Send a powder cloud down a slope](#send-a-powder-cloud-down-a-slope) · [Roll rocks down a slope](#roll-rocks-down-a-slope) · [Blur what moves](#blur-what-moves) · [Haze the horizon](#haze-the-horizon) · [Place tens of thousands of rocks](#place-tens-of-thousands-of-rocks) · [Draw a draped sheet smoothly](#draw-a-draped-sheet-smoothly) · [Slide lather down a wall](#slide-lather-down-a-wall) · [Follow the motion between two frames](#follow-the-motion-between-two-frames) · [Run a kernel on the GPU](#run-a-kernel-on-the-gpu) · [Synthesize natural ambience and encode a preview](#synthesize-natural-ambience-and-encode-a-preview) · [CLI reference](#cli-reference) · [Rust library usage](#rust-library-usage) · [Regions, layers and saved states](#regions-layers-and-saved-states)
 - [4. The Math and Where It Lives in the Code](#4-the-math-and-where-it-lives-in-the-code)
-  <br>[4.1 Seven stages of one picture](#41-seven-stages-of-one-picture) · [4.2 Distance fields and sphere tracing](#42-distance-fields-and-sphere-tracing) · [4.3 Smooth union](#43-smooth-union) · [4.4 Soft shadows](#44-soft-shadows) · [4.5 Noise and clouds](#45-noise-and-clouds) · [4.6 Waves](#46-waves) · [4.7 The integrator and the name](#47-the-integrator-and-the-name) · [4.8 Cloth and threads](#48-cloth-and-threads) · [4.9 Light under the skin](#49-light-under-the-skin) · [4.10 Shishi-odoshi](#410-shishi-odoshi) · [4.11 Tone curve](#411-tone-curve) · [4.12 Dither](#412-dither)
+  <br>[4.1 Seven stages of one picture](#41-seven-stages-of-one-picture) · [4.2 Distance fields and sphere tracing](#42-distance-fields-and-sphere-tracing) · [4.3 Smooth union](#43-smooth-union) · [4.4 Soft shadows](#44-soft-shadows) · [4.5 Noise and clouds](#45-noise-and-clouds) · [4.6 Waves](#46-waves) · [4.7 The integrator and the name](#47-the-integrator-and-the-name) · [4.8 Cloth and threads](#48-cloth-and-threads) · [4.9 Light under the skin](#49-light-under-the-skin) · [4.10 Shishi-odoshi](#410-shishi-odoshi) · [4.11 Tone curve](#411-tone-curve) · [4.12 Dither](#412-dither) · [4.13 Light through water](#413-light-through-water) · [4.14 Waves of the sea](#414-waves-of-the-sea) · [4.15 Light in smoke](#415-light-in-smoke) · [4.16 Air that keeps its volume](#416-air-that-keeps-its-volume) · [4.17 Rocks in contact](#417-rocks-in-contact) · [4.18 Motion blur](#418-motion-blur) · [4.19 Finding the first triangle](#419-finding-the-first-triangle) · [4.20 Colors of a soap film](#420-colors-of-a-soap-film) · [4.21 Motion on the screen](#421-motion-on-the-screen)
 - [5. Architecture & Core Invariants (AI Agent Contract)](#5-architecture--core-invariants-ai-agent-contract)
   <br>[Coupling water, motion and sound](#coupling-water-motion-and-sound) · [Module Map](#module-map) · [Core invariants](#core-invariants)
 - [6. AI Workflow & Orchestration Tips](#6-ai-workflow--orchestration-tips)
@@ -42,76 +42,65 @@ The whole path of a frame:
 
 Rust and Cargo **1.85+** (Edition 2021) build the library and CLI. Optional tools include Python **3.10+** with OpenCV and NumPy for diagnostics, plus FFmpeg with libx265 and FFprobe for video.
 
-### Verified environment · 2026-12-28 JST
+### Measured on macOS · 2026-12-28 JST
 
-| Item | Measured on this host |
-| --- | --- |
-| OS / Kernel | Debian GNU/Linux 13 (trixie) · `Linux 6.12.115+ x86_64` |
-| CPU / RAM | Intel(R) Xeon(R) Processor · 8 vCPUs · 15 GiB RAM · 0 B swap |
-| Rust / Cargo | `rustc 1.85.1` / `cargo 1.85.1` |
-| FFmpeg / FFprobe | `ffmpeg 7.1.6` / `ffprobe 7.1.6` |
-| Python / OpenCV / NumPy | `Python 3.13.5` / `OpenCV 5.1.0` (`opencv-python-headless 5.1.0.95`) / `NumPy 2.5.5` |
-| `CARGO_BUILD_JOBS=2 cargo test` | **189 passed, 0 failed** · 137 library + 31 integration + 1 example + 20 documentation · 0 compiler warnings |
-| `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` (Clippy, rustdoc) |
-| `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py` | **11 passed, 0 failed** |
-| `cargo test --features wgpu --test gpu` | **11 passed, 0 failed** · lavapipe and llvmpipe, no hardware GPU |
-| Wind audio · `sunset_pole_clouds` · 3.00 s | `16.0 ms` · 48 kHz / 24-bit / stereo PCM WAV · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
-
-### Verified on macOS · Apple Silicon · 2026-12-28 JST
-
-The checks ran at `508a33c` and the timings at its parent `b95e091`, which renders the same bytes. [Issue #8](https://github.com/tuzuminami/symplect3d/issues/8) has the full report with timings by thread count and resolution, and checksums for comparison.
+All numbers in this chapter come from the code of v0.2.0 on one Mac. Other jobs were running during the measurements.
 
 | Item | Measured on this Mac |
 | --- | --- |
 | OS / Kernel | macOS 27.2.1 · `Darwin 27.2.0 arm64` |
 | CPU / GPU / RAM | Apple M3 Pro · 5 performance + 6 efficiency cores · 14-core GPU · 18 GB RAM |
-| Rust / Cargo | `1.99.1`, and `1.85.1` for a second run of the checks |
+| Rust / Cargo | `1.101.0` · Clippy and the tests also pass on `1.85.1` |
 | Python / OpenCV / NumPy | `Python 3.10.11` / `OpenCV 5.1.0` / `NumPy 2.2.6` |
-| `cargo test` | **145 passed, 0 failed** · 103 library + 26 integration + 16 documentation |
-| `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** with Rust 1.85.1 · `-D warnings` (Clippy, rustdoc) |
-| `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py` | **11 passed, 0 failed** |
-| `cargo test --features wgpu --test gpu` | **8 passed, 0 failed** · Apple M3 Pro GPU through Metal |
-| Wind audio · `sunset_pole_clouds` · 3.00 s | `11.1 ms` · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
-| Smoke render · `sunset_pole_clouds` | Render time `179.6 ms` · CPU time `360.0 ms` |
-| Smoke render · `snow_shore_macro` | Render time `431.7 ms` · CPU time `860.0 ms` |
+| `cargo test --locked` | **401 passed, 0 failed**, 4 ignored · 183 library + 2 command line + 182 integration + 1 example + 33 documentation · 0 compiler warnings |
+| `SYMPLECT3D_REQUIRE_GPU=1 cargo test --locked --features wgpu` | **417 passed, 0 failed** · includes 11 GPU tests on the Apple M3 Pro through Metal |
+| `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` (Clippy, rustdoc), also with `--features wgpu` |
+| `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_release_check.py` | **36 passed, 0 failed** |
+| Wind audio · `sunset_pole_clouds` · 3.00 s | `12.4 ms` · 48 kHz / 24-bit / stereo PCM WAV · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
+| Wind audio · `snow_shore_macro` · 3.00 s | `12.4 ms` · RMS `-17.27 dBFS` · Peak `-3.00 dBFS` |
 
-The smoke renders used the settings below. Every value in the QA rows of that table was the same on this Mac, including both `geometry_hash` values. The four PNG files are byte-identical to those from Linux. Other jobs were running on the Mac during the measurements.
+Both WAV files have the same bytes as those of v0.1.3.
 
-Later changes made both scenes faster. With v0.1.2, the four-ray march of the shore and clouds evaluated four steps at a time, the same smoke renders took `67.0 ms` of render time and `120.0 ms` of CPU time for `sunset_pole_clouds`, and `153.1 ms` and `270.0 ms` for `snow_shore_macro` (medians of 10 runs with 2 threads, other jobs running).
+### Linux and Windows
 
-Windows (x86-64) has only run the automated tests on GitHub Actions. Linux ARM64 and Intel Macs remain untested.
+The measurements were not repeated on Linux for this version. GitHub Actions runs the checks of [`.github/workflows`](../.github/workflows) on every pull request: formatting, tests, documentation and Clippy on Linux x86-64 with Rust 1.85.0 and stable, the tests on macOS and Windows, and the Python tests on Linux. Those runners have no GPU. Linux ARM64 and Intel Macs remain untested.
 
-On any platform, `cargo test --lib portable` checks that sines, exponentials and powers return the bits of this host.
+On any platform, `cargo test --lib portable` checks that sines, exponentials and powers return the bits of the reference values.
 
-### Smoke renders · 640×360 · 2 Rayon threads
+### Smoke renders · 640×360
 
-Times are medians of 10 release renders using `--pass both --frame 0 --frames 1 --fps 30 --samples 1` and `RAYON_NUM_THREADS=2`. `scripts/bench.py` alternated this build with v0.1.0. Render time covers ray tracing, shading and geometry hashing. CPU time sums work across all threads for the entire process, including QA and PNG output. Shared host load affects timings.
+The settings are `--pass both --frame 0 --frames 1 --fps 30 --samples 1`. `scripts/bench.py` alternated this build with v0.1.3, 11 runs for each number of Rayon threads, and the table gives medians as render time / CPU time in ms. Render time covers ray tracing, shading and geometry hashing. CPU time sums work across all threads for the entire process, including QA and PNG output.
 
-In five runs at each of 1, 2 and 4 Rayon threads, both PNGs and the QA JSON for each scene matched v0.1.0 (`4810ba3`) byte for byte on this host.
-
-| Metric | `sunset_pole_clouds` | `snow_shore_macro` |
+| Scene and threads | v0.1.3 | v0.2.0 |
 | --- | --- | --- |
-| Render time | `288.4 ms` | `550.1 ms` |
-| Render time of v0.1.0 in the same session | `614.9 ms` | `1469.7 ms` |
-| CPU time | `580.0 ms` | `1100.0 ms` |
-| CPU time of v0.1.0 in the same session | `1230.0 ms` | `2940.0 ms` |
+| `sunset_pole_clouds` · 1 | 114.8 / 120.9 | 116.1 / 122.0 |
+| `sunset_pole_clouds` · 2 | 58.8 / 122.8 | 59.6 / 124.6 |
+| `sunset_pole_clouds` · 4 | 36.1 / 145.6 | 36.8 / 143.8 |
+| `snow_shore_macro` · 1 | 277.5 / 280.7 | 265.7 / 270.6 |
+| `snow_shore_macro` · 2 | 154.5 / 279.3 | 157.2 / 279.2 |
+| `snow_shore_macro` · 4 | 95.8 / 379.7 | 97.8 / 368.1 |
+
+The pictures of the two versions differ on purpose: v0.2.0 corrects the reflected sky, which changes pixels of Beauty in both scenes ([#19](https://github.com/tuzuminami/symplect3d/issues/19)). The Clay PNGs are byte-identical to those of v0.1.3, and both `geometry_hash` values are unchanged.
+
+| Metric at 2 threads | `sunset_pole_clouds` | `snow_shore_macro` |
+| --- | --- | --- |
 | `total_pixels` | `230,400` | `230,400` |
 | `geometry_parity_mismatch_px` | `0 px` | `0 px` |
 | `clay_max_chroma_diff` | `0` | `0` |
 | `clay_non_neutral_px` | `0` | `0` |
 | `clay_pct_neutral` | `100.0%` | `100.0%` |
-| `clay_edge_overlap_ratio` | `0.9608` | `0.7868` |
-| `sobel_gradient_correlation` | `0.905393` | `0.490933` |
-| `beauty_mean_luma` | `202.609` | `172.217` |
+| `clay_edge_overlap_ratio` | `0.9671` | `0.8096` |
+| `sobel_gradient_correlation` | `0.910735` | `0.562612` |
+| `beauty_mean_luma` | `202.369` | `173.436` |
 | `clay_mean_luma` | `124.997` | `137.001` |
-| `beauty_clipped_white_pct` | `0.0000%` | `0.7622%` |
+| `beauty_clipped_white_pct` | `0.0000%` | `0.7535%` |
 | `geometry_hash` | `d3ae9c45d33a497d` | `a1bea83164558379` |
 | `engine_matches_images` | `true` | `true` |
 | Rust + OpenCV | **PASS** | **PASS** |
 
-After #10 and #11, `scripts/bench.py` compared this build with `main` at `b4250b9` on the same Linux x86_64 host (medians of 10 alternating runs, other jobs running). For `sunset_pole_clouds`, the render time fell from `749.2 ms` to `252.1 ms` with 1 thread, from `377.8 ms` to `128.1 ms` with 2 threads, and from `192.1 ms` to `68.2 ms` with 4 threads, and the CPU time fell from `760.0 ms` to `260.0 ms`. `snow_shore_macro` stayed within about 1% of `b4250b9`. Every PNG and QA JSON of both scenes matched `b4250b9` byte for byte, also across all 900 timeline frames at 160×90, and so did the 3-second WAV files.
-
 ## 3. Installation & Quick Start
+
+Timings and load averages quoted in the sections below that mention a shared host were measured on an earlier version, on a Linux virtual machine, and were not measured again for this version. Section 2 has the values for this version.
 
 ### Build and inspect the scenes
 
@@ -173,11 +162,33 @@ The script expects two RGB8 images of the same size. With `--qa-json`, it checks
 
 The Canny ratio counts Clay edges within one pixel of a Beauty edge. The Sobel value is the Pearson correlation of gradient magnitudes. Both depend on shading. Undefined values are `null`. Mean luma uses Rec.709 weights on the encoded bytes, and clipped white counts pixels with all channels at 250 or more. The tone curve never reaches 255 in all channels, and highlight detail is gone from 250 up.
 
+A scene that shows what lies behind a clear surface can also save that view in Clay. Pass it as `--clay-behind`: the report then adds `clay_behind_max_chroma_diff`, `clay_behind_non_neutral_px` and `clay_behind_edge_overlap_ratio`, and fails if the image is not neutral grey.
+
 | `--diag-out` | How to read the map |
 | --- | --- |
 | `diag_edge_overlay.png` | Green for Clay, red for Beauty, yellow for exact edge overlap |
 | `diag_clay_chroma_heatmap.png` | Channel spread ×32, black where neutral |
 | `diag_split_beauty_clay.png` | Beauty on the left, Clay on the right at original scale |
+
+To look for flicker, render two frames with their motion. `--next-beauty` and `--motion` bring the next frame back along the motion and report the mean difference of each surface under `temporal`, with a map in `diag_temporal_diff.png`. A pixel counts only if it and its eight neighbors are visible and show the same surface. `--overlay-out` draws the edges of Clay over Beauty, with `--surface-ids` or the IDs of the motion to mark outlines. `--grid LABEL=PATH`, given once per picture, builds a labelled comparison grid, also without a pair. These checks do not change `pass`.
+
+```bash
+cargo run --release -- render --scene pole --frame 30 --frames 2 --samples 16 \
+  --motion ./out/flow/motion.flo --out ./out/flow
+
+python3 scripts/qa_diagnostics.py \
+  --beauty ./out/flow/beauty_0030.png \
+  --clay ./out/flow/clay_0030.png \
+  --next-beauty ./out/flow/beauty_0031.png \
+  --motion ./out/flow/motion_0030.flo \
+  --diag-out ./out/flow/diag \
+  --overlay-out ./out/flow/overlay.png
+
+python3 scripts/qa_diagnostics.py \
+  --grid "Frame 30=./out/flow/beauty_0030.png" \
+  --grid "Frame 31=./out/flow/beauty_0031.png" \
+  --grid-out ./out/flow/grid.png
+```
 
 ### Benchmark and check reproducibility
 
@@ -263,6 +274,96 @@ A spout fills a hinged bamboo tube at 0.1 L/s. The tube tips, spills into a basi
 
 For this command the state hash was `e96d8358d1f493f5` and the mono sample hash was `b30837ca51bfc773`. All four files matched byte for byte at 1, 2 and 4 threads. On this host the median times over three runs per thread count were 22.4–22.5 ms for 20 seconds of motion, 14.2–14.6 ms for sound including hashing, and 1544.3, 791.9 and 392.1 ms respectively for rendering.
 
+### Draw water to the horizon
+
+```bash
+cargo run --release --example open_sea -- 1 1280 720 8 ./out/sea
+cargo run --release --example open_water -- 1 1280 720 8 ./out/water
+```
+
+`open_sea` draws a `Sea`, waves of many lengths made with an FFT, with a `HeightMap` up to the horizon. `open_water` draws the lighter `WaveField` of three waves the same way. The arguments are frames, width, height, samples per pixel and an optional directory. Both print timings and geometry hashes, which must not depend on the thread count.
+
+### Look into clear water
+
+```bash
+cargo run --release --example clear_water -- 1280 720 16 ./out/clear
+```
+
+Rocks and two posts stand under wavy clear water that runs out on a sand bank, with the pattern of light on the floor. Clay shows the surface as opaque grey, so that the waves can be inspected, and the directory also receives `clay_behind.png`, the Clay view of what lies below. The arguments are width, height, samples per pixel and an optional directory.
+
+### Lay a cloud on the ground
+
+```bash
+cargo run --release --example ground_cloud -- 1280 720 8 ./out/cloud
+```
+
+A cloud lies around a ring, a pillar and a ball. The objects shade the cloud, the cloud shades itself and the ground. The arguments are width, height, samples per pixel, an optional directory, the step of the march in meters and where the first step ends (`spread`, `same` or `plain`).
+
+### Send a powder cloud down a slope
+
+```bash
+cargo run --release --example powder_slope -- ./out/powder
+```
+
+A heavy cloud of grains is released on a slope of 30 degrees and carried by `FluidGrid`, a solver for air that keeps its volume. `powder_slope.png` shows four moments, each as a cut along the slope and as the thickness seen from above. The arguments are the output directory, three cell counts and the number of steps. It prints the time per step, the amount and a hash of the state.
+
+### Roll rocks down a slope
+
+```bash
+cargo run --release --example rolling_rocks -- 120 120 1 1280 720 ./out/rocks
+```
+
+Rocks of different sizes roll down, hit each other and come to rest, solved by `RigidWorld`. The arguments are the first and last frame, the interval, width, height and the directory. It writes a Beauty and Clay PNG for each chosen frame of a 30 fps sequence and prints hashes that must not depend on the thread count.
+
+### Blur what moves
+
+```bash
+cargo run --release --example motion_blur -- ./out/blur
+```
+
+Discs in the wind and a spinning wheel are seen through a shutter of 180 degrees. Every sample of a pixel takes its own moment, and the program prints how far each method stays from 64 evenly spaced moments. `motion_blur.png` compares no blur, a random time per ray, and one moment per sample at 4 and 16 samples.
+
+### Haze the horizon
+
+```bash
+cargo run --release --example horizon_haze -- 1280 720 ./out/haze
+```
+
+A grey plane runs to the horizon, once with the default haze and once with `AerialPerspective::horizon`, which lets the ground meet the color of the sky. The program prints the colors of the rows around the horizon and fails if the second leaves a step of one level or more.
+
+### Place tens of thousands of rocks
+
+```bash
+cargo run --release --example boulder_field -- 1280 720 16 ./out/boulders
+```
+
+A few rock meshes are placed 44,000 times on a slope, and a two level tree of `Bvh` finds the triangle that each ray meets. It writes Beauty, Clay and the QA report, and prints the time to build and to render.
+
+### Draw a draped sheet smoothly
+
+```bash
+cargo run --release --example smooth_cloth -- 4 1280 720 ./out/smooth
+```
+
+A silk square drops onto a ball. The arguments are the factor of refinement, width, height and the directory. A factor of 0 draws the triangles of the simulation, whose shadow outlines are jagged. Other factors draw the finer mesh of `Cloth::refined_mesh`.
+
+### Slide lather down a wall
+
+```bash
+cargo run --release --example lather -- 1 1280 720 16 ./out/lather
+cargo run --release --example lather -- bubble 1280 720 16 ./out/bubble
+```
+
+A heap of bubbles slides down a wet tiled wall, solved by `Lather`. The arguments are the number of frames, width, height, samples per pixel and the directory. `bubble` draws one soap bubble instead, and `bench` prints the state hash on 1, 2, 4 and 10 threads.
+
+### Follow the motion between two frames
+
+```bash
+cargo run --release --example moving_shapes -- ./out/moving
+```
+
+Rigid shapes and a camera move. The program writes two frames, their motion, and a second picture of the next frame whose pattern slides by 3 pixels, a fault for the diagnostics to find. It prints the error of the predicted positions.
+
 ### Run a kernel on the GPU
 
 ```bash
@@ -325,11 +426,14 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 | --- | --- | --- |
 | `info` | — | Version, backend, worker count, CUDA status and, with the feature `wgpu`, GPU adapters |
 | `list-scenes` | — | Scene names and descriptions |
-| `render` | `--scene`, `--pass`, `--width`, `--height`, `--frame`, `--frames`, `--fps`, `--samples`, `--out`, `--qa-json` | PNG frames and optional reports |
+| `render` | `--scene`, `--pass`, `--width`, `--height`, `--region`, `--frame`, `--frames`, `--fps`, `--samples`, `--shutter`, `--out`, `--qa-json`, `--motion` | PNG frames, optional reports and motion |
 | `audio` | `--scene`, `--duration`, `--out` | 48 kHz / 24-bit / stereo WAV |
 
 - `--scene` accepts `sunset_pole_clouds` (`pole`, default) and `snow_shore_macro` (`shore`). `--pass` accepts `beauty`, `clay`, `both` (default), `split` and `timeline`.
 - Dimensions, frame count, fps and samples must be positive integers. Limits are 32,768 per side, 67,108,864 pixels per frame and 16,777,216 samples per pixel. Frame indices start at 0 and must fit `u32`.
+- `--region X,Y,W,H` renders only that part of the frame. Its pixels have the bits that they have in the whole frame, and the report and `geometry_hash` describe the region.
+- `--shutter` takes degrees that divide 360, such as 180 for half a frame. Every sample of a pixel then sees its own moment. With 1 sample there is no blur. A moving shape appears as up to as many sharp copies as there are samples, the camera stands still, and all moments are prepared at once.
+- `--motion <path.flo>` writes the motion of each pixel to the next frame as a Middlebury `.flo` file, with `_mask.png` (0 unknown, 64 outside, 128 hidden, 255 visible) and `_ids.png` (surface IDs). With several frames, each name gains its frame number. Water and sky have no motion.
 - `--duration` must be positive and finite, round to at least one stereo sample frame and fit a 32-bit RIFF file. Use `--help` for defaults or `--version` for the release number.
 - Exit codes are `0` for success, `1` for a rendering, QA or I/O failure and `2` for invalid arguments. Closing stdout early, for example with `| head`, does not stop a render.
 - PNGs, reports and WAVs appear under their names only when they are complete. A failed or interrupted run leaves no partial file and keeps any previous one. If a finished file cannot be renamed into place, the run fails and the error names the hidden `.symplect3d-*.tmp` file with the new contents. A killed process can also leave such a file. Delete it once no run is using the directory, and do not use such a name for an output. `render` stops if two of its outputs are the same file through symbolic links or, on Linux and macOS, hard links, or if it cannot check an output.
@@ -365,9 +469,35 @@ fn main() -> std::io::Result<()> {
 
 Implement `render::Scene` to draw your own geometry, or pass a closure to `ParticleField::step_with` to run a custom force kernel. The crate re-exports `glam` for vector types.
 
+### Regions, layers and saved states
+
+`try_render_with` takes `RenderOptions` for a region or a shutter. `try_render_layers` also returns the Clay view behind clear surfaces:
+
+```rust,no_run
+use symplect3d::backend::CpuRayonBackend;
+use symplect3d::render::{try_render_layers, RenderConfig, RenderOptions};
+use symplect3d::scenes::SunsetPoleCloudsScene;
+
+fn main() -> std::io::Result<()> {
+    let scene = SunsetPoleCloudsScene::new();
+    let cfg = RenderConfig { width: 640, height: 360, frame: 0, fps: 30, samples: 1 };
+    let options = RenderOptions::default().clay_behind();
+    let layers = try_render_layers(&scene, &CpuRayonBackend::new(), cfg, options)?;
+    layers.pair.beauty.save_png("beauty.png")?;
+    if let Some(behind) = layers.clay_behind {
+        behind.save_png("clay_behind.png")?;
+    }
+    Ok(())
+}
+```
+
+A `SceneFrame` receives the number of every sample. Override `trace_samples` and `shade_sample` when a scene needs it, for instance to pick a moment or a random offset from the sample and not from the order of the calls, and `shade_clay_behind` to fill the extra view. The defaults call `trace_batch` and `shade_pair` as before.
+
+To resume a long simulation, create the solver with the same settings and restore its state: `positions` and `velocities` for `Cloth` and `Strands` (pin first), for `Leaves` also the spins and orientations (`set_orientation`), `Film::state` and `set_state`, and `ShishiOdoshi::state` and `set_state` with its `strikes()`. The crate defines no file format.
+
 ## 4. The Math and Where It Lives in the Code
 
-Each part goes from the picture to one plain sentence, then to the formula and the lines that compute it. Skip the formulas and the text still holds together. Links to lines point to v0.1.3, the links beside them to the current file.
+Each part goes from the picture to one plain sentence, then to the formula and the lines that compute it. Skip the formulas and the text still holds together. Links to lines point to v0.2.0, the links beside them to the current file.
 
 The curves, contours and meshes in these figures are the output of the public API, not drawings of the idea. `python3 docs/figures/build.py` runs [`examples/figure_data.rs`](../examples/figure_data.rs) and draws them again. How they are drawn is written down in [`docs/figures/STYLE.md`](figures/STYLE.md).
 
@@ -387,7 +517,7 @@ One command draws all seven: `cargo run --release --example render_stages`. The 
 
 Stages 5 and 7 come out of one call. It traces each sample once and hands the same hit to both shaders.
 
-[`try_render_dual`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/render.rs#L291-L393), [`save_png`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/render.rs#L111-L123) · [`src/render.rs`](../src/render.rs)
+[`try_render_layers`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/render.rs#L595-L743), [`save_png`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/render.rs#L119-L123) · [`src/render.rs`](../src/render.rs)
 
 ### 4.2 Distance fields and sphere tracing
 
@@ -401,7 +531,11 @@ Stages 5 and 7 come out of one call. It traces each sample once and hands the sa
 A ray asks how far away the nearest surface is, and may safely walk that far. It repeats this until the distance is almost zero.
 
 ```math
-t_{i+1} = t_i + \max\left(d_i,\ \tfrac{1}{2}\tau_i\right), \qquad \tau_i = \varepsilon\,(1 + 0.015\,t_i), \qquad \text{hit when } d_i \lt \tau_i
+\begin{aligned}
+t_{i+1} &= t_i + \max\left(d_i,\ \tfrac{1}{2}\tau_i\right) \\
+\tau_i &= \varepsilon\,(1 + 0.015\,t_i) \\
+\text{hit when}\quad d_i &\lt \tau_i
+\end{aligned}
 ```
 
 $`d_i`$: distance at step $`i`$. $`t_i`$: length walked so far. $`\varepsilon`$: tolerance, which grows with $`t_i`$ because a pixel covers more of a distant surface.
@@ -414,7 +548,7 @@ The normal is the direction in which the distance grows fastest. Four samples at
 
 $`\mathbf k_j`$: the corners $`(1,-1,-1)`$, $`(-1,-1,1)`$, $`(-1,1,-1)`$ and $`(1,1,1)`$. $`\eta`$: offset, at least the tolerance $`\tau_i`$.
 
-[`sphere_trace`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/sdf.rs#L363-L403), [`estimate_normal`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/sdf.rs#L506-L511) · [`src/sdf.rs`](../src/sdf.rs)
+[`sphere_trace`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/sdf.rs#L363-L403), [`estimate_normal`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/sdf.rs#L506-L511) · [`src/sdf.rs`](../src/sdf.rs)
 
 ### 4.3 Smooth union
 
@@ -428,12 +562,15 @@ $`\mathbf k_j`$: the corners $`(1,-1,-1)`$, $`(-1,-1,1)`$, $`(-1,1,-1)`$ and $`(
 Two shapes flow into each other like drops of water. $`k`$ sets how far apart they begin to notice each other.
 
 ```math
-h = \frac{1}{2} + \frac{d_2 - d_1}{2k}, \qquad d = (1-h)\,d_2 + h\,d_1 - k\,h\,(1-h) \qquad (|d_2 - d_1| \lt k)
+\begin{aligned}
+h &= \frac{1}{2} + \frac{d_2 - d_1}{2k} \qquad (|d_2 - d_1| \lt k) \\
+d &= (1-h)\,d_2 + h\,d_1 - k\,h\,(1-h)
+\end{aligned}
 ```
 
 $`d_1, d_2`$: the two distances. Outside the band $`|d_2-d_1| \lt k`$ the result is the smaller of the two. Where they are equal, the surface swells by $`k/4`$.
 
-[`op_smooth_union`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/sdf.rs#L337-L353) · [`src/sdf.rs`](../src/sdf.rs)
+[`op_smooth_union`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/sdf.rs#L337-L353) · [`src/sdf.rs`](../src/sdf.rs)
 
 ### 4.4 Soft shadows
 
@@ -447,12 +584,15 @@ $`d_1, d_2`$: the two distances. Outside the band $`|d_2-d_1| \lt k`$ the result
 On its way to the sun, a ray remembers how narrowly it slipped past an obstacle. A narrow miss gives half-shadow.
 
 ```math
-s = \min\left(1,\ \min_i \frac{k\,h_i}{t_i}\right), \qquad t_{i+1} = t_i + \mathrm{clamp}(h_i,\ \Delta_{\min},\ 0.3\,t_{\max})
+\begin{aligned}
+s &= \min\left(1,\ \min_i \frac{k\,h_i}{t_i}\right) \\
+t_{i+1} &= t_i + \mathrm{clamp}(h_i,\ \Delta_{\min},\ 0.3\,t_{\max})
+\end{aligned}
 ```
 
 $`h_i`$: distance to the scene at length $`t_i`$. $`k`$: sharpness. $`\Delta_{\min}=\min(t_{\max}/250,\,0.02)`$. A ray closer than $`\min(t_{\max}/50000,\,10^{-4})`$ counts as blocked and returns 0.
 
-[`soft_shadow`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/sdf.rs#L615-L651) · [`src/sdf.rs`](../src/sdf.rs)
+[`soft_shadow`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/sdf.rs#L615-L651) · [`src/sdf.rs`](../src/sdf.rs)
 
 ### 4.5 Noise and clouds
 
@@ -466,23 +606,29 @@ $`h_i`$: distance to the scene at length $`t_i`$. $`k`$: sharpness. $`\Delta_{\m
 A cloud is noise with everything thin removed. Coarse noise gives the body, a height profile gives the flat base and the round top, and finer noise eats into the edges.
 
 ```math
-F_n(\mathbf p) = \frac{\sum_{i=0}^{n-1} 2^{-i}\, N(\mathbf p_i)}{\sum_{i=0}^{n-1} 2^{-i}}, \qquad \mathbf p_{i+1} = 2.03\,\mathbf p_i + (13.7,\,-7.3,\,5.1)
+\begin{aligned}
+F_n(\mathbf p) &= \frac{\sum_{i=0}^{n-1} 2^{-i}\, N(\mathbf p_i)}{\sum_{i=0}^{n-1} 2^{-i}} \\
+\mathbf p_{i+1} &= 2.03\,\mathbf p_i + (13.7,\,-7.3,\,5.1)
+\end{aligned}
 ```
 
 $`N`$: smooth random values between 0 and 1 on a lattice, `value_noise3`. Each octave is about twice as fine and half as strong.
 
 ```math
 \begin{aligned}
-P(h) &= S(0,\,0.18,\,h)\,\bigl(1 - S(0.62,\,1,\,h)\bigr) \\
-b &= F_4(\mathbf q)\,P(h) - (1 - c), \qquad \mathbf q = 0.018\,(\mathbf p - 0.65\,t\,\mathbf w) \\
-r &= b - 0.18\,\bigl(1 - F_2(2.7\,\mathbf q + (0,\,0.03\,t,\,0))\bigr) \\
+P(h) &= S(0,\,0.18,\,h) \\
+&\times \bigl(1 - S(0.62,\,1,\,h)\bigr) \\
+\mathbf q &= 0.018\,(\mathbf p - 0.65\,t\,\mathbf w) \\
+b &= F_4(\mathbf q)\,P(h) - (1 - c) \\
+r &= b - 0.18\,\bigl(1 - {} \\
+&F_2(2.7\,\mathbf q + (0,\,0.03\,t,\,0))\bigr) \\
 \rho &= \mathrm{clamp}(\sigma r,\ 0,\ 1.5)
 \end{aligned}
 ```
 
 $`h`$: height within the layer from 0 to 1. $`S`$: `smoothstep`. $`c`$: coverage. $`\mathbf w`$: wind. $`\sigma`$: `density_scale`. $`\rho`$: density. The noise is not warped by other noise.
 
-[`value_noise3`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/math.rs#L249-L264), [`fbm`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/math.rs#L269-L291), [`shift_octave3`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/math.rs#L314-L319) · [`src/math.rs`](../src/math.rs)<br>[`CloudField::density_from`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/field.rs#L332-L365) · [`src/field.rs`](../src/field.rs)
+[`value_noise3`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/math.rs#L249-L264), [`fbm`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/math.rs#L269-L291), [`shift_octave3`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/math.rs#L314-L319) · [`src/math.rs`](../src/math.rs)<br>[`CloudField::density_from`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/field.rs#L332-L365) · [`src/field.rs`](../src/field.rs)
 
 ### 4.6 Waves
 
@@ -496,12 +642,16 @@ $`h`$: height within the layer from 0 to 1. $`S`$: `smoothstep`. $`c`$: coverage
 The water is a sum: one long swell, one shorter swell that crosses it, and noise for the ripples. It is not a fluid simulation, so it cannot break.
 
 ```math
-\frac{y}{A} = 0.65 \sin(k\,\mathbf d\cdot\mathbf x + \varphi) + 0.25 \sin(1.65\,k\,\mathbf d'\cdot\mathbf x + 1.25\,\varphi) + 0.35\left(F_3(1.4\,\mathbf x - 0.6\,t\,\mathbf d) - \tfrac{1}{2}\right)
+\begin{aligned}
+\frac{y}{A} = {} & 0.65 \sin(k\,\mathbf d\cdot\mathbf x + \varphi) \\
+& + 0.25 \sin(1.65\,k\,\mathbf d'\cdot\mathbf x + 1.25\,\varphi) \\
+& + 0.35\left(F_3(1.4\,\mathbf x - 0.6\,t\,\mathbf d) - \tfrac{1}{2}\right)
+\end{aligned}
 ```
 
 $`A`$: amplitude. $`k=2\pi/\lambda`$: wave number. $`\varphi = k\,s\,t`$: phase at speed $`s`$. $`\mathbf d`$: direction. $`\mathbf d'`$: the same direction turned by about 31°. $`F_3`$: the 2D noise `fbm2` with three octaves. Foam is the product of a threshold on the main swell and a threshold on another noise.
 
-[`WaveField::at_time`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/field.rs#L131-L155), [`WaveFrame::swell`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/field.rs#L195-L197), [`WaveFrame::ripple`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/field.rs#L219-L224), [`WaveFrame::foam`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/field.rs#L228-L232) · [`src/field.rs`](../src/field.rs)
+[`WaveField::at_time`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/field.rs#L131-L155), [`WaveFrame::swell`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/field.rs#L195-L197), [`WaveFrame::ripple`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/field.rs#L219-L224), [`WaveFrame::foam`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/field.rs#L228-L232) · [`src/field.rs`](../src/field.rs)
 
 ### 4.7 The integrator and the name
 
@@ -515,7 +665,10 @@ $`A`$: amplitude. $`k=2\pi/\lambda`$: wave number. $`\varphi = k\,s\,t`$: phase 
 A simulation walks through time in small steps. If it updates the speed first and moves with the new speed, a swinging weight keeps swinging. With the old speed, it gains energy at every step.
 
 ```math
-\mathbf v_{n+1} = \mathbf v_n + \mathbf a(\mathbf p_n, \mathbf v_n)\,\Delta t, \qquad \mathbf p_{n+1} = \mathbf p_n + \mathbf v_{n+1}\,\Delta t
+\begin{aligned}
+\mathbf v_{n+1} &= \mathbf v_n + \mathbf a(\mathbf p_n, \mathbf v_n)\,\Delta t \\
+\mathbf p_{n+1} &= \mathbf p_n + \mathbf v_{n+1}\,\Delta t
+\end{aligned}
 ```
 
 $`\mathbf p, \mathbf v`$: position and velocity. $`\mathbf a`$: acceleration. $`\Delta t`$: time step.
@@ -524,7 +677,7 @@ If the force depends on the position alone, this map preserves area in the plane
 
 This holds for `step_with` and a force without drag. `ParticleField::step` adds the drag of the wind, which depends on the velocity, so energy is lost there on purpose. Cloth and threads use another method, described next.
 
-[`ParticleField::step_with`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/field.rs#L438-L480), [`ParticleField::step`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/field.rs#L415-L421) · [`src/field.rs`](../src/field.rs)
+[`ParticleField::step_with`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/field.rs#L438-L480), [`ParticleField::step`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/field.rs#L415-L421) · [`src/field.rs`](../src/field.rs)
 
 ### 4.8 Cloth and threads
 
@@ -538,14 +691,18 @@ This holds for `step_with` and a force without drag. `ParticleField::step` adds 
 Cloth is a net of yarns that refuse to change their length. Every small step first lets the net fall, then pulls each whole yarn back into shape at once.
 
 ```math
-\bigl((1+\gamma)\,J W J^{\mathsf T} + \tilde\alpha\bigr)\,\lambda = -\bigl(C + \gamma\,J\,(\mathbf x - \mathbf x_{\text{old}})\bigr), \qquad \Delta\mathbf x = W J^{\mathsf T} \lambda, \qquad \tilde\alpha = \frac{\alpha}{\Delta t^2}
+\begin{aligned}
+& \bigl((1+\gamma)\,J W J^{\mathsf T} + \tilde\alpha\bigr)\,\lambda \\
+& \qquad = -\bigl(C + \gamma\,J\,(\mathbf x - \mathbf x_{\text{old}})\bigr) \\
+& \Delta\mathbf x = W J^{\mathsf T} \lambda, \qquad \tilde\alpha = \frac{\alpha}{\Delta t^2}
+\end{aligned}
 ```
 
 $`C`$: how much too long each segment is. $`J`$: its derivative with respect to the positions. $`W`$: inverse masses. $`\alpha`$: compliance, the inverse of stiffness. $`\gamma`$: damping. $`\lambda`$: tension.
 
 This is XPBD, extended position-based dynamics. Along a yarn the matrix is tridiagonal, so two sweeps solve it exactly. Afterwards the velocity is $`(\mathbf x - \mathbf x_{\text{old}})/\Delta t`$. The figure shows `Fabric::LINEN` with 41 × 41 vertices at frames 5, 13 and 45.
 
-[`newton`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/yarn.rs#L224-L318), [`finish`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/yarn.rs#L393-L449) · [`src/yarn.rs`](../src/yarn.rs)<br>[`Cloth::step_with`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/cloth.rs#L332-L455), [`springs`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/cloth.rs#L571-L605) · [`src/cloth.rs`](../src/cloth.rs)
+[`newton`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/yarn.rs#L224-L318), [`finish`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/yarn.rs#L393-L449) · [`src/yarn.rs`](../src/yarn.rs)<br>[`Cloth::step_with`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/cloth.rs#L418-L541), [`springs`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/cloth.rs#L737-L771) · [`src/cloth.rs`](../src/cloth.rs)
 
 ### 4.9 Light under the skin
 
@@ -559,7 +716,11 @@ This is XPBD, extended position-based dynamics. Along a yarn the matrix is tridi
 Light enters skin, wanders and leaves somewhere else. Red travels farthest, so the edge of a shadow on a finger glows red.
 
 ```math
-E(\cos\theta,\,\kappa) = \sum_{l} c_l\, R\!\left(\kappa\sqrt{l(l+1)}\right) P_l(\cos\theta), \qquad \max(0, x) = \sum_{l} c_l\, P_l(x)
+\begin{aligned}
+E(\cos\theta,\,\kappa) &= \sum_{l} c_l\, P_l(\cos\theta) \\
+&\qquad \times R\!\left(\kappa\sqrt{l(l+1)}\right) \\
+\max(0, x) &= \sum_{l} c_l\, P_l(x)
+\end{aligned}
 ```
 
 $`\theta`$: angle between the normal and the light. $`\kappa`$: mean curvature. $`P_l`$: Legendre polynomials. $`R(k)`$: share of light that a flat stack of layers returns when the light varies with the spatial frequency $`k`$. The sum is computed up to $`l=128`$, and the rest is damped equally.
@@ -572,7 +733,7 @@ q = \sqrt{3\,\mu_a\,(\mu_a + \mu_s') + k^2}
 
 $`\mu_a`$: absorption. $`\mu_s'`$: reduced scattering. The figure compares a flat surface with a finger of 8 mm radius for the presets `Skin::LIGHT`, `MEDIUM` and `DARK`.
 
-[`Subsurface::new`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/subsurface.rs#L178-L262), [`Subsurface::diffuse`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/subsurface.rs#L274-L284), [`exitance`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/subsurface.rs#L57-L90) · [`src/subsurface.rs`](../src/subsurface.rs)
+[`Subsurface::new`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/subsurface.rs#L178-L262), [`Subsurface::diffuse`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/subsurface.rs#L274-L284), [`exitance`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/subsurface.rs#L57-L90) · [`src/subsurface.rs`](../src/subsurface.rs)
 
 ### 4.10 Shishi-odoshi
 
@@ -586,20 +747,30 @@ $`\mu_a`$: absorption. $`\mu_s'`$: reduced scattering. The figure compares a fla
 Water collects near the mouth until its weight wins. The tube tips, empties and falls back on the stone. The speed of that fall decides how loud and how bright the knock is.
 
 ```math
-I\,\dot\omega = g\,\bigl(M\cos\theta - \rho\,(X\cos\theta - Y\sin\theta)\bigr) - \text{losses}, \qquad \dot V = Q_{\text{in}} - \tfrac{1}{2} A \sqrt{g h}
+\begin{aligned}
+I\,\dot\omega = {} & g\,\bigl(M\cos\theta \\
+& \quad - \rho\,(X\cos\theta - Y\sin\theta)\bigr) \\
+& - \text{losses} \\
+\dot V = {} & Q_{\text{in}} - \tfrac{1}{2} A \sqrt{g h}
+\end{aligned}
 ```
 
 $`\theta, \omega`$: tilt and its speed. $`I`$: inertia of the tube and the water. $`M`$: mass moment of the tube about the hinge. $`X, Y`$: first moments of the water volume $`V`$. $`\rho`$: density of water. $`A`$: open cross-section above the lip. $`h`$: height of the water above the lip. The losses are the momentum carried by the water and dry friction in the hinge. A midpoint step advances the equations.
 
 ```math
-\delta = \left(\frac{5\,m v^2}{4K}\right)^{2/5}, \qquad T = 2.943\,\frac{\delta}{v}, \qquad s(t) = m v\,(1+e) \sum_i g_i\, e^{-6.908\,t/T_i} \sin(2\pi f_i t)
+\begin{aligned}
+\delta &= \left(\frac{5\,m v^2}{4K}\right)^{2/5} \\
+T &= 2.943\,\frac{\delta}{v} \\
+s(t) &= m v\,(1+e) \\
+&\times \sum_i g_i\, e^{-6.908\,t/T_i} \sin(2\pi f_i t)
+\end{aligned}
 ```
 
 $`m, v`$: effective mass and speed at the contact. $`K`$: stiffness of a Hertz contact. $`\delta`$: depth of the dent. $`T`$: duration of the contact. $`e`$: restitution. $`f_i, T_i, g_i`$: frequency, 60 dB decay time and gain of each resonance. The formula for $`s`$ is for a very short blow. A longer contact is spread over $`T`$ and mutes the high resonances.
 
 In the figure 0.1 L/s flow into `Tube::BAMBOO` while it is raised. It tips at about 0.54 L and knocks about every 7.2 s.
 
-[`rates`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/shishi_odoshi.rs#L710-L740), [`midpoint`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/shishi_odoshi.rs#L743-L759), [`spill`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/shishi_odoshi.rs#L696-L705), [`Strike::blow`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/shishi_odoshi.rs#L227-L237), [`Tube::modes`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/shishi_odoshi.rs#L126-L155) · [`src/shishi_odoshi.rs`](../src/shishi_odoshi.rs)<br>[`ring`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/audio.rs#L274-L356) · [`src/audio.rs`](../src/audio.rs)
+[`rates`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/shishi_odoshi.rs#L823-L853), [`midpoint`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/shishi_odoshi.rs#L856-L872), [`spill`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/shishi_odoshi.rs#L809-L818), [`Strike::blow`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/shishi_odoshi.rs#L227-L237), [`Tube::modes`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/shishi_odoshi.rs#L126-L155) · [`src/shishi_odoshi.rs`](../src/shishi_odoshi.rs)<br>[`ring`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/audio.rs#L276-L358) · [`src/audio.rs`](../src/audio.rs)
 
 ### 4.11 Tone curve
 
@@ -613,7 +784,11 @@ In the figure 0.1 L/s flow into `Tube::BAMBOO` while it is raised. It tips at ab
 A screen has a brightest white, a sunset does not. The curve bends bright light gently toward white instead of cutting it off, and color fades on the way.
 
 ```math
-y = \frac{x\,(2.51\,x + 0.03)}{x\,(2.43\,x + 0.59) + 0.14}, \qquad z = \min(u,\,0.94) + \frac{0.06\,e}{e + 0.06}, \quad e = \max(u - 0.94,\ 0)
+\begin{aligned}
+y &= \frac{x\,(2.51\,x + 0.03)}{x\,(2.43\,x + 0.59) + 0.14} \\
+e &= \max(u - 0.94,\ 0) \\
+z &= \min(u,\,0.94) + \frac{0.06\,e}{e + 0.06}
+\end{aligned}
 ```
 
 $`x`$: linear color after a matrix that mixes the channels slightly. $`u`$: $`y`$ after a second matrix that undoes most of the mixing. $`z`$: value for the sRGB encoding. The mixing is what lets a saturated light turn white. The curve is inspired by AgX and is not the AgX transform of other software. However bright the light, a pixel ends at about 252 of 255 before dither.
@@ -624,7 +799,7 @@ Clay uses a simpler curve on its single luminance $`L`$:
 \text{Clay} = \frac{L}{1 + L}
 ```
 
-[`tonemap_agx`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/color.rs#L11-L33), [`clay_to_u8`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/color.rs#L79-L86) · [`src/color.rs`](../src/color.rs)
+[`tonemap_agx`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/color.rs#L11-L33), [`clay_to_u8`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/color.rs#L79-L86) · [`src/color.rs`](../src/color.rs)
 
 ### 4.12 Dither
 
@@ -638,12 +813,203 @@ Clay uses a simpler curve on its single luminance $`L`$:
 A screen knows 256 levels per channel, and a smooth sky shows the steps between them. A little noise before rounding trades the steps for fine grain.
 
 ```math
-v = \mathrm{round}\bigl(255\,s + u_1 - u_2\bigr), \qquad p(x) = 1 - |x| \quad (|x| \le 1)
+\begin{aligned}
+v &= \mathrm{round}\bigl(255\,s + u_1 - u_2\bigr) \\
+p(x) &= 1 - |x| \quad (|x| \le 1)
+\end{aligned}
 ```
 
 $`s`$: encoded value from 0 to 1. $`u_1, u_2`$: two independent hashes of the pixel and the frame, uniform from 0 to 1. $`p`$: density of their difference, a triangle. All three channels get the same noise, so gray stays gray and Clay keeps `R == G == B`.
 
-[`triangular_dither`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/color.rs#L58-L64), [`clay_to_u8`](https://github.com/tuzuminami/symplect3d/blob/v0.1.3/src/color.rs#L79-L86) · [`src/color.rs`](../src/color.rs)
+[`triangular_dither`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/color.rs#L58-L64), [`clay_to_u8`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/color.rs#L79-L86) · [`src/color.rs`](../src/color.rs)
+
+### 4.13 Light through water
+
+<p><picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="images/plates/refraction-narrow-dark.svg">
+  <source media="(max-width: 600px)" srcset="images/plates/refraction-narrow-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="images/plates/refraction-dark.svg">
+  <img src="images/plates/refraction-light.svg" width="100%" alt="Side view of parallel sun rays bending at a wavy water surface and gathering into bright stripes on the floor. Below, the light on the floor as a curve with sharp peaks above the level of flat water.">
+</picture></p>
+
+A ray that meets water partly bounces off and partly bends. Where bent rays crowd together, the floor is bright.
+
+```math
+\begin{aligned}
+\mathbf t &= \eta\,\mathbf d + (\eta\,c_i - c_t)\,\mathbf m \\
+c_t &= \sqrt{1 - \eta^2 (1 - c_i^2)}
+\end{aligned}
+```
+
+```math
+\begin{aligned}
+s &= \frac{\eta\,c_i - c_t}{\eta\,c_i + c_t}, \quad p = \frac{c_i - \eta\,c_t}{c_i + \eta\,c_t} \\
+R &= \tfrac{1}{2}\,(s^2 + p^2)
+\end{aligned}
+```
+
+```math
+T(\ell) = e^{-a\,\ell}
+```
+
+$`\mathbf d`$: direction of the ray. $`\mathbf m`$: normal of the surface, facing the ray. $`\eta`$: ratio of the refractive indices, $`1/1.333`$ into water. $`c_i, c_t`$: cosines to the normal before and after. $`R`$: share that is mirrored. When the root has no value, all light is mirrored. $`T`$: share left after $`\ell`$ meters, with the absorption $`a`$ per color. The pattern on the floor is the light that arrives under waves divided by the light under flat water.
+
+[`ClearMedium::split`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/refraction.rs#L75-L117), [`transmittance`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/refraction.rs#L121-L137), [`caustics`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/caustics.rs#L414-L430) · [`src/refraction.rs`](../src/refraction.rs), [`src/caustics.rs`](../src/caustics.rs)
+
+Not modeled: the second refraction on the way back, shadows of waves, absorption and scattering on the way to the floor, and objects standing on the floor.
+
+### 4.14 Waves of the sea
+
+<p><picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="images/plates/sea-narrow-dark.svg">
+  <source media="(max-width: 600px)" srcset="images/plates/sea-narrow-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="images/plates/sea-dark.svg">
+  <img src="images/plates/sea-light.svg" width="100%" alt="Speed of water waves over their length, on logarithmic scales. The slowest waves are 1.8 cm long. Longer waves run faster, without limit in deep water and up to about 3 m per second in water 1 m deep.">
+</picture></p>
+
+Long waves outrun short ones. That is why a sea made of many lengths keeps changing its shape.
+
+```math
+\omega^2 = (g\,k + \sigma\,k^3)\tanh(k\,h)
+```
+
+```math
+\hat z(\mathbf k, t) = \hat z_0(\mathbf k)\,e^{-i\omega t} + \overline{\hat z_0(-\mathbf k)}\,e^{+i\omega t}
+```
+
+$`k`$: wave number, $`2\pi`$ over the length. $`\omega`$: angular frequency, so a crest runs at $`\omega/k`$. $`g = 9.81`$ m/s², $`\sigma = 7.2\cdot10^{-5}`$ m³/s² for surface tension, $`h`$: depth. $`\hat z`$: amplitude of one wave, turned to the time $`t`$. An FFT adds all of them into a tile that repeats (Tessendorf, 2001), so any time can be computed directly.
+
+[`angular_frequency`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/sea.rs#L111-L122), [`Waves::at_time`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/sea.rs#L381-L420) · [`src/sea.rs`](../src/sea.rs)
+
+Not modeled: waves acting on each other, breaking, and sideways motion that sharpens crests.
+
+### 4.15 Light in smoke
+
+<p><picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="images/plates/smoke-narrow-dark.svg">
+  <source media="(max-width: 600px)" srcset="images/plates/smoke-narrow-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="images/plates/smoke-dark.svg">
+  <img src="images/plates/smoke-light.svg" width="100%" alt="Left, a cut through a ball of smoke lit from the upper left, brightest where the sun enters. Right, along one ray, the light gathered rises while the share of light from behind falls.">
+</picture></p>
+
+A ray walks through the smoke step by step. Each step adds the light it scatters and hides a part of what lies behind.
+
+```math
+\begin{aligned}
+T_i &= \exp\Bigl(-\sum_{j \le i} \kappa_j\,\Delta_j\Bigr) \\
+L &= \sum_i S_i\,\bigl(T_{i-1} - T_i\bigr)
+\end{aligned}
+```
+
+```math
+p(\cos\theta) = \frac{1 - a^2}{4\pi\,(1 + a^2 - 2a\cos\theta)^{3/2}}
+```
+
+$`\kappa_j`$: how strongly the smoke in step $`j`$ takes light away, per meter. $`\Delta_j`$: length of the step. $`T_i`$: share of light from behind that passes the first $`i`$ steps. $`S_i`$: light that the smoke there sends toward the eye, from the sun after its own shadow and from the sky and the ground. $`p`$: how much of the sunlight turns by the angle $`\theta`$, where $`a`$ favors forward or backward. Light is scattered once.
+
+[`Medium::march`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/medium.rs#L278-L370), [`henyey_greenstein`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/medium.rs#L374-L379) · [`src/medium.rs`](../src/medium.rs)
+
+### 4.16 Air that keeps its volume
+
+Air that flows into a cell must flow out again. After moving and pushing it, the solver finds a pressure that restores this.
+
+```math
+\begin{aligned}
+\sum_{n} (q_n - q_c) &= \sum_{f} u^{*}_f \\
+u_f &= u^{*}_f - (q_{\text{high}} - q_{\text{low}})
+\end{aligned}
+```
+
+$`u^{*}_f`$: velocity through face $`f`$ before the correction, counted outward in the first line. $`q`$: pressure, scaled to the units of the velocity, in cell $`c`$ and its neighbors $`n`$. Walls let nothing through, and beyond an open side $`q`$ is zero. A multigrid solver runs four V-cycles, so a small rest remains.
+
+[`FluidGrid::project`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/fluid.rs#L473-L517), [`solve`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/fluid.rs#L1004-L1022) · [`src/fluid.rs`](../src/fluid.rs)
+
+Not modeled: settling of grains, viscosity and obstacles inside the box.
+
+### 4.17 Rocks in contact
+
+At every point of contact the solver gives a small push, just enough to stop the bodies from moving into each other, and repeats until the pushes agree.
+
+```math
+\begin{aligned}
+j &\leftarrow \max\Bigl(j + \frac{v^{+} - v_n}{m_n},\ 0\Bigr) \\
+\lVert \mathbf j_t \rVert &\le \mu\,j
+\end{aligned}
+```
+
+$`j`$: push along the contact normal, never a pull. $`v_n`$: speed at which the two points separate. $`m_n`$: how much $`v_n`$ changes per unit of push, from the masses and the rotational inertia. $`v^{+}`$: speed to reach, the approach speed times the restitution if the hit is faster than 0.5 m/s, otherwise zero. $`\mathbf j_t`$: friction, at most $`\mu`$ times the push. There are 16 rounds.
+
+[`solve`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/rigid.rs#L867-L935) · [`src/rigid.rs`](../src/rigid.rs)
+
+### 4.18 Motion blur
+
+A camera sees a short stretch of time, not an instant. Each sample of a pixel takes its own moment in it.
+
+```math
+\begin{aligned}
+t_s &= \frac{f\,k + s}{r\,k}, \quad k = N\,d \\
+C &= \frac{1}{N} \sum_{s=0}^{N-1} C_s(t_s)
+\end{aligned}
+```
+
+$`f`$: frame number. $`r`$: frames per second. $`N`$: samples per pixel. $`d`$: 360 degrees over the shutter angle, 2 for half a frame. $`s`$: sample number. $`C`$: color of the pixel. The moment follows from the sample number alone, so the picture does not depend on threads.
+
+[`Exposure::prepare`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/render.rs#L412-L429), [`RenderOptions::shutter`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/render.rs#L215-L235) · [`src/render.rs`](../src/render.rs)
+
+### 4.19 Finding the first triangle
+
+A tree of boxes rules out almost every triangle. For the few that remain, the ray is turned into the z axis, and the signs of three areas tell whether it passes inside.
+
+```math
+\begin{aligned}
+x' &= x - \frac{d_x}{d_z}\,z, \quad y' = y - \frac{d_y}{d_z}\,z \\
+U &= c'_x\,b'_y - c'_y\,b'_x \\
+V &= a'_x\,c'_y - a'_y\,c'_x \\
+W &= b'_x\,a'_y - b'_y\,a'_x \\
+t &= \frac{U a_z + V b_z + W c_z}{(U + V + W)\,d_z}
+\end{aligned}
+```
+
+$`d`$: direction of the ray, with $`z`$ the axis where it is largest. $`a, b, c`$: corners of the triangle as seen from the origin of the ray. $`a', b', c'`$: the same corners after the shear. $`U, V, W`$: signed areas facing $`a, b, c`$. The ray hits if no two have opposite signs and their sum is not zero. $`t`$: distance along the ray. Two triangles compute the same bits for a shared edge, so no ray slips between them (Woop, Benthin and Wald, 2013). The tree skips a box that the ray misses or enters beyond the nearest hit so far.
+
+[`ray_triangle`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/bvh.rs#L403-L450), [`Bvh::closest`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/bvh.rs#L91-L110), [`Bvh::walk`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/bvh.rs#L126-L185) · [`src/bvh.rs`](../src/bvh.rs)
+
+Not modeled: moving a finished tree, and building it on several threads.
+
+### 4.20 Colors of a soap film
+
+Light bounces off both faces of a film. The two reflections add up or cancel, depending on the wavelength, so a thickness has a color.
+
+```math
+\begin{aligned}
+\cos\theta_t &= \sqrt{1 - \sin^2\theta / n^2} \\
+\delta &= \frac{4\pi\,n\,h \cos\theta_t}{\lambda} \\
+R &= \frac{4r \sin^2(\delta/2)}{(1 - r)^2 + 4r \sin^2(\delta/2)}
+\end{aligned}
+```
+
+$`\theta`$: angle of view from the normal, in the gas. $`\theta_t`$: the same angle inside the film. $`n`$: refractive index. $`h`$: thickness. $`\lambda`$: wavelength. $`\delta`$: phase between the two reflections. $`r`$: share that one face mirrors, by Fresnel's law, for each of the two polarizations. $`R`$: share that the film mirrors. The engine averages the two polarizations, weighs $`R`$ over the visible wavelengths with the CIE 1931 color matching functions and tabulates the result once.
+
+[`FilmReflectance::at`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/foam.rs#L219-L231), [`airy`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/foam.rs#L111-L119), [`polarized`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/foam.rs#L234-L256) · [`src/foam.rs`](../src/foam.rs)
+
+Not accurate for cosines below 0.05. Not modeled: absorption in the film.
+
+### 4.21 Motion on the screen
+
+The scene knows where each surface point will be. That gives the motion of every pixel exactly, without estimating it from two pictures.
+
+```math
+\begin{aligned}
+\mathbf f &= \Pi_{t'}(\mathbf X_{t'}) - \mathbf p \\
+E &= \bigl|\, I_{t'}(\mathbf p + \mathbf f) - I_t(\mathbf p) \,\bigr|
+\end{aligned}
+```
+
+$`\mathbf p`$: center of a pixel. $`\mathbf X_{t'}`$: position at the next frame of the point that the pixel shows now. $`\Pi_{t'}`$: projection by the camera of that frame. $`\mathbf f`$: motion in pixels. The point counts as visible if a second ray finds the same surface ID within 5 mm plus 0.2% of the distance. $`I`$: color of a picture, and $`E`$: what remains after undoing the motion. `qa_diagnostics.py` reports the mean of $`E`$ for each surface, a measure of flicker.
+
+[`Pass::trace`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/motion.rs#L244-L316), [`Scene::position_at`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/render.rs#L517-L520), [`temporal_difference`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/scripts/qa_diagnostics.py#L166-L186) · [`src/motion.rs`](../src/motion.rs), [`scripts/qa_diagnostics.py`](../scripts/qa_diagnostics.py)
+
+Not modeled: motion of water, sky, shadows, reflections, clouds and dither.
 
 ## 5. Architecture & Core Invariants (AI Agent Contract)
 
@@ -662,6 +1028,10 @@ For low-frequency 2D noise along a ray, create one `math::Fbm2Memo` per ray insi
 To draw strands, pass `Strands::segments` to `sdf::CapsuleTree`. It finds the nearest of thousands of capsules with a common radius and returns the bits of a search through all of them. `CapsuleTree::distance_below` skips most of the tree when another surface is closer.
 
 `subsurface::Subsurface` replaces the diffuse term of `LightingRig::shade_beauty` for translucent bodies. Build it once per material, not per pixel. `subsurface::Skin` derives its layers from melanin, blood, oxygenation and epidermis thickness, with the presets `LIGHT`, `MEDIUM` and `DARK`. `Subsurface::new` accepts any other stack of `Layer`s in SI units, such as wax. It solves the diffusion equation per spatial frequency and stores two tables, so `Subsurface::shade` needs only lookups. Scene lengths must be in meters. Take the normal and mean curvature from `sdf::normal_and_curvature`, and the thickness from `sdf::path_inside` along the inward normal. Leave the body's own shadow out of `shadow`, because it would cut off the light behind the terminator. Compared with a random walk through the same layers, flat light skin came out 4–9% too bright. The lit side of a ball agreed within 5% at a radius of 10 mm. At 4 mm red was 9–22% too dark.
+
+`refraction::ClearMedium` splits a ray at the surface of water or another clear medium, and `caustics::caustics` computes the pattern of light on the floor. `sea::Sea` builds waves of many lengths, and `heightmap::HeightMap` lets rays find such a surface up to the horizon. `medium::DensityGrid` and `medium::Medium` hold smoke, dust or cloud and march rays through it. `fluid::FluidGrid` moves air and the grains it carries in a box, and `rigid::RigidWorld` moves convex rigid bodies with contact, friction and bounce. Each of these states its limits in its own documentation.
+
+`bvh::Bvh` finds the nearest box, triangle or placed copy along a ray, and `bvh::ray_triangle` leaves no gaps between neighboring triangles. `Cloth::refined_mesh` gives a finer mesh of a sheet for such drawing. `foam::FilmReflectance` gives the color of a soap film, and `foam::Lather` moves the bubbles of a lather on a wall. `motion::try_render_motion` computes the motion of each pixel to the next frame from `Scene::position_at`.
 
 `film::Film` covers a flat patch with a thin layer of one `film::Liquid` on a grid of square cells. The presets `WATER`, `SALIVA`, `MUCUS` and `SHAMPOO` hold representative SI values, and `Liquid::simple` builds a liquid whose viscosity does not depend on shear. The patch has its own frame with X to the right, Y up along the surface and Z out of it, so the direction of gravity makes it a wall, a floor or a ceiling. `Film::set_relief` adds gentle bumps, `Film::pour` adds liquid at once, and the closure of `Film::step_with` returns the thickness that lands per second. Edges are walls unless `Drains` opens them. The solver averages velocity over the depth and includes gravity, surface tension, inertia and the drag of the wall. Tests match the falling film of Nusselt and Ellis within 0.1%, the draining wall of Jeffreys within 1%, the front of a sheet on a dry wall after Huppert within 3% and the levelling of ripples within 1%. It chooses its own substeps and conserves volume up to rounding. With surface tension their number grows with the square of the cells per meter and with the root of the greatest thickness, so use cells of 1 mm or more for thick liquids. Only exactly rounded operations are used, so the thread count cannot change a bit. A failed step leaves the state unchanged. The liquid wets everything, so it does not bead, drip off or pull strings.
 
@@ -719,6 +1089,16 @@ Rows use columns. Read a row to see what a module depends on.
 | `src/subsurface.rs` | `Skin` pigments, the layered diffusion solver `Subsurface` and shading of translucent bodies |
 | `src/gpu.rs` | Feature `wgpu`: `Gpu` device selection with a bit check, `Kernel` launches, batched noise and particle steps |
 | `src/gpu/*.wgsl` | Exact arithmetic on `u32` or native `f32`, noise, the particle step and the frame around every kernel |
+| `src/heightmap.rs` | `HeightMap`, ray intersection with a surface given as a height over the ground |
+| `src/refraction.rs` | `ClearMedium`: refraction, Fresnel reflection and absorption in water and other clear media |
+| `src/caustics.rs` | Light gathered on a floor below a wavy surface |
+| `src/sea.rs` | `Sea` waves of many lengths, built with an FFT |
+| `src/medium.rs` | `DensityGrid` and `Medium`: smoke, dust and cloud, with single scattering and shadows |
+| `src/fluid.rs` | `FluidGrid`, air that keeps its volume and carries grains in a box |
+| `src/rigid.rs` | `RigidWorld`, convex rigid bodies with contact, friction and bounce |
+| `src/bvh.rs` | `Bvh` over boxes and the watertight `ray_triangle` |
+| `src/foam.rs` | `FilmReflectance` for liquid films and `Lather`, bubbles on a wall |
+| `src/motion.rs` | Exact motion of each pixel to the next frame, with visibility and surface IDs |
 | `src/material.rs` | PBR shading, procedural weathering (concrete, steel/rust, snow, wet sand), `LightingRig`, aerial perspective |
 | `src/color.rs` | Linear Rec.709 → sRGB pipeline, AgX-inspired filmic tonemap, 0-chroma Clay quantizer, triangular dither |
 | `src/render.rs` | Lockstep `try_render_dual` / `render_dual`, `TimelineSchedule` (1-frame Beauty⇔Clay hard cuts), PNG & split output |
@@ -734,6 +1114,18 @@ Rows use columns. Read a row to see what a module depends on.
 | `examples/shower_film.rs` | Pours water, mucus and shampoo down skin, prints timings and state hashes, and renders Beauty and Clay |
 | `examples/gpu_particles.rs` | Advances particles on the CPU and the GPU, prints timings and state hashes, and fails if they differ |
 | `examples/render_stages.rs` | Draws one scene in seven stages, from its distance field to Beauty |
+| `examples/open_water.rs` | Draws a `WaveField` up to the horizon with a `HeightMap` |
+| `examples/open_sea.rs` | Draws a `Sea` up to the horizon with a `HeightMap` |
+| `examples/clear_water.rs` | Draws rocks and posts under wavy clear water, with the light pattern on the floor |
+| `examples/ground_cloud.rs` | Draws a cloud on the ground around solid objects |
+| `examples/powder_slope.rs` | Sends a cloud of grains down a slope and draws it |
+| `examples/rolling_rocks.rs` | Rolls rocks down a slope and renders Beauty and Clay |
+| `examples/motion_blur.rs` | Compares ways to blur motion |
+| `examples/horizon_haze.rs` | Compares two kinds of haze at the horizon |
+| `examples/boulder_field.rs` | Renders 44,000 instanced rocks through a two level tree |
+| `examples/smooth_cloth.rs` | Renders a draped sheet with and without refinement |
+| `examples/lather.rs` | Draws lather sliding down a tiled wall, or one soap bubble |
+| `examples/moving_shapes.rs` | Writes two frames and their exact motion, with a sliding pattern to detect |
 | `examples/figure_data.rs` | Writes the curves, contours and meshes of the figures as JSON, computed with the public API |
 | `scripts/qa_diagnostics.py` | OpenCV (`cv2`) quantitative QA & diagnostic map generator |
 | `scripts/bench.py` | Render benchmark and byte-for-byte reproducibility check across runs, thread counts and builds |
@@ -742,12 +1134,13 @@ Rows use columns. Read a row to see what a module depends on.
 
 ### Core invariants
 
-1. **C1 · Geometry.** Trace every sample once. `SceneFrame::trace_batch` takes consecutive samples of a row and by default calls `SceneFrame::trace_primary` for each. `SceneFrame::shade_pair` shares the hit or miss. One sample uses the pixel center, four use a 2×2 grid, and all other counts use deterministic Halton offsets in bases 2 and 3.
+1. **C1 · Geometry.** Trace every sample once. `SceneFrame::trace_samples` takes consecutive samples of a row and by default calls `SceneFrame::trace_batch`, which calls `SceneFrame::trace_primary` for each. `SceneFrame::shade_sample`, by default `SceneFrame::shade_pair`, shares the hit or miss. One sample uses the pixel center, four use a 2×2 grid, and all other counts use deterministic Halton offsets in bases 2 and 3.
 2. **C2 · Clay.** `clay_to_u8` writes `[v, v, v]` after quantization and dithering. Every pixel must satisfy `R == G == B`.
 3. **C3 · Timeline.** `TimelineSchedule::is_clay_frame` selects one complete pass on each frame with no blending.
 4. **C4 · Highlights.** `tonemap_agx` applies a soft shoulder before sRGB encoding. `triangular_dither` reduces banding in gradients.
 5. **C5 · Audio.** Two deterministic passes normalize 48 kHz 24-bit stereo PCM. The CLI streams ambience in constant memory. `audio::ring` returns the full mono buffer. Target RMS is `-17.0 dBFS` with a peak ceiling of `-3.0 dBFS`. The ceiling takes priority, so the built-in 30-second clips measure about `-20 dBFS` RMS.
 6. **C6 · Portable bits.** Take sines, exponentials and powers from `math::portable`, never from the methods of `f32` and `f64`. Those call the C math library, which rounds differently between systems and processors. glibc 2.41 alone returns other bits for 36 inputs of `sinf`, `cosf` and `expf` once a processor has FMA. `cargo clippy` rejects the methods outside tests, along with those of glam that call the same library or round differently on ARM64, such as `Quat::from_rotation_z` and `Quat::normalize`. `f32::min` and `f32::max` may return either zero for `0.0` and `-0.0`. Two test builds that forced one or the other passed every test and gave the same images and sounds.
+7. **C7 · Moments.** With a shutter, the moment of a sample follows from its number, never from the thread or the order of calls.
 
 ## 6. AI Workflow & Orchestration Tips
 
@@ -770,9 +1163,10 @@ Give a multimodal reviewer such as Claude Opus 5.6 the original pair, all three 
 
 ## 7. Roadmap
 
-- **v0.1.0** ships the CPU renderer, physical fields, two scenes, audio, timeline CLI, OpenCV diagnostics and documentation in three languages.
-- **v0.2.0** focuses on CPU speed and bit-exact reproducibility ([#1](https://github.com/tuzuminami/symplect3d/issues/1)).
-- **Later releases** are planned to add rendered cloth and water balloons ([#2](https://github.com/tuzuminami/symplect3d/issues/2)), skin, mucus and fluid films ([#3](https://github.com/tuzuminami/symplect3d/issues/3)), a shishi-odoshi with coupled sound and leaves in the built-in scenes ([#4](https://github.com/tuzuminami/symplect3d/issues/4)), and more GPU kernels and GPU rendering through `wgpu`/WGSL ([#5](https://github.com/tuzuminami/symplect3d/issues/5)). Fluid grids, rigid-body contact solvers and scene graph serialization remain planned. The cloth, thread and leaf solvers, skin shading, liquid films, the shishi-odoshi simulation with its sound, and the first GPU kernels are already available on `main`.
+- **v0.1.0** shipped the CPU renderer, physical fields, two scenes, audio, timeline CLI, OpenCV diagnostics and documentation in three languages.
+- **v0.2.0** adds curved light in clear water, seas, smoke and clouds, air flow, rigid bodies, motion blur, meshes of triangles and many placed copies, lather and the motion on the screen to the library, with examples for each.
+- **Under way:** speedups that change no bit ([#1](https://github.com/tuzuminami/symplect3d/issues/1)), drops and strings of liquid ([#3](https://github.com/tuzuminami/symplect3d/issues/3)), leaves ([#4](https://github.com/tuzuminami/symplect3d/issues/4)), tangles of strands ([#2](https://github.com/tuzuminami/symplect3d/issues/2)), a command line that machines can read ([#65](https://github.com/tuzuminami/symplect3d/issues/65)) and sharing work over several machines ([#66](https://github.com/tuzuminami/symplect3d/issues/66)).
+- **Considered later:** water balloons ([#2](https://github.com/tuzuminami/symplect3d/issues/2)) and breaking waves. These are intentions, without a date.
 
 ## Contributing
 

@@ -15,7 +15,7 @@
 最初の `cargo` コマンドで、エンジンがお使いのマシンでビルドでき、動くことを確かめます。最後の3つは、リポジトリの隣に自分のクレートを作って実行します。
 
 ```bash
-git clone --branch v0.1.3 https://github.com/tuzuminami/symplect3d
+git clone --branch v0.2.0 https://github.com/tuzuminami/symplect3d
 cd symplect3d
 cargo run --release --locked -- render --scene shore --pass both --width 640 --height 360 --samples 1 --out ./out/reference --qa-json ./out/reference/qa.json
 cargo new ../glacier-work
@@ -31,14 +31,15 @@ cargo run --release --manifest-path ../glacier-work/Cargo.toml
 
 - `sdf` の基本形状と関数（`sd_box`、`op_smooth_union`、`sphere_trace`、`estimate_normal`）。
 - `field::ParticleField`。`push` で加え、`step_with(&backend, dt, |p, v| 加速度)` でしぶきを進めます。
-- 海に `field::WaveField`、陰影に `material::snow_material` と `LightingRig`。
+- 海に `field::WaveField` か `sea::Sea`、陰影に `material::snow_material` と `LightingRig`。
+- 落ちてぶつかる凸の剛体に `rigid::RigidWorld`。
 
 ## 自分で作るもの
 
 着手時に現在のソースで確認してください。使った近似はコードのコメントに書き、報告にも挙げます。
 
-- 氷の破壊と剛体の運動。エンジンには剛体の接触も破壊もありません。
-- 水しぶきと広がる波。エンジンに流体の計算はありません。
+- 氷の亀裂と破壊。エンジンに破壊の計算はありません。
+- 水しぶきと広がる波。`fluid::FluidGrid` が動かすのは空気と粒で、水ではありません。
 - 氷の内部の青い光。
 
 ## 見た目と動き
@@ -60,5 +61,5 @@ cargo run --release --manifest-path ../glacier-work/Cargo.toml
 - Clay と Beauty が一次ヒットを共有し、`QaReport::evaluate` の `geometry_parity_mismatch_px` と `clay_max_chroma_diff` が 0 です。これは形が正しい証明ではないため、画像でも確かめます。
 - 同じフレームを `RAYON_NUM_THREADS=1` と複数スレッドで描くと、PNG がバイト単位で一致します。
 - 連続するフレームに、ちらつき、急な飛び、すり抜け、浮きがありません。
-- 広い白飛びがありません。`beauty_clipped_white_pct` は、全チャンネルが 250 以上の画素の割合です。v0.1.3 までは 255 の画素だけを数えて 0 のままになるため、自分で数えます。
+- 広い白飛びがありません。`beauty_clipped_white_pct` は、全チャンネルが 250 以上の画素の割合です。
 - 報告に、作ったもの、近似したこと、1フレームの描画時間、サンプル数、未完と未確認の項目を書きます。

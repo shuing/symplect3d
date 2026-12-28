@@ -1,0 +1,344 @@
+{
+  "runs": 5,
+  "frame": 0,
+  "samples": 1,
+  "identical": true,
+  "sha256": {
+    "sunset_pole_clouds/3840x2160": {
+      "beauty_0000.png": "04d0cef2c1177e0a3a2a684af1c4ebd8cb7c63d44eb115ddb37c49d47e5dd855",
+      "clay_0000.png": "b0c0b4ebc6f06f961a8821498468b192d01a6836c357f5e6a5fd905fcdfd4819",
+      "qa.json": "db7a8b700fbf26a1ca71330d1f9ec0906372ce95142a6a4514c3d63b40f04634"
+    },
+    "sunset_pole_clouds/2160x3840": {
+      "beauty_0000.png": "2acae72c07f0446345a432c189517ef0d6660f3acfc50ca0656c977094cab337",
+      "clay_0000.png": "31c3662f0987545616a45d8512b0677d6eca0a42c651f055ff70fa4625c10547",
+      "qa.json": "c2fa25b4029026381ac1bd8d3b03dae31b390f13a8fc14a95ff74bbfff9af9da"
+    },
+    "snow_shore_macro/3840x2160": {
+      "beauty_0000.png": "0c9bfa43f124caf7459e7ff850805f4c4dbe0ade33eac76e8fbc3e143b36be32",
+      "clay_0000.png": "311dc5bb74109f1f0882e6a9f0cb46934b80950435a185c4027b304916eaa4e3",
+      "qa.json": "81340e552ba39135e5f38099fac51deb64d7fb1cf0522fbd19d8a31a52ea6168"
+    },
+    "snow_shore_macro/2160x3840": {
+      "beauty_0000.png": "b8e13bcd67a2dfc6a1940d545b14f939d9f8ce120544899f5ab06024ddc612b5",
+      "clay_0000.png": "6d5326109f664f5bc217173bb156befe29746db8c5d1ddaa76ace64c1c536ff2",
+      "qa.json": "b7e7d7df3c714031d4ba165012cb0ef7159d2b302bdd6f9f048f77e82e396775"
+    }
+  },
+  "results": [
+    {
+      "scene": "sunset_pole_clouds",
+      "width": 3840,
+      "height": 2160,
+      "samples": 1,
+      "frame": 0,
+      "threads": 11,
+      "build": "current",
+      "median_ms": 548.9,
+      "min_ms": 546.6,
+      "mean_ms": 558.8,
+      "q1_ms": 547.2,
+      "q3_ms": 549.6,
+      "median_cpu_ms": 5671.5,
+      "min_cpu_ms": 5606.3,
+      "mean_cpu_ms": 5664.2,
+      "q1_cpu_ms": 5671.0,
+      "q3_cpu_ms": 5675.1,
+      "median_wall_ms": 602.8,
+      "median_instructions": 60859195597,
+      "median_cycles": 17567135225
+    },
+    {
+      "scene": "sunset_pole_clouds",
+      "width": 3840,
+      "height": 2160,
+      "samples": 1,
+      "frame": 0,
+      "threads": 11,
+      "build": "same",
+      "median_ms": 567.9,
+      "min_ms": 553.5,
+      "mean_ms": 566.0,
+      "q1_ms": 566.3,
+      "q3_ms": 569.6,
+      "median_cpu_ms": 5639.3,
+      "min_cpu_ms": 5613.3,
+      "mean_cpu_ms": 5639.2,
+      "q1_cpu_ms": 5634.5,
+      "q3_cpu_ms": 5654.2,
+      "median_wall_ms": 622.7,
+      "median_instructions": 60857809262,
+      "median_cycles": 17497533258
+    },
+    {
+      "scene": "sunset_pole_clouds",
+      "width": 2160,
+      "height": 3840,
+      "samples": 1,
+      "frame": 0,
+      "threads": 11,
+      "build": "current",
+      "median_ms": 795.7,
+      "min_ms": 787.5,
+      "mean_ms": 794.8,
+      "q1_ms": 789.6,
+      "q3_ms": 797.9,
+      "median_cpu_ms": 7919.3,
+      "min_cpu_ms": 7874.3,
+      "mean_cpu_ms": 7916.7,
+      "q1_cpu_ms": 7905.6,
+      "q3_cpu_ms": 7921.0,
+      "median_wall_ms": 846.7,
+      "median_instructions": 86885424180,
+      "median_cycles": 24522795960
+    },
+    {
+      "scene": "sunset_pole_clouds",
+      "width": 2160,
+      "height": 3840,
+      "samples": 1,
+      "frame": 0,
+      "threads": 11,
+      "build": "same",
+      "median_ms": 790.9,
+      "min_ms": 764.9,
+      "mean_ms": 783.9,
+      "q1_ms": 765.2,
+      "q3_ms": 793.0,
+      "median_cpu_ms": 7951.4,
+      "min_cpu_ms": 7899.7,
+      "mean_cpu_ms": 7949.6,
+      "q1_cpu_ms": 7942.9,
+      "q3_cpu_ms": 7973.0,
+      "median_wall_ms": 842.3,
+      "median_instructions": 86886190227,
+      "median_cycles": 24596491506
+    },
+    {
+      "scene": "snow_shore_macro",
+      "width": 3840,
+      "height": 2160,
+      "samples": 1,
+      "frame": 0,
+      "threads": 11,
+      "build": "current",
+      "median_ms": 1288.0,
+      "min_ms": 1277.8,
+      "mean_ms": 1299.2,
+      "q1_ms": 1281.2,
+      "q3_ms": 1289.4,
+      "median_cpu_ms": 12822.0,
+      "min_cpu_ms": 12772.7,
+      "mean_cpu_ms": 12816.2,
+      "q1_cpu_ms": 12796.1,
+      "q3_cpu_ms": 12844.0,
+      "median_wall_ms": 1341.6,
+      "median_instructions": 135241531551,
+      "median_cycles": 39694368899
+    },
+    {
+      "scene": "snow_shore_macro",
+      "width": 3840,
+      "height": 2160,
+      "samples": 1,
+      "frame": 0,
+      "threads": 11,
+      "build": "same",
+      "median_ms": 1296.4,
+      "min_ms": 1279.7,
+      "mean_ms": 1299.3,
+      "q1_ms": 1282.3,
+      "q3_ms": 1313.2,
+      "median_cpu_ms": 12845.6,
+      "min_cpu_ms": 12801.0,
+      "mean_cpu_ms": 12849.6,
+      "q1_cpu_ms": 12832.1,
+      "q3_cpu_ms": 12860.5,
+      "median_wall_ms": 1351.1,
+      "median_instructions": 135244476126,
+      "median_cycles": 39771119899
+    },
+    {
+      "scene": "snow_shore_macro",
+      "width": 2160,
+      "height": 3840,
+      "samples": 1,
+      "frame": 0,
+      "threads": 11,
+      "build": "current",
+      "median_ms": 1243.8,
+      "min_ms": 1238.5,
+      "mean_ms": 1277.9,
+      "q1_ms": 1241.0,
+      "q3_ms": 1275.7,
+      "median_cpu_ms": 12414.4,
+      "min_cpu_ms": 12233.0,
+      "mean_cpu_ms": 12405.0,
+      "q1_cpu_ms": 12351.5,
+      "q3_cpu_ms": 12451.5,
+      "median_wall_ms": 1298.4,
+      "median_instructions": 131391586205,
+      "median_cycles": 38410327124
+    },
+    {
+      "scene": "snow_shore_macro",
+      "width": 2160,
+      "height": 3840,
+      "samples": 1,
+      "frame": 0,
+      "threads": 11,
+      "build": "same",
+      "median_ms": 1248.7,
+      "min_ms": 1232.5,
+      "mean_ms": 1268.5,
+      "q1_ms": 1245.5,
+      "q3_ms": 1259.3,
+      "median_cpu_ms": 12412.6,
+      "min_cpu_ms": 12194.7,
+      "mean_cpu_ms": 12433.2,
+      "q1_cpu_ms": 12406.1,
+      "q3_cpu_ms": 12466.3,
+      "median_wall_ms": 1302.9,
+      "median_instructions": 131385582046,
+      "median_cycles": 38416919796
+    }
+  ],
+  "differences": [
+    {
+      "scene": "sunset_pole_clouds",
+      "width": 3840,
+      "height": 2160,
+      "samples": 1,
+      "frame": 0,
+      "threads": 11,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": 3.77,
+        "q1": 3.04,
+        "q3": 3.78
+      },
+      "cpu_ms": {
+        "median": -0.57,
+        "q1": -0.75,
+        "q3": -0.29
+      },
+      "instructions": {
+        "median": -0.0,
+        "q1": -0.0,
+        "q3": 0.0
+      },
+      "cycles": {
+        "median": -0.4,
+        "q1": -0.54,
+        "q3": -0.14
+      }
+    },
+    {
+      "scene": "sunset_pole_clouds",
+      "width": 2160,
+      "height": 3840,
+      "samples": 1,
+      "frame": 0,
+      "threads": 11,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": -0.6,
+        "q1": -4.1,
+        "q3": 0.43
+      },
+      "cpu_ms": {
+        "median": 0.28,
+        "q1": 0.22,
+        "q3": 0.41
+      },
+      "instructions": {
+        "median": 0.0,
+        "q1": -0.01,
+        "q3": 0.0
+      },
+      "cycles": {
+        "median": 0.17,
+        "q1": 0.14,
+        "q3": 0.3
+      }
+    },
+    {
+      "scene": "snow_shore_macro",
+      "width": 3840,
+      "height": 2160,
+      "samples": 1,
+      "frame": 0,
+      "threads": 11,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": -0.55,
+        "q1": -0.64,
+        "q3": 2.77
+      },
+      "cpu_ms": {
+        "median": 0.5,
+        "q1": -0.11,
+        "q3": 0.51
+      },
+      "instructions": {
+        "median": 0.0,
+        "q1": -0.0,
+        "q3": 0.02
+      },
+      "cycles": {
+        "median": 0.31,
+        "q1": 0.01,
+        "q3": 0.32
+      }
+    },
+    {
+      "scene": "snow_shore_macro",
+      "width": 2160,
+      "height": 3840,
+      "samples": 1,
+      "frame": 0,
+      "threads": 11,
+      "build": "same",
+      "against": "current",
+      "ms": {
+        "median": -0.91,
+        "q1": -1.29,
+        "q3": 0.57
+      },
+      "cpu_ms": {
+        "median": -0.01,
+        "q1": -0.31,
+        "q3": 0.89
+      },
+      "instructions": {
+        "median": -0.01,
+        "q1": -0.01,
+        "q3": -0.0
+      },
+      "cycles": {
+        "median": 0.02,
+        "q1": -0.25,
+        "q3": 0.53
+      }
+    }
+  ],
+  "only_in": {},
+  "commits": {
+    "current": "145e664",
+    "same": "145e664"
+  },
+  "environment": {
+    "machine": "Apple M3 Pro",
+    "cores": 11,
+    "arch": "arm64",
+    "os": "macOS-27.2.1-arm64-arm-64bit",
+    "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13) (Homebrew)",
+    "load": [
+      17.54,
+      19.35
+    ]
+  }
+}

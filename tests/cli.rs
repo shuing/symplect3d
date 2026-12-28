@@ -63,6 +63,9 @@ fn help_version_info_and_scene_list() {
         (vec!["render", "--scene", "pole", "--help"], "EXIT CODES"),
         (vec!["--help"], "--region <X,Y,W,H>"),
         (vec!["--help"], "--shutter <degrees>"),
+        (vec!["--help"], "--threads <n>"),
+        (vec!["benchmark", "-h"], "--estimate <W,H,SPP>"),
+        (vec!["autotune", "--json", "x", "--help"], "--errors json"),
         (vec!["--version"], env!("CARGO_PKG_VERSION")),
         (vec!["info"], "CUDA required  : false"),
         (vec!["info"], "GPU adapters   : "),
@@ -702,4 +705,101 @@ fn invalid_shutters_explain_themselves_and_write_nothing() {
         dir.run(&args.split(' ').collect::<Vec<_>>(), 2);
     }
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+}
+
+#[test]
+fn motion_files_follow_the_frames_and_leave_the_pictures_alone() {
+    let dir = Scratch::new();
+    let render = |out: &str, more: &[&str]| {
+        let mut args = vec![
+            "render",
+            "--scene",
+            "shore",
+            "--width",
+            "64",
+            "--height",
+            "36",
+            "--samples",
+            "1",
+            "--frames",
+            "2",
+            "--out",
+            out,
+        ];
+        args.extend_from_slice(more);
+        dir.run(&args, 0);
+    };
+    render("plain", &[]);
+    render("moved", &["--motion", "flow/motion.flo"]);
+    for frame in ["0000", "0001"] {
+        let name = format!("beauty_{frame}.png");
+        assert_eq!(
+            dir.read(&format!("plain/{name}")),
+            dir.read(&format!("moved/{name}"))
+        );
+        let flo = dir.read(&format!("flow/motion_{frame}.flo"));
+        assert_eq!(flo.len(), 12 + 64 * 36 * 8);
+        assert_eq!(&flo[..12], b"PIEH\x40\0\0\0\x24\0\0\0");
+        for kind in ["mask", "ids"] {
+            let png = dir.read(&format!("flow/motion_{frame}_{kind}.png"));
+            assert!(png.starts_with(b"\x89PNG"));
+        }
+    }
+}
+
+#[test]
+fn motion_of_a_region_has_its_size() {
+    let dir = Scratch::new();
+    dir.run(
+        &[
+            "render",
+            "--scene",
+            "shore",
+            "--width",
+            "64",
+            "--height",
+            "36",
+            "--samples",
+            "1",
+            "--region",
+            "8,4,16,8",
+            "--motion",
+            "a.flo",
+        ],
+        0,
+    );
+    let flo = dir.read("a.flo");
+    assert_eq!(&flo[..12], b"PIEH\x10\0\0\0\x08\0\0\0");
+    assert_eq!(flo.len(), 12 + 16 * 8 * 8);
+}
+
+#[test]
+fn invalid_motion_requests_write_nothing() {
+    let dir = Scratch::new();
+    fs::create_dir(dir.0.join("folder.flo")).unwrap();
+    for more in [
+        vec!["--motion", "motion.png"],
+        vec!["--motion", "folder.flo"],
+        vec!["--motion", "a.flo", "--frame", "4294967295"],
+        vec!["--motion", "a.flo", "--qa-json", "a.flo"],
+        vec!["--motion"],
+    ] {
+        let mut args = vec![
+            "render",
+            "--width",
+            "16",
+            "--height",
+            "16",
+            "--samples",
+            "1",
+        ];
+        args.extend(more);
+        dir.run(&args, 2);
+    }
+    // The output directory may exist, as with other colliding paths, but holds nothing.
+    for entry in fs::read_dir(&dir.0).unwrap() {
+        let path = entry.unwrap().path();
+        assert!(path.is_dir(), "{path:?}");
+        assert_eq!(fs::read_dir(path).unwrap().count(), 0);
+    }
 }
