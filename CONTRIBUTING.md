@@ -15,7 +15,7 @@ cargo test
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
-python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py
+python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_release_check.py
 ```
 
 GPU code is behind the cargo feature `wgpu`, so check it separately. The tests need a graphics driver. Mesa's lavapipe (`mesa-vulkan-drivers` on Debian and Ubuntu) works without a GPU.
@@ -88,6 +88,8 @@ Keep an optimization only if it lowers the CPU time. If a change alters the outp
    ```bash
    gh release create vX.Y.Z --verify-tag --title vX.Y.Z --notes-file path/to/notes.md
    ```
+
+Before tagging, run `python3 scripts/release_check.py --binary target/release/symplect3d --out out/release-check --baseline <previous release binary> --full` and put the record in the notes. See [release checks](docs/release-checks.md).
 
 A release is finished only when `gh release view vX.Y.Z` shows it.
 
