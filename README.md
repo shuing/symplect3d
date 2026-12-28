@@ -77,7 +77,7 @@ In five runs at each of 1, 2 and 4 Rayon threads, both PNGs and the QA JSON for 
 | `sobel_gradient_correlation` | `0.905393` | `0.490933` |
 | `beauty_mean_luma` | `202.609` | `172.217` |
 | `clay_mean_luma` | `124.997` | `137.001` |
-| `beauty_clipped_white_pct` | `0.0000%` | `0.0000%` |
+| `beauty_clipped_white_pct` | `0.0000%` | `0.7622%` |
 | `geometry_hash` | `d3ae9c45d33a497d` | `a1bea83164558379` |
 | `engine_matches_images` | `true` | `true` |
 | Rust + OpenCV | **PASS** | **PASS** |
@@ -134,7 +134,7 @@ python3 scripts/qa_diagnostics.py \
 
 The script expects two RGB8 images of the same size. With `--qa-json`, it checks the dimensions and CRC32 of each decoded RGB buffer against the Rust report. A stale pair fails. Without a report, `pass` covers Clay neutrality only and geometry fields are `null`. Exit codes are `0` for pass, `1` for failed QA and `2` for input or I/O errors. Regenerate older reports that lack the two CRC32 fields.
 
-The Canny ratio counts Clay edges within one pixel of a Beauty edge. The Sobel value is the Pearson correlation of gradient magnitudes. Both depend on shading. Undefined values are `null`. Mean luma uses Rec.709 weights on the encoded bytes, and clipped white counts pixels with all channels at 255.
+The Canny ratio counts Clay edges within one pixel of a Beauty edge. The Sobel value is the Pearson correlation of gradient magnitudes. Both depend on shading. Undefined values are `null`. Mean luma uses Rec.709 weights on the encoded bytes, and clipped white counts pixels with all channels at 250 or more. The tone curve never reaches 255 in all channels, and highlight detail is gone from 250 up.
 
 | `--diag-out` | How to read the map |
 | --- | --- |

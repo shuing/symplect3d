@@ -8,6 +8,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 - `prompts/`: the requests given to AI agents to make the samples, templates to try them, an abstract version of the request the repository started from (`prompts/origin/`), and the sample pictures in `docs/images/gallery/`. Both are left out of the published crate.
 
+### Fixed
+
+- `beauty_clipped_white_pct` was always 0 for images from the engine, because the tone curve never produces a pixel at 255 in all channels. The Rust report and `scripts/qa_diagnostics.py` now count pixels with all channels at 250 or more. Values of this metric in reports written before the change are not comparable with new ones. The JSON keys and their order, `pass` and the rendered images are unchanged.
+
 ## [0.1.3] - 2026-12-28
 
 ### Added

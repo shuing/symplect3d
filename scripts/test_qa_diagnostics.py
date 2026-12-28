@@ -78,6 +78,16 @@ class DiagnosticTests(unittest.TestCase):
         self.assertFalse(heat.any())
         self.assertTrue((split[:, 7:9] == 220).all())
 
+    def test_clipped_white_needs_every_channel_at_250_or_more(self):
+        clay = np.zeros((1, 1, 3), dtype=np.uint8)
+        self.assertTrue(cv2.imwrite(self.c, clay))
+        for pixel, expected in (((250, 250, 250), 100.0), ((249, 249, 249), 0.0),
+                                ((249, 255, 255), 0.0), ((255, 249, 255), 0.0),
+                                ((255, 255, 249), 0.0)):
+            self.assertTrue(cv2.imwrite(self.b, np.array([[pixel]], dtype=np.uint8)))
+            result = qa.analyze_pair(self.b, self.c)
+            self.assertEqual(result["beauty_clipped_white_pct"], expected, pixel)
+
     def test_flat_one_pixel_images_have_no_edges_or_unverified_geometry_values(self):
         self.assertTrue(cv2.imwrite(self.b, np.array([[[0, 0, 255]]], dtype=np.uint8)))
         self.assertTrue(cv2.imwrite(self.c, np.zeros((1, 1, 3), dtype=np.uint8)))
