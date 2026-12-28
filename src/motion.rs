@@ -28,8 +28,8 @@ const UNKNOWN_ABOVE: f32 = 1e9;
 /// Largest difference along the ray between the predicted point and the surface that the next
 /// frame shows: this many metres plus [TOLERANCE_PER_M] of the distance. Sphere tracing in the
 /// built-in scenes stops less than 4 mm from a surface, which is further along a grazing ray,
-/// so a much smaller limit would call visible points hidden. Parts with the same ID that are closer than this behind
-/// one another are not told apart.
+/// so a much smaller limit would call visible points hidden. Parts with the same ID that are
+/// closer than this behind one another are not told apart.
 const TOLERANCE_M: f32 = 0.005;
 const TOLERANCE_PER_M: f32 = 0.002;
 
