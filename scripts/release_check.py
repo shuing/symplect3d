@@ -403,7 +403,8 @@ def environment(args):
     lock = ROOT / "Cargo.lock"
     info = {
         "version": output_of([str(args.binary), "--version"]),
-        "commit": output_of(["git", "rev-parse", "HEAD"]),
+        # The commit of the source tree. It does not prove how the binary was built.
+        "checkout commit": output_of(["git", "rev-parse", "HEAD"]),
         "working tree changed": None if status is None else ("yes" if status else "no"),
         "Cargo.lock SHA-256": digest(lock) if lock.is_file() else None,
         "binary SHA-256": digest(args.binary),

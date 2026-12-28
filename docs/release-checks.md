@@ -14,7 +14,7 @@ python3 scripts/release_check.py --binary target/release/symplect3d --out out/re
   --baseline ../baseline/target/release/symplect3d --full
 ```
 
-The script needs Python 3.10+, `git`, `cargo` and `rustc`, and only the standard library. It writes `record.json` and `record.md` with the commit, lockfile, toolchain, target, processor, commands, measured values and verdicts. Exit code 0 means that every required check passed, 1 that one failed or did not run, and 2 that the arguments are invalid. A check that did not run is listed with its reason and is never a pass. A budget that fails does not change the exit code, so read the record and explain it in the release notes. The script cannot prove that a binary was built from the recorded commit, which is why the commands above build it first.
+The script needs Python 3.10+, `git`, `cargo` and `rustc`, and only the standard library. It writes `record.json` and `record.md` with the commit of the checkout, the lockfile, toolchain, target, processor, commands, measured values and verdicts. Exit code 0 means that every required check passed, 1 that one failed or did not run, and 2 that the arguments are invalid. A check that did not run is listed with its reason and is never a pass. A budget that fails does not change the exit code, so read the record and explain it in the release notes. The script cannot prove that a binary was built from the recorded commit, which is why the commands above build it first. An old build that is passed by mistake still gets a record.
 
 ## Requirements
 

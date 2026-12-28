@@ -153,7 +153,7 @@ class ReleaseCheckTest(unittest.TestCase):
         self.assertTrue(all(c["expected"] and c["kind"] for c in data["checks"]))
         markdown = (self.dir / "record" / "record.md").read_text()
         self.assertIn("| P02 | budget | not run |", markdown)
-        for key in ["commit", "Cargo.lock SHA-256", "rustc", "CPU", "logical cores", "date"]:
+        for key in ["checkout commit", "Cargo.lock SHA-256", "rustc", "CPU", "logical cores", "date"]:
             self.assertIn(key, data["environment"])
 
     def test_parity_mismatch_fails_only_the_pass_check(self):
