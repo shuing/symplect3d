@@ -122,3 +122,141 @@ fn film_bits_never_change() {
     ];
     assert_eq!(hashes, expected, "{hashes:#x?}");
 }
+
+/// A small wet wall with grooves, a drain and a spray on its upper part.
+fn wall(liquid: Liquid, drains: Drains) -> Film {
+    let mut film = Film::new(liquid, 10, 16, 1.5e-3, drains).unwrap();
+    film.set_relief(|p| 2e-5 * (p.x * 900.0 - (p.x * 900.0).floor()))
+        .unwrap();
+    film
+}
+
+fn shower_on(film: &mut Film, frames: u32) {
+    let step = FilmStep {
+        dt: 1.0 / 30.0,
+        gravity: Vec3::new(1.0, -9.6, -0.5),
+    };
+    let spray = |p: Vec2| if p.y > 0.015 { 4e-4 } else { 0.0 };
+    for _ in 0..frames {
+        film.step_with(&CpuRayonBackend, step, spray).unwrap();
+    }
+}
+
+fn load(from: &Film, mut to: Film) -> Film {
+    let saved = from.state().map(<[f32]>::to_vec);
+    to.set_state([&saved[0], &saved[1], &saved[2]]).unwrap();
+    to
+}
+
+const EVERY_EDGE: Drains = Drains {
+    left: true,
+    right: true,
+    bottom: true,
+    top: true,
+};
+
+fn resumes_with_the_same_bits(liquid: Liquid) {
+    for drains in [Drains::default(), EVERY_EDGE] {
+        let mut running = wall(liquid, drains);
+        shower_on(&mut running, 30);
+        let mut loaded = load(&running, wall(liquid, drains));
+        assert_eq!(loaded.state_hash(), running.state_hash());
+        shower_on(&mut running, 300);
+        // The running one uses the global pool; the loaded one a single thread.
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap()
+            .install(|| shower_on(&mut loaded, 300));
+        assert_eq!(loaded.state_hash(), running.state_hash());
+    }
+}
+
+#[test]
+fn a_saved_water_film_resumes_with_the_same_bits() {
+    resumes_with_the_same_bits(Liquid::WATER);
+}
+
+#[test]
+fn a_saved_shampoo_film_resumes_with_the_same_bits() {
+    resumes_with_the_same_bits(Liquid::SHAMPOO);
+}
+
+#[test]
+fn every_state_of_a_running_film_can_be_restored() {
+    for drains in [Drains::default(), EVERY_EDGE] {
+        let mut running = wall(Liquid::WATER, drains);
+        running.pour(|p| 40.0 * p.x * p.y).unwrap();
+        for frame in 0..60 {
+            let sideways = if frame < 30 { 30.0 } else { -30.0 };
+            let step = FilmStep {
+                dt: 1.0 / 30.0,
+                gravity: Vec3::new(sideways, -sideways, 0.0),
+            };
+            running.step_with(&CpuRayonBackend, step, |_| 0.0).unwrap();
+            let loaded = load(&running, wall(Liquid::WATER, drains));
+            assert_eq!(loaded.state_hash(), running.state_hash(), "frame {frame}");
+        }
+    }
+}
+
+#[test]
+fn a_bad_film_state_is_rejected_and_changes_nothing() {
+    let mut film = wall(Liquid::WATER, Drains::default());
+    shower_on(&mut film, 30);
+    let good = film.state().map(<[f32]>::to_vec);
+    let before = film.state_hash();
+    let mut reject = |state: &[Vec<f32>; 3]| {
+        assert!(film.set_state([&state[0], &state[1], &state[2]]).is_err());
+        assert_eq!(film.state_hash(), before);
+    };
+    // Ten columns and two cells of padding on either side.
+    let stride = 14;
+    let cell = 3 * stride + 5;
+    for field in 0..3 {
+        let mut short = good.clone();
+        short[field].pop();
+        reject(&short);
+        let mut long = good.clone();
+        long[field].push(0.0);
+        reject(&long);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut state = good.clone();
+            state[field][cell] = bad;
+            reject(&state);
+        }
+    }
+    let mut negative = good.clone();
+    negative[0][cell] = -1e-6;
+    reject(&negative);
+    // Padding that differs from the edge, flow through each wall and a filled spare row.
+    for (field, at) in [
+        (0, 3 * stride),
+        (0, 3 * stride + stride - 1),
+        (1, 3 * stride + 2),
+        (1, 3 * stride + 12),
+        (1, 16 * stride + 5),
+        (2, 5),
+        (2, 16 * stride + 5),
+        (2, 3 * stride),
+    ] {
+        let mut state = good.clone();
+        state[field][at] += 0.01;
+        reject(&state);
+    }
+    // A drain lets liquid out, never in.
+    let mut open = wall(Liquid::WATER, EVERY_EDGE);
+    for (field, at, inward) in [(2, 2, 0.01_f32), (2, 16 * stride + 2, -0.01)] {
+        let mut state = open.state().map(<[f32]>::to_vec);
+        state[field][at..at + 10].fill(inward);
+        // Repeat the edge into the padding.
+        state[field][at - 2..at].fill(inward);
+        state[field][at + 10..at + 12].fill(inward);
+        assert!(open.set_state([&state[0], &state[1], &state[2]]).is_err());
+    }
+    for (at, inward) in [(3 * stride, 0.01_f32), (3 * stride + 12, -0.01)] {
+        let mut state = open.state().map(<[f32]>::to_vec);
+        state[1][at..at + 2 + usize::from(at % stride == 0)].fill(inward);
+        assert!(open.set_state([&state[0], &state[1], &state[2]]).is_err());
+    }
+}

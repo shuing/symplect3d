@@ -1,4 +1,5 @@
 //! Observe both shader inputs directly. RGB edge similarity cannot test this contract.
+use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -6,8 +7,11 @@ use glam::Vec3;
 use symplect3d::backend::{BackendCapabilities, ComputeBackend, CpuRayonBackend};
 use symplect3d::camera::Camera;
 use symplect3d::field::{ParticleField, WindField};
-use symplect3d::math::Ray;
-use symplect3d::render::{try_render_dual, RenderConfig, Scene, SceneFrame};
+use symplect3d::math::{hash3, Ray};
+use symplect3d::render::{
+    hash_geometry, sample_offset, try_render_dual, try_render_with, DualRenderOutput, ImageBuffer,
+    Region, RenderConfig, RenderOptions, SampleId, Scene, SceneFrame,
+};
 use symplect3d::scenes::BuiltinScene;
 use symplect3d::sdf::Hit;
 
@@ -389,4 +393,696 @@ fn averaging_many_finite_highlights_does_not_overflow() {
     };
     let image = try_render_dual(&scene, &CpuRayonBackend, CFG).unwrap();
     assert!(image.clay.rgb.iter().all(|&byte| byte >= 254));
+}
+
+/// Everything a frame receives for one sample.
+type Received = (SampleId, [u32; 6]);
+
+fn ray_bits(ray: &Ray) -> [u32; 6] {
+    let [a, b, c] = ray.origin.to_array().map(f32::to_bits);
+    let [d, e, f] = ray.dir.to_array().map(f32::to_bits);
+    [a, b, c, d, e, f]
+}
+
+/// Records the samples it receives. Its hits and colors depend on their numbers.
+#[derive(Default)]
+struct IdProbe {
+    traced: Mutex<Vec<Received>>,
+    shaded: Mutex<Vec<Received>>,
+}
+
+impl IdProbe {
+    fn camera_at(time: f32) -> Camera {
+        Camera::look_at(Vec3::new(time, 0.0, 0.0), Vec3::Z, Vec3::Y, 45.0)
+    }
+}
+
+impl Scene for IdProbe {
+    fn name(&self) -> &'static str {
+        "id_probe"
+    }
+    fn description(&self) -> &'static str {
+        "records sample ids"
+    }
+    fn camera(&self, time: f32) -> Camera {
+        Self::camera_at(time)
+    }
+    fn prepare_frame(&self, _: RenderConfig) -> std::io::Result<Box<dyn SceneFrame + '_>> {
+        Ok(Box::new(self))
+    }
+    fn trace_primary(&self, _: &Ray, _: f32) -> Option<Hit> {
+        panic!("bypassed the prepared frame")
+    }
+    fn shade_beauty(&self, _: &Ray, _: Option<&Hit>, _: f32) -> Vec3 {
+        panic!("bypassed the prepared frame")
+    }
+    fn shade_clay(&self, _: &Ray, _: Option<&Hit>, _: f32) -> f32 {
+        panic!("bypassed the prepared frame")
+    }
+}
+
+impl SceneFrame for &IdProbe {
+    fn trace_primary(&self, _: &Ray) -> Option<Hit> {
+        panic!("dropped the sample id")
+    }
+    fn trace_samples(&self, rays: &[Ray], ids: &[SampleId], hits: &mut [Option<Hit>]) {
+        assert_eq!((rays.len(), ids.len()), (hits.len(), hits.len()));
+        assert!(hits.iter().all(Option::is_none));
+        for ((ray, &id), hit) in rays.iter().zip(ids).zip(hits) {
+            self.traced.lock().unwrap().push((id, ray_bits(ray)));
+            *hit = Some(Hit {
+                t: (1 + id.x + 100 * id.y + 10_000 * id.sample) as f32,
+                position: ray.origin,
+                normal: Vec3::Y,
+                surface_id: 1,
+            });
+        }
+    }
+    fn shade_pair(&self, _: &Ray, _: Option<&Hit>) -> (Vec3, f32) {
+        panic!("dropped the sample id")
+    }
+    fn shade_sample(&self, ray: &Ray, hit: Option<&Hit>, id: SampleId) -> (Vec3, f32) {
+        // The hit of this very sample.
+        let t = 1 + id.x + 100 * id.y + 10_000 * id.sample;
+        assert_eq!(hit.unwrap().t, t as f32);
+        self.shaded.lock().unwrap().push((id, ray_bits(ray)));
+        let v = (id.x + 3 * id.y + 7 * id.sample) as f32 / 40.0;
+        (Vec3::new(v, 0.5 * v, 0.1), v)
+    }
+}
+
+fn assert_same_output(a: &DualRenderOutput, b: &DualRenderOutput) {
+    assert_eq!(a.geometry_hash, b.geometry_hash);
+    let bits = |out: &DualRenderOutput| {
+        out.geometry
+            .iter()
+            .map(|g| (g.surface_id, g.depth.to_bits()))
+            .collect::<Vec<_>>()
+    };
+    assert!(bits(a) == bits(b), "geometry");
+    assert!(a.beauty.rgb == b.beauty.rgb, "Beauty");
+    assert!(a.clay.rgb == b.clay.rgb, "Clay");
+}
+
+fn pool(threads: usize) -> rayon::ThreadPool {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .unwrap()
+}
+
+#[test]
+fn each_sample_has_one_id_and_the_ray_of_its_public_offset() {
+    // 90 samples in a row with 5 spp, so a pixel spans two batches.
+    for samples in [1, 4, 5] {
+        let cfg = RenderConfig {
+            width: 18,
+            height: 3,
+            samples,
+            ..CFG
+        };
+        let camera = IdProbe::camera_at(cfg.time_sec());
+        let mut expected = Vec::new();
+        for y in 0..cfg.height {
+            for x in 0..cfg.width {
+                for sample in 0..samples {
+                    let offset = sample_offset(sample, samples).unwrap();
+                    let ray = camera.ray(x, y, cfg.width, cfg.height, offset);
+                    expected.push((SampleId { x, y, sample }, ray_bits(&ray)));
+                }
+            }
+        }
+        let mut outputs = Vec::new();
+        for threads in [1, 3] {
+            let probe = IdProbe::default();
+            let out = pool(threads)
+                .install(|| try_render_dual(&probe, &CpuRayonBackend, cfg))
+                .unwrap();
+            for received in [probe.traced, probe.shaded] {
+                let mut received = received.into_inner().unwrap();
+                received.sort_by_key(|(id, _)| (id.y, id.x, id.sample));
+                assert!(received == expected, "{samples} spp, {threads} threads");
+            }
+            outputs.push(out);
+        }
+        assert_same_output(&outputs[0], &outputs[1]);
+    }
+}
+
+#[test]
+fn a_frame_that_only_knows_batches_still_gets_every_sample_in_them() {
+    #[derive(Default)]
+    struct Batched(AtomicUsize);
+    impl Scene for Batched {
+        fn name(&self) -> &'static str {
+            "batched"
+        }
+        fn description(&self) -> &'static str {
+            "overrides trace_batch only"
+        }
+        fn camera(&self, time: f32) -> Camera {
+            IdProbe::camera_at(time)
+        }
+        fn prepare_frame(&self, _: RenderConfig) -> std::io::Result<Box<dyn SceneFrame + '_>> {
+            Ok(Box::new(self))
+        }
+        fn trace_primary(&self, _: &Ray, _: f32) -> Option<Hit> {
+            None
+        }
+        fn shade_beauty(&self, _: &Ray, _: Option<&Hit>, _: f32) -> Vec3 {
+            Vec3::ZERO
+        }
+        fn shade_clay(&self, _: &Ray, _: Option<&Hit>, _: f32) -> f32 {
+            0.0
+        }
+    }
+    impl SceneFrame for &Batched {
+        fn trace_primary(&self, _: &Ray) -> Option<Hit> {
+            panic!("bypassed trace_batch")
+        }
+        fn trace_batch(&self, rays: &[Ray], _: &mut [Option<Hit>]) {
+            self.0.fetch_add(rays.len(), Ordering::Relaxed);
+        }
+        fn shade_pair(&self, _: &Ray, _: Option<&Hit>) -> (Vec3, f32) {
+            (Vec3::ZERO, 0.0)
+        }
+    }
+    let scene = Batched::default();
+    try_render_dual(&scene, &CpuRayonBackend, CFG).unwrap();
+    assert_eq!(scene.0.load(Ordering::Relaxed), 22);
+}
+
+#[test]
+fn samples_of_a_pixel_are_shaded_in_order_on_one_thread() {
+    #[derive(Default)]
+    struct Order(Mutex<Vec<(std::thread::ThreadId, SampleId)>>);
+    impl Scene for Order {
+        fn name(&self) -> &'static str {
+            "order"
+        }
+        fn description(&self) -> &'static str {
+            "records the order of shading"
+        }
+        fn camera(&self, time: f32) -> Camera {
+            IdProbe::camera_at(time)
+        }
+        fn prepare_frame(&self, _: RenderConfig) -> std::io::Result<Box<dyn SceneFrame + '_>> {
+            Ok(Box::new(self))
+        }
+        fn trace_primary(&self, _: &Ray, _: f32) -> Option<Hit> {
+            None
+        }
+        fn shade_beauty(&self, _: &Ray, _: Option<&Hit>, _: f32) -> Vec3 {
+            Vec3::ZERO
+        }
+        fn shade_clay(&self, _: &Ray, _: Option<&Hit>, _: f32) -> f32 {
+            0.0
+        }
+    }
+    impl SceneFrame for &Order {
+        fn trace_primary(&self, _: &Ray) -> Option<Hit> {
+            None
+        }
+        fn shade_pair(&self, _: &Ray, _: Option<&Hit>) -> (Vec3, f32) {
+            panic!("dropped the sample id")
+        }
+        fn shade_sample(&self, _: &Ray, _: Option<&Hit>, id: SampleId) -> (Vec3, f32) {
+            let mut order = self.0.lock().unwrap();
+            order.push((std::thread::current().id(), id));
+            (Vec3::ZERO, 0.0)
+        }
+    }
+    let scene = Order::default();
+    let cfg = RenderConfig {
+        width: 40,
+        height: 4,
+        samples: 5,
+        ..CFG
+    };
+    pool(3)
+        .install(|| try_render_dual(&scene, &CpuRayonBackend, cfg))
+        .unwrap();
+    let order = scene.0.into_inner().unwrap();
+    for thread in order.iter().map(|&(thread, _)| thread) {
+        let own: Vec<_> = order
+            .iter()
+            .filter(|e| e.0 == thread)
+            .map(|e| e.1)
+            .collect();
+        for pixel in own.chunks(5) {
+            let (x, y) = (pixel[0].x, pixel[0].y);
+            let expected = (0..5).map(|sample| SampleId { x, y, sample });
+            assert!(expected.eq(pixel.iter().copied()));
+        }
+    }
+}
+
+/// The pixels of `region` cut out of a full frame.
+fn crop(full: &DualRenderOutput, region: Region) -> DualRenderOutput {
+    let width = full.beauty.width as usize;
+    let rows = region.y..region.y + region.height;
+    let geometry: Vec<_> = rows
+        .clone()
+        .flat_map(|y| {
+            let start = y as usize * width + region.x as usize;
+            full.geometry[start..start + region.width as usize].to_vec()
+        })
+        .collect();
+    let rgb = |image: &ImageBuffer| ImageBuffer {
+        width: region.width,
+        height: region.height,
+        rgb: rows
+            .clone()
+            .flat_map(|y| {
+                let start = (y as usize * width + region.x as usize) * 3;
+                image.rgb[start..start + region.width as usize * 3].to_vec()
+            })
+            .collect(),
+    };
+    DualRenderOutput {
+        beauty: rgb(&full.beauty),
+        clay: rgb(&full.clay),
+        geometry_hash: hash_geometry(&geometry),
+        geometry,
+    }
+}
+
+#[test]
+fn regions_of_both_scenes_match_the_full_frame_bit_for_bit() {
+    for scene in BuiltinScene::all().iter().map(BuiltinScene::build) {
+        for samples in [1, 4, 5] {
+            let cfg = RenderConfig {
+                width: 32,
+                height: 18,
+                samples,
+                ..CFG
+            };
+            let full = try_render_dual(scene.as_ref(), &CpuRayonBackend, cfg).unwrap();
+            // The four corners and the middle.
+            for (x, y) in [(0, 0), (23, 0), (0, 11), (23, 11), (11, 5)] {
+                let region = Region {
+                    x,
+                    y,
+                    width: 9,
+                    height: 7,
+                };
+                let options = RenderOptions::default().region(region);
+                let part = try_render_with(scene.as_ref(), &CpuRayonBackend, cfg, options).unwrap();
+                assert_eq!((part.beauty.width, part.beauty.height), (9, 7));
+                assert_same_output(&part, &crop(&full, region));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_region_passes_the_ids_of_the_full_frame() {
+    let cfg = RenderConfig {
+        width: 18,
+        height: 9,
+        samples: 2,
+        ..CFG
+    };
+    let region = Region {
+        x: 11,
+        y: 4,
+        width: 7,
+        height: 5,
+    };
+    let probe = IdProbe::default();
+    let options = RenderOptions::default().region(region);
+    try_render_with(&probe, &CpuRayonBackend, cfg, options).unwrap();
+    let mut ids: Vec<_> = probe.shaded.into_inner().unwrap();
+    ids.sort_by_key(|(id, _)| (id.y, id.x, id.sample));
+    let expected = (4..9).flat_map(|y| {
+        (11..18).flat_map(move |x| (0..2).map(move |sample| SampleId { x, y, sample }))
+    });
+    assert!(expected.eq(ids.into_iter().map(|(id, _)| id)));
+}
+
+#[test]
+fn empty_and_outside_regions_are_rejected_before_preparation() {
+    let scene = FrameProbe::default();
+    let cfg = RenderConfig {
+        width: 8,
+        height: 6,
+        ..CFG
+    };
+    let region = |x, y, width, height| Region {
+        x,
+        y,
+        width,
+        height,
+    };
+    for bad in [
+        region(0, 0, 0, 1),
+        region(0, 0, 1, 0),
+        region(8, 0, 1, 1),
+        region(0, 6, 1, 1),
+        region(1, 0, 8, 1),
+        region(0, 1, 1, 6),
+        region(u32::MAX, 0, 2, 1),
+        region(0, 1, 1, u32::MAX),
+    ] {
+        let options = RenderOptions::default().region(bad);
+        let error = try_render_with(&scene, &CpuRayonBackend, cfg, options).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{bad:?}");
+    }
+    assert_eq!(scene.preparations.load(Ordering::Relaxed), 0);
+    let options = RenderOptions::default().region(region(7, 5, 1, 1));
+    try_render_with(&scene, &CpuRayonBackend, cfg, options).unwrap();
+}
+
+fn shutter(part: u32) -> RenderOptions {
+    RenderOptions::default().shutter(NonZeroU32::new(part).unwrap())
+}
+
+/// Records the moments that it prepares and which of them traces and shades each sample.
+#[derive(Default)]
+struct Moments {
+    prepared: Mutex<Vec<(u32, u32)>>,
+    camera: Mutex<Vec<f32>>,
+    used: Mutex<Vec<(SampleId, u32)>>,
+    fail_at: Option<u32>,
+}
+
+struct Moment<'a> {
+    log: &'a Moments,
+    frame: u32,
+}
+
+impl Scene for Moments {
+    fn name(&self) -> &'static str {
+        "moments"
+    }
+    fn description(&self) -> &'static str {
+        "records the moments of an exposure"
+    }
+    fn camera(&self, time: f32) -> Camera {
+        self.camera.lock().unwrap().push(time);
+        IdProbe::camera_at(time)
+    }
+    fn prepare_frame(&self, cfg: RenderConfig) -> std::io::Result<Box<dyn SceneFrame + '_>> {
+        if self.fail_at == Some(cfg.frame) {
+            return Err(std::io::Error::other("no state for this moment"));
+        }
+        self.prepared.lock().unwrap().push((cfg.frame, cfg.fps));
+        Ok(Box::new(Moment {
+            log: self,
+            frame: cfg.frame,
+        }))
+    }
+    fn trace_primary(&self, _: &Ray, _: f32) -> Option<Hit> {
+        None
+    }
+    fn shade_beauty(&self, _: &Ray, _: Option<&Hit>, _: f32) -> Vec3 {
+        Vec3::ZERO
+    }
+    fn shade_clay(&self, _: &Ray, _: Option<&Hit>, _: f32) -> f32 {
+        0.0
+    }
+}
+
+impl SceneFrame for Moment<'_> {
+    fn trace_primary(&self, _: &Ray) -> Option<Hit> {
+        panic!("dropped the sample id")
+    }
+    fn trace_samples(&self, rays: &[Ray], ids: &[SampleId], hits: &mut [Option<Hit>]) {
+        for ((ray, id), hit) in rays.iter().zip(ids).zip(hits) {
+            *hit = Some(Hit {
+                t: (1 + id.x + 100 * id.y + 10_000 * id.sample) as f32,
+                position: ray.origin,
+                normal: Vec3::Y,
+                surface_id: 1,
+            });
+        }
+    }
+    fn shade_pair(&self, _: &Ray, _: Option<&Hit>) -> (Vec3, f32) {
+        panic!("dropped the sample id")
+    }
+    fn shade_sample(&self, _: &Ray, hit: Option<&Hit>, id: SampleId) -> (Vec3, f32) {
+        // The hit comes back to the sample that was traced.
+        let t = 1 + id.x + 100 * id.y + 10_000 * id.sample;
+        assert_eq!(hit.unwrap().t, t as f32);
+        self.log.used.lock().unwrap().push((id, self.frame));
+        (Vec3::ZERO, 0.0)
+    }
+}
+
+#[test]
+fn each_sample_is_traced_and_shaded_at_its_own_moment() {
+    // More samples than one batch holds, too.
+    for (samples, part) in [(4, 2), (5, 1), (70, 3)] {
+        let cfg = RenderConfig {
+            width: 7,
+            height: 3,
+            ..CFG
+        };
+        let cfg = RenderConfig { samples, ..cfg };
+        let scene = Moments::default();
+        try_render_with(&scene, &CpuRayonBackend, cfg, shutter(part)).unwrap();
+        let prepared = scene.prepared.into_inner().unwrap();
+        assert_eq!(prepared.len(), samples as usize);
+        for (s, &(frame, fps)) in prepared.iter().enumerate() {
+            // Sample s is s / samples into an exposure of 1 / part of a frame interval.
+            let exposure = 1.0 / f64::from(cfg.fps) / f64::from(part);
+            let expected = f64::from(cfg.frame) / f64::from(cfg.fps)
+                + exposure * s as f64 / f64::from(samples);
+            let actual = f64::from(frame) / f64::from(fps);
+            assert!((actual - expected).abs() < 1e-12, "sample {s}");
+        }
+        assert_eq!(scene.camera.into_inner().unwrap(), [cfg.time_sec()]);
+        let used = scene.used.into_inner().unwrap();
+        assert_eq!(used.len(), 21 * samples as usize);
+        for (id, frame) in used {
+            let moment = if id.sample == 0 {
+                cfg.frame
+            } else {
+                cfg.frame * samples * part + id.sample
+            };
+            assert_eq!(frame, moment, "{id:?}");
+        }
+    }
+}
+
+#[test]
+fn shutter_numbers_beyond_u32_and_failed_moments_stop_the_render() {
+    let scene = Moments::default();
+    for (frame, fps, samples, part) in [
+        (u32::MAX, 30, 1, 2),
+        (1 << 28, 30, 16, 1),
+        (0, u32::MAX, 2, 1),
+        (0, 30, 1 << 24, 256),
+    ] {
+        let cfg = RenderConfig {
+            frame,
+            fps,
+            samples,
+            ..CFG
+        };
+        let error = try_render_with(&scene, &CpuRayonBackend, cfg, shutter(part)).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{cfg:?}");
+    }
+    assert!(scene.prepared.into_inner().unwrap().is_empty());
+    // The largest numbers that fit: the last sample is frame u32::MAX.
+    let cfg = RenderConfig {
+        frame: (1 << 30) - 1,
+        fps: 1,
+        samples: 4,
+        ..CFG
+    };
+    try_render_with(&Moments::default(), &CpuRayonBackend, cfg, shutter(1)).unwrap();
+
+    let scene = Moments {
+        fail_at: Some(CFG.frame * 4 + 3),
+        ..Moments::default()
+    };
+    let cfg = RenderConfig { samples: 4, ..CFG };
+    let error = try_render_with(&scene, &CpuRayonBackend, cfg, shutter(1)).unwrap_err();
+    assert_eq!(error.to_string(), "no state for this moment");
+    assert!(scene.used.into_inner().unwrap().is_empty());
+}
+
+/// 40 discs of 5 cm that fly past a still camera at 5 to 10 m/s.
+#[derive(Clone, Copy)]
+struct Discs;
+
+impl Discs {
+    fn hit(ray: &Ray, time: f32) -> Option<Hit> {
+        (0..40)
+            .filter_map(|i| {
+                let r = |k| hash3(i, k, 1);
+                let angle = Vec3::new(r(0) - 0.5, r(1) - 0.5, 0.0).normalize();
+                let velocity = angle * (5.0 + 5.0 * r(2));
+                let start = Vec3::new(1.4 * r(3) - 0.7, 0.8 * r(4) - 0.4, 1.0 + 0.002 * i as f32);
+                // The discs pass their start at 0.4 s, the time of the frame.
+                let center = start + velocity * (time - 0.4);
+                let t = (center.z - ray.origin.z) / ray.dir.z;
+                (ray.at(t).distance(center) < 0.025).then(|| Hit {
+                    t,
+                    position: ray.at(t),
+                    normal: Vec3::NEG_Z,
+                    surface_id: 1 + i as u16,
+                })
+            })
+            .min_by(|a, b| a.t.total_cmp(&b.t))
+    }
+}
+
+impl Scene for Discs {
+    fn name(&self) -> &'static str {
+        "discs"
+    }
+    fn description(&self) -> &'static str {
+        "flying discs"
+    }
+    fn camera(&self, _: f32) -> Camera {
+        Camera::look_at(Vec3::ZERO, Vec3::Z, Vec3::Y, 45.0)
+    }
+    fn trace_primary(&self, ray: &Ray, time: f32) -> Option<Hit> {
+        Self::hit(ray, time)
+    }
+    fn shade_beauty(&self, _: &Ray, hit: Option<&Hit>, _: f32) -> Vec3 {
+        hit.map_or(Vec3::splat(0.02), |h| {
+            Vec3::new(1.0, hash3(i32::from(h.surface_id), 0, 2), 0.2)
+        })
+    }
+    fn shade_clay(&self, _: &Ray, hit: Option<&Hit>, _: f32) -> f32 {
+        hit.map_or(0.02, |_| 1.0)
+    }
+}
+
+/// [Discs] with a time of its own for every ray, without the engine's shutter.
+struct TimePerRay(fn(SampleId) -> f32);
+
+impl Scene for TimePerRay {
+    fn name(&self) -> &'static str {
+        "time_per_ray"
+    }
+    fn description(&self) -> &'static str {
+        "flying discs at a chosen time per ray"
+    }
+    fn camera(&self, time: f32) -> Camera {
+        Discs.camera(time)
+    }
+    fn prepare_frame(&self, _: RenderConfig) -> std::io::Result<Box<dyn SceneFrame + '_>> {
+        Ok(Box::new(self))
+    }
+    fn trace_primary(&self, _: &Ray, _: f32) -> Option<Hit> {
+        None
+    }
+    fn shade_beauty(&self, _: &Ray, _: Option<&Hit>, _: f32) -> Vec3 {
+        Vec3::ZERO
+    }
+    fn shade_clay(&self, _: &Ray, _: Option<&Hit>, _: f32) -> f32 {
+        0.0
+    }
+}
+
+impl SceneFrame for &TimePerRay {
+    fn trace_primary(&self, _: &Ray) -> Option<Hit> {
+        panic!("dropped the sample id")
+    }
+    fn trace_samples(&self, rays: &[Ray], ids: &[SampleId], hits: &mut [Option<Hit>]) {
+        for ((ray, &id), hit) in rays.iter().zip(ids).zip(hits) {
+            // Frame 12 at 30 fps, open for half of 1/30 s.
+            *hit = Discs::hit(ray, 0.4 + (self.0)(id) / 60.0);
+        }
+    }
+    fn shade_pair(&self, ray: &Ray, hit: Option<&Hit>) -> (Vec3, f32) {
+        Discs.shade_pair(ray, hit, 0.0)
+    }
+}
+
+const DISCS: RenderConfig = RenderConfig {
+    width: 96,
+    height: 54,
+    frame: 12,
+    fps: 30,
+    samples: 4,
+};
+
+#[test]
+fn a_moment_per_sample_is_closer_to_the_exposure_than_no_blur_or_random_times() {
+    let render = |scene: &dyn Scene, cfg, options| {
+        try_render_with(scene, &CpuRayonBackend, cfg, options).unwrap()
+    };
+    // 64 evenly spaced moments, in an order that differs from pixel to pixel.
+    let reference = TimePerRay(|id| {
+        let step = (37 * id.sample + 17 * id.x + 5 * id.y) % 64;
+        (step as f32 + 0.5) / 64.0
+    });
+    let reference = render(
+        &reference,
+        RenderConfig {
+            samples: 64,
+            ..DISCS
+        },
+        RenderOptions::default(),
+    );
+    let error = |out: DualRenderOutput| {
+        let squares = out.beauty.rgb.iter().zip(&reference.beauty.rgb);
+        let sum: f64 = squares
+            .map(|(&a, &b)| f64::from(a) - f64::from(b))
+            .map(|d| d * d)
+            .sum();
+        (sum / reference.beauty.rgb.len() as f64).sqrt()
+    };
+    let sharp = error(render(&Discs, DISCS, RenderOptions::default()));
+    let random = TimePerRay(|id| hash3(id.x as i32, id.y as i32, id.sample as i32));
+    let random = error(render(&random, DISCS, RenderOptions::default()));
+    let moments = error(render(&Discs, DISCS, shutter(2)));
+    println!("RMS error: no blur {sharp:.2}, random times {random:.2}, moments {moments:.2}");
+    assert!(moments < random && moments < sharp);
+}
+
+#[test]
+fn shutter_keeps_the_geometry_hash_and_one_sample_keeps_every_bit() {
+    let scenes = BuiltinScene::all().iter().map(BuiltinScene::build);
+    for scene in scenes.chain([Box::new(Discs) as Box<dyn Scene>]) {
+        for samples in [1, 4, 5] {
+            let cfg = RenderConfig {
+                width: 32,
+                height: 18,
+                samples,
+                ..DISCS
+            };
+            let sharp = try_render_dual(scene.as_ref(), &CpuRayonBackend, cfg).unwrap();
+            let blurred =
+                try_render_with(scene.as_ref(), &CpuRayonBackend, cfg, shutter(1)).unwrap();
+            assert_eq!(blurred.geometry_hash, sharp.geometry_hash);
+            if samples == 1 {
+                assert_same_output(&blurred, &sharp);
+            }
+        }
+    }
+    // Sample 0 keeps the exact time even where frame * k is no longer exact in f32.
+    let cfg = RenderConfig {
+        frame: 10_000_001,
+        samples: 3,
+        ..DISCS
+    };
+    let sharp = try_render_dual(&Discs, &CpuRayonBackend, cfg).unwrap();
+    let blurred = try_render_with(&Discs, &CpuRayonBackend, cfg, shutter(1)).unwrap();
+    assert_eq!(blurred.geometry_hash, sharp.geometry_hash);
+}
+
+#[test]
+fn blur_does_not_depend_on_threads_and_crops_like_a_sharp_frame() {
+    let region = Region {
+        x: 31,
+        y: 17,
+        width: 40,
+        height: 30,
+    };
+    let render = |threads, options| {
+        pool(threads)
+            .install(|| try_render_with(&Discs, &CpuRayonBackend, DISCS, options))
+            .unwrap()
+    };
+    let one = render(1, shutter(2));
+    assert_same_output(&render(3, shutter(2)), &one);
+    let sharp = render(1, RenderOptions::default());
+    assert!(one.beauty.rgb != sharp.beauty.rgb);
+    assert_same_output(&render(3, shutter(2).region(region)), &crop(&one, region));
 }
