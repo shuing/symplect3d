@@ -8,7 +8,7 @@ mod clouds;
 
 use std::cell::RefCell;
 
-use glam::{Vec2, Vec3, Vec3Swizzles, Vec4};
+use glam::{Vec2, Vec3, Vec3Swizzles, Vec4, Vec4Swizzles};
 
 use crate::camera::{Camera, OrbitTrajectory};
 use crate::field::{CloudField, CloudMemo, WindField};
@@ -211,6 +211,65 @@ struct Sightline {
     far: f32,
 }
 
+/// Rays from the same point, by the least and the most of each component of their directions.
+struct Beam {
+    origin: Vec3,
+    least: Vec3,
+    most: Vec3,
+}
+
+impl Beam {
+    /// None if the rays start at different points.
+    fn around(rays: &[Ray]) -> Option<Self> {
+        let origin = rays.first()?.origin;
+        let mut same = true;
+        let (mut least, mut most) = (Vec4::INFINITY, Vec4::NEG_INFINITY);
+        for ray in rays {
+            same &= ray.origin == origin;
+            // A NaN fails both comparisons. Such a ray hits nothing.
+            let dir = ray.dir.extend(0.0);
+            least = Vec4::select(dir.cmplt(least), dir, least);
+            most = Vec4::select(dir.cmpgt(most), dir, most);
+        }
+        same.then(|| Self {
+            origin,
+            least: least.xyz(),
+            most: most.xyz(),
+        })
+    }
+}
+
+/// The part of a beam that may lie in each of four boxes, as a range of t.
+struct Overlap {
+    enter: Vec4,
+    leave: Vec4,
+}
+
+impl Overlap {
+    const WHOLE: Self = Self {
+        enter: Vec4::splat(TRACE_START),
+        leave: Vec4::splat(TRACE_END),
+    };
+
+    /// Leaves only where `t * rate <= bound`. A beam meets this if its least rate does.
+    #[inline]
+    fn limit(&mut self, rate: f32, bound: Vec4) {
+        // Keep the inverse finite. A lower rate can only leave more.
+        let rate = if rate.abs() < 1e-9 { -1e-9 } else { rate };
+        let t = bound * rate.recip();
+        if rate > 0.0 {
+            self.leave = self.leave.min(t);
+        } else {
+            self.enter = self.enter.max(t);
+        }
+    }
+
+    #[inline]
+    fn exists(&self) -> bool {
+        self.enter.cmple(self.leave).any()
+    }
+}
+
 /// Four boxes widened by [REACH], to test a ray against all of them together.
 struct BoxBatch {
     center: [Vec4; 3],
@@ -238,6 +297,17 @@ impl BoxBatch {
         }
         enter.cmple(leave).any()
     }
+
+    /// Whether any ray of the beam may enter any of the boxes.
+    fn reached(&self, beam: &Beam) -> bool {
+        let mut overlap = Overlap::WHOLE;
+        for i in 0..3 {
+            let middle = self.center[i] - beam.origin[i];
+            overlap.limit(beam.least[i], self.half[i] + middle);
+            overlap.limit(-beam.most[i], self.half[i] - middle);
+        }
+        overlap.exists()
+    }
 }
 
 /// A straight part of the wires between two depths, where their X and Y offset from
@@ -250,6 +320,9 @@ struct WireCourse {
 }
 
 impl WireCourse {
+    /// How close a ray must come at the same depth. See [WIRE_SLANT] for the factor.
+    const LIMIT: f32 = (WIRE_RADIUS + REACH) * WIRE_SLANT;
+
     fn new(ends: [f32; 2], sway: f32) -> Self {
         let [x, y] = wire_offset(Vec4::new(ends[0], ends[1], 0.0, 0.0), sway);
         let [a, b] = [0, 1].map(|end| Vec2::new(x[end], y[end]));
@@ -261,10 +334,9 @@ impl WireCourse {
         }
     }
 
-    /// Whether the ray comes within reach of a wire. See [WIRE_SLANT] for the factor.
+    /// Whether the ray comes within reach of a wire.
     #[inline]
     fn crossed(&self, ray: &Sightline) -> bool {
-        const LIMIT: f32 = (WIRE_RADIUS + REACH) * WIRE_SLANT;
         let [a, b] = self.ends.map(|z| (z - ray.origin.z) * ray.inverse.z);
         let (enter, leave) = (a.min(b).max(ray.near), a.max(b).min(ray.far));
         if enter > leave {
@@ -278,7 +350,28 @@ impl WireCourse {
         let t = ((x * step.x + y * step.y) / -step.length_squared())
             .clamp(Vec4::splat(enter), Vec4::splat(leave));
         let (x, y) = (x + t * step.x, y + t * step.y);
-        !(x * x + y * y).cmpgt(Vec4::splat(LIMIT * LIMIT)).all()
+        !(x * x + y * y)
+            .cmpgt(Vec4::splat(Self::LIMIT * Self::LIMIT))
+            .all()
+    }
+
+    /// Whether any ray of the beam may come within reach of a wire. In coordinates that
+    /// follow the wires, their surroundings are boxes.
+    fn reached(&self, beam: &Beam) -> bool {
+        let mut overlap = Overlap::WHOLE;
+        let [start, end] = self.ends.map(|z| z - beam.origin.z);
+        overlap.limit(beam.least.z, Vec4::splat(end));
+        overlap.limit(-beam.most.z, Vec4::splat(-start));
+        let [x, y] = [WIRE_ANCHORS.map(|(x, _)| x), WIRE_ANCHORS.map(|(_, y)| y)];
+        for (i, wires) in [x, y].into_iter().enumerate() {
+            let slope = self.slope[i];
+            let gap = beam.origin[i] - self.offset[i] - slope * beam.origin.z;
+            let middle = Vec4::from_array(wires) - gap;
+            let (a, b) = (slope * beam.least.z, slope * beam.most.z);
+            overlap.limit(beam.least[i] - a.max(b), middle + Self::LIMIT);
+            overlap.limit(a.min(b) - beam.most[i], Self::LIMIT - middle);
+        }
+        overlap.exists()
     }
 }
 
@@ -708,10 +801,7 @@ impl PoleFrame<'_> {
     /// False only if the ray passes every shape at more than [REACH], so that
     /// [sphere_trace] could not hit. This settles most of the sky without a march.
     fn may_hit(&self, ray: &Ray, near: f32, far: f32) -> bool {
-        // Far outside the scene roundoff could exceed the margin. Written so that an
-        // invalid sway fails too.
-        let valid = self.geometry.sway.abs() <= MAX_SWAY;
-        if !valid || ray.origin.abs().max_element() > 64.0 {
+        if !self.bounds_hold(ray.origin) {
             return true;
         }
         // Keep the inverse finite. This moves the ray by less than 1e-7 m.
@@ -727,6 +817,24 @@ impl PoleFrame<'_> {
         self.scene.boxes.iter().any(|b| b.crossed(&line))
             || self.geometry.courses.iter().any(|c| c.crossed(&line))
     }
+
+    /// False only if [Self::may_hit] is false for all of the rays, up to roundoff that its
+    /// margin covers. One such test settles many neighbors.
+    fn any_may_hit(&self, rays: &[Ray]) -> bool {
+        match Beam::around(rays) {
+            Some(beam) if self.bounds_hold(beam.origin) => {
+                self.scene.boxes.iter().any(|b| b.reached(&beam))
+                    || self.geometry.courses.iter().any(|c| c.reached(&beam))
+            }
+            _ => true,
+        }
+    }
+
+    /// Far outside the scene roundoff could exceed the margin of the tests above, and a
+    /// stronger or invalid sway their boxes.
+    fn bounds_hold(&self, origin: Vec3) -> bool {
+        self.geometry.sway.abs() <= MAX_SWAY && origin.abs().max_element() <= 64.0
+    }
 }
 
 impl SceneFrame for PoleFrame<'_> {
@@ -740,22 +848,28 @@ impl SceneFrame for PoleFrame<'_> {
         })
     }
 
-    // The rays left after the test against the boxes are close together, so four at a time
+    // The rays left after the tests against the boxes are close together, so four at a time
     // take similar steps.
     fn trace_batch(&self, rays: &[Ray], hits: &mut [Option<Hit>]) {
         const CHUNK: usize = 64;
+        const GROUP: usize = 16;
         for (rays, hits) in rays.chunks(CHUNK).zip(hits.chunks_mut(CHUNK)) {
+            hits.fill(None);
+            if !self.any_may_hit(rays) {
+                continue;
+            }
             let mut ends = [(0, 0.0); CHUNK];
             let (mut count, mut end) = (0, TRACE_START);
-            for (i, (ray, hit)) in rays.iter().zip(&mut *hits).enumerate() {
-                *hit = None;
+            let groups = rays.chunks(GROUP).enumerate();
+            let groups = groups.filter(|(_, group)| self.any_may_hit(group));
+            for (i, ray) in groups.flat_map(|(n, group)| (n * GROUP..).zip(group)) {
                 let bounds = &self.scene.bounds;
                 let Some((near, far)) = bounds.intersect(ray, TRACE_START, TRACE_END) else {
                     continue;
                 };
                 // Rays from outside the bounds do not start together.
                 if near > TRACE_START {
-                    *hit = self.trace_primary(ray);
+                    hits[i] = self.trace_primary(ray);
                 } else if self.may_hit(ray, near, far) {
                     ends[count] = (i, far);
                     count += 1;
@@ -1277,6 +1391,14 @@ mod tests {
             match scene.bounds.intersect(&ray, 0.05, TRACE_END) {
                 Some((near, far)) if near <= t && t <= far && sample.dist < tolerance => {
                     assert!(frame.may_hit(&ray, near, far), "{ray:?} grazes {sample:?}");
+                    // Alone, and between rays on any side of it.
+                    assert!(frame.any_may_hit(&[ray]), "{ray:?} grazes {sample:?}");
+                    let beside = |k| {
+                        let turn = Vec3::new(r(k), r(k + 1), r(k + 2)) * 0.02;
+                        Ray::new(ray.origin, (dir + turn).normalize())
+                    };
+                    let beam = [beside(8), ray, beside(11)];
+                    assert!(frame.any_may_hit(&beam), "{ray:?} grazes {sample:?}");
                     grazed[usize::from(sample.surface_id)] += 1;
                 }
                 _ => {}
@@ -1302,6 +1424,95 @@ mod tests {
                 }
             }
             assert!(skipped * 5 > inside * 4, "{skipped} of {inside}");
+        }
+    }
+
+    #[test]
+    fn rays_of_skipped_beams_never_hit() {
+        let scene = SunsetPoleCloudsScene::new();
+        let mut frame = scene.frame(0.0);
+        // Not even past the bounds, where a ray would end.
+        let misses = |frame: &PoleFrame, rays: &[Ray]| {
+            let mut hits = vec![None; rays.len()];
+            let sdf = |p, _: &mut ()| frame.geometry.eval_batch(p);
+            let (start, end, steps) = (TRACE_START, TRACE_END, TRACE_STEPS);
+            sphere_trace_batch(rays, &mut hits, start, end, steps, TRACE_EPSILON, sdf);
+            assert!(hits.iter().all(Option::is_none), "{hits:?} on {rays:?}");
+        };
+        // Beams of all widths from anywhere, toward every shape and along the axes.
+        let (mut skipped, mut near_miss) = (0, 0);
+        for i in 0..24_000 {
+            let r = |k| 2.0 * hash2(i, k) - 1.0;
+            frame.geometry = PoleGeometry::new(MAX_SWAY * r(0));
+            let (center, half) = REGIONS[i as usize % REGIONS.len()];
+            let target = center + half * Vec3::new(r(1), r(2), r(3));
+            let origin = match i % 3 {
+                0 => Vec3::new(14.0 * r(4), 5.0 + 9.0 * r(5), 22.0 * r(6)),
+                _ => target + 3.0 * Vec3::new(r(4), r(5), r(6)),
+            };
+            let middle = match i % 11 {
+                0 => Vec3::AXES[i as usize % 3] * r(7).signum(),
+                _ => (target - origin).normalize(),
+            };
+            let width = 0.1 * hash2(i, 8).powi(4);
+            let rays: Vec<_> = (0..1 + i as usize % 9)
+                .map(|n| {
+                    let r = |k| 2.0 * hash2(i, 9 + 3 * n as i32 + k) - 1.0;
+                    let turn = Vec3::new(r(0), r(1), r(2)) * width;
+                    Ray::new(origin, (middle + turn).normalize())
+                })
+                .collect();
+            if !frame.any_may_hit(&rays) {
+                skipped += 1;
+                misses(&frame, &rays);
+            } else if rays.iter().all(|ray| {
+                let span = scene.bounds.intersect(ray, TRACE_START, TRACE_END);
+                !span.is_some_and(|(near, far)| frame.may_hit(ray, near, far))
+            }) {
+                near_miss += 1;
+            }
+        }
+        assert!(skipped > 3000 && near_miss > 100, "{skipped}, {near_miss}");
+
+        // Neighbors in an image. The tests settle most of the sky.
+        for time in [0.0, 5.0, 14.0] {
+            let camera = scene.camera(time);
+            let frame = scene.frame(time);
+            let mut skipped = 0;
+            for y in 0..30 {
+                let rays: Vec<_> = (0..640)
+                    .map(|x| camera.ray(x, 12 * y, 640, 360, (0.5, 0.5)))
+                    .collect();
+                for rays in rays.chunks(16) {
+                    if !frame.any_may_hit(rays) {
+                        skipped += 1;
+                        misses(&frame, rays);
+                    }
+                }
+            }
+            assert!(skipped > 30 * 40 / 2, "{skipped} at {time} s");
+        }
+
+        // Rays from different points, from far away and in an invalid wind stay in.
+        let up = Ray::new(Vec3::new(5.0, 1.0, 5.0), Vec3::Y);
+        let mut frame = scene.frame(0.0);
+        assert!(!frame.any_may_hit(&[up, up]));
+        assert!(frame.any_may_hit(&[up, Ray::new(Vec3::new(5.0, 1.0, 5.1), Vec3::Y)]));
+        assert!(frame.any_may_hit(&[Ray::new(Vec3::Y * 65.0, Vec3::Y)]));
+        assert!(frame.any_may_hit(&[Ray::new(Vec3::NAN, Vec3::Y)]));
+        // An invalid direction does not hide those of the other rays.
+        let hit = Ray::new(Vec3::new(5.0, 1.0, 0.0), Vec3::NEG_X);
+        let broken = Ray::new(hit.origin, Vec3::NAN);
+        for rays in [
+            [hit, broken, broken],
+            [broken, hit, broken],
+            [broken, broken, hit],
+        ] {
+            assert!(frame.any_may_hit(&rays));
+        }
+        for sway in [MAX_SWAY * 1.01, f32::INFINITY, f32::NAN] {
+            frame.geometry = PoleGeometry::new(sway);
+            assert!(frame.any_may_hit(&[up]), "sway {sway}");
         }
     }
 
