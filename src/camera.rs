@@ -60,6 +60,41 @@ impl Camera {
             dir,
         }
     }
+
+    /// Where `point` appears in a picture: the inverse of [Camera::ray]. X and Y are in
+    /// pixels from the top left corner, so the centre of the first pixel lies at 0.5, and Z
+    /// is the depth in m along the view. Points outside the picture get coordinates outside
+    /// it. `None` if the point is not in front of the camera or a result is not finite.
+    /// A width or height of 0 counts as 1. It does not test whether a surface hides the
+    /// point, and far from the origin the precision of `f32` positions limits the result.
+    ///
+    /// ```
+    /// use symplect3d::camera::Camera;
+    /// use symplect3d::glam::Vec3;
+    ///
+    /// let camera = Camera::look_at(Vec3::new(0.0, 1.0, 4.0), Vec3::Y, Vec3::Y, 45.0);
+    /// // Place a label 8 pixels above the top of a 2 m post.
+    /// let (width, height) = (1280, 720);
+    /// if let Some(top) = camera.project(Vec3::new(0.0, 2.0, 0.0), width, height) {
+    ///     let (x, y) = (top.x, top.y - 8.0);
+    ///     assert!((x - 640.0).abs() < 0.01 && y > 0.0 && y < 360.0);
+    /// }
+    /// // Nothing behind the camera appears in the picture.
+    /// assert_eq!(camera.project(Vec3::new(0.0, 1.0, 5.0), width, height), None);
+    /// ```
+    #[inline]
+    pub fn project(&self, point: Vec3, width: u32, height: u32) -> Option<Vec3> {
+        let (width, height) = (width.max(1) as f32, height.max(1) as f32);
+        let to = point - self.position;
+        let depth = to.dot(self.forward);
+        // Width of half the picture height at this depth.
+        let unit = depth * self.tan_half_fov;
+        let x = to.dot(self.right) * height / (width * unit);
+        let y = to.dot(self.up) / unit;
+        let pixel = Vec3::new((x + 1.0) * 0.5 * width, (1.0 - y) * 0.5 * height, depth);
+        // An infinite point ahead would pass the first test alone.
+        (unit > 0.0 && pixel.is_finite()).then_some(pixel)
+    }
 }
 
 /// Smooth orbital camera trajectory around a focal point.
