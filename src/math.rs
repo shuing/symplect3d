@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::ops::{Add, AddAssign, Div, Mul, Sub};
 
-use glam::{UVec4, Vec2, Vec3, Vec4};
+use glam::{BVec4A, UVec4, Vec2, Vec3, Vec4, Vec4Swizzles};
 
 pub mod portable;
 
@@ -244,7 +244,8 @@ const fn corners2([ix, iy]: [i32; 2]) -> [f32; 4] {
 }
 
 /// Smooth 2D value noise in [0.0, 1.0].
-// Fbm2Memo::sample and LaneCells2::noise repeat these operations in vector lanes. Change all.
+// Fbm2Memo::sample, LaneCells2::noise and Fbm2Table::noise repeat these operations in vector
+// lanes. Change all.
 #[inline]
 pub fn value_noise2(p: Vec2) -> f32 {
     if !p.is_finite() {
@@ -478,6 +479,100 @@ impl<const OCTAVES: usize> Default for Fbm2Batch<OCTAVES> {
             edges: [[Vec4::NAN; 2]; 2],
         };
         Self([nowhere; OCTAVES])
+    }
+}
+
+/// Cells in an [Fbm2Table]. With a power of two, a remainder bounds every index.
+const TABLE_CELLS: usize = 1 << 16;
+
+/// [fbm2] at four points together, for points in a box that is known in advance. It returns the
+/// bits of [fbm2] and looks up every lattice cell, so it neither hashes nor waits for a branch
+/// where points enter other cells, as [Fbm2Batch] does.
+pub(crate) struct Fbm2Table<const OCTAVES: usize> {
+    octaves: [TableOctave; OCTAVES],
+    /// The values at the first and the third corner of each cell and the differences to the
+    /// second and the fourth, all times the weight of the octave.
+    cells: Box<[Vec4; TABLE_CELLS]>,
+}
+
+/// The cells of one octave in an [Fbm2Table], row by row.
+#[derive(Clone, Copy)]
+struct TableOctave {
+    /// 2^23 plus the index of the cell at the origin, which may lie outside the table. Numbers
+    /// from there to 2^24 hold an integer in their low bits.
+    origin: f32,
+    width: f32,
+}
+
+impl<const OCTAVES: usize> Fbm2Table<OCTAVES> {
+    /// Covers a box and at least one more cell on every side in every octave. Panics if the
+    /// table is too small for the box.
+    pub(crate) fn new(min: Vec2, max: Vec2) -> Self {
+        let mut cells = Vec::with_capacity(TABLE_CELLS);
+        let mut corners = [min, max, Vec2::new(min.x, max.y), Vec2::new(max.x, min.y)];
+        let mut weight = 0.5;
+        let octaves = std::array::from_fn(|_| {
+            // The octaves turn the box, but its corners remain the extreme points.
+            let low = corners.into_iter().fold(Vec2::INFINITY, Vec2::min);
+            let high = corners.into_iter().fold(Vec2::NEG_INFINITY, Vec2::max);
+            let (low, high) = (low.floor().as_ivec2() - 1, high.floor().as_ivec2() + 1);
+            let width = high.x - low.x + 1;
+            let origin = cells.len() as i32 - (low.y * width + low.x);
+            for iy in low.y..=high.y {
+                for ix in low.x..=high.x {
+                    let [a, b, c, d] = corners2([ix, iy]);
+                    // The weights are powers of two, which scale a value and its rounding
+                    // alike. The exception are products below the normal numbers, and these
+                    // vanish in the sum with a corner that is not zero.
+                    assert!(a.min(b).min(c).min(d) > 0.0, "a corner is zero");
+                    cells.push(weight * Vec4::new(a, c, b - a, d - c));
+                }
+            }
+            weight *= 0.5;
+            corners = corners.map(next_octave2);
+            TableOctave {
+                origin: WHOLE + origin as f32,
+                width: width as f32,
+            }
+        });
+        assert!(cells.len() <= TABLE_CELLS, "{} cells", cells.len());
+        cells.resize(TABLE_CELLS, Vec4::NAN);
+        Self {
+            octaves,
+            cells: cells.try_into().expect("the table has its length"),
+        }
+    }
+
+    /// Takes the X and Y coordinates of points in the box. Elsewhere the result is wrong.
+    #[inline]
+    pub(crate) fn sample(&self, points: [Vec4; 2]) -> Vec4 {
+        let mut p = points;
+        let mut sum = self.noise(&self.octaves[0], p);
+        for octave in &self.octaves[1..] {
+            p = rotate_octave2(p);
+            sum += self.noise(octave, p);
+        }
+        // The sum of the weights.
+        sum / const { 1.0 - 1.0 / (1_u32 << OCTAVES) as f32 }
+    }
+
+    /// [value_noise2] at four points, times the weight of the octave.
+    #[inline]
+    fn noise(&self, octave: &TableOctave, [x, y]: [Vec4; 2]) -> Vec4 {
+        let (cx, cy) = (x.floor(), y.floor());
+        let fade = |f: Vec4| f * f * (3.0 - 2.0 * f);
+        let (ux, uy) = (fade(x - cx), fade(y - cy));
+        let index = (cy * octave.width + cx + octave.origin).to_array();
+        let [p, q, r, s] = index.map(|i| self.cells[i.to_bits() as usize % TABLE_CELLS]);
+        // The near and the far edge of two cells at a time.
+        const FIRST: BVec4A = BVec4A::new(true, true, false, false);
+        let edges = |p: Vec4, q: Vec4, u: Vec4| {
+            Vec4::new(p.x, p.y, q.x, q.y) + Vec4::select(FIRST, p.zwzw(), q) * u
+        };
+        let (low, high) = (edges(p, q, ux.xxyy()), edges(r, s, ux.zzww()));
+        let near = Vec4::new(low.x, low.z, high.x, high.z);
+        let far = Vec4::new(low.y, low.w, high.y, high.w);
+        near + (far - near) * uy
     }
 }
 
@@ -1118,6 +1213,45 @@ mod tests {
             p[i / 100] = 4_132_300.0 + 0.5 * (i % 100) as f32;
             check3(p);
         }
+    }
+
+    #[test]
+    fn table_has_the_bits_of_plain_noise_in_its_box() {
+        fn check<const OCTAVES: usize>(min: Vec2, max: Vec2) {
+            let table = Fbm2Table::<OCTAVES>::new(min, max);
+            let mut points = vec![min, max, Vec2::new(min.x, max.y), Vec2::new(max.x, min.y)];
+            // The samples for a normal lie a little outside.
+            points.extend([min - 0.01, max + 0.01]);
+            for i in 0..4000_u32 {
+                let along =
+                    |axis| f32::from_bits(0x3f80_0000 | (hash_u32(2 * i + axis) >> 9)) - 1.0;
+                let p = min + (max - min) * Vec2::new(along(0), along(1));
+                // On a line of the lattice and next to it.
+                let line = p.round().clamp(min, max);
+                let next = line * Vec2::new(1.0 - f32::EPSILON, 1.0 + f32::EPSILON);
+                points.extend([
+                    p,
+                    Vec2::new(line.x, p.y),
+                    Vec2::new(p.x, line.y),
+                    line,
+                    next,
+                ]);
+            }
+            // Lanes in neighboring places and far apart.
+            for stride in [1, 5, 1777] {
+                for i in 0..points.len() {
+                    let lanes = [0, 1, 2, 3].map(|lane| points[(i + lane * stride) % points.len()]);
+                    let xy = [lanes.map(|p| p.x), lanes.map(|p| p.y)].map(Vec4::from_array);
+                    let actual = table.sample(xy).to_array().map(f32::to_bits);
+                    let expected = lanes.map(|p| fbm2(p, OCTAVES as u32).to_bits());
+                    assert_eq!(actual, expected, "{lanes:?}");
+                }
+            }
+        }
+        check::<1>(Vec2::new(-3.0, 5.0), Vec2::new(4.0, 9.5));
+        check::<3>(Vec2::new(-25.2, -1.12), Vec2::new(24.08, 28.0));
+        check::<4>(Vec2::new(0.15, -1.88), Vec2::new(8.07, 2.8));
+        check::<4>(Vec2::new(-900.0, 700.0), Vec2::new(-890.0, 707.0));
     }
 
     #[test]

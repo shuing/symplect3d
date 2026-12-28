@@ -3,12 +3,16 @@
 //! Snow-dusted shoreline with weathered coastal boulders, wet reflective sand,
 //! breaking shoreline surf with lacy foam, and distant atmospheric snow peaks.
 
+use std::sync::LazyLock;
+
 use glam::{Vec2, Vec3, Vec4};
 
 use crate::camera::Camera;
 use crate::field::{WaveField, WaveFrame};
 use crate::material::{snow_material, wet_sand_material, LightingRig, Material};
-use crate::math::{fbm2, lanes_in, lerp, min, portable::exp, sin4, smoothstep, Fbm2Batch, Ray};
+use crate::math::{
+    fbm2, lanes_in, lerp, min, portable::exp, sin4, smoothstep, Fbm2Batch, Fbm2Table, Ray,
+};
 use crate::render::{RenderConfig, Scene, SceneFrame};
 use crate::sdf::{op_smooth_union, sd_sphere, sphere_trace_batch, Hit, SdfBatch};
 
@@ -31,6 +35,75 @@ const ROCK_2_NOISE: f32 = 0.09;
 /// No boulder extends farther than this from its center.
 const ROCK_REACH: f32 = ROCK_1_RADIUS + ROCK_1_NOISE;
 
+/// Rays are followed between these distances.
+const NEAR: f32 = 0.08;
+const FAR: f32 = 95.0;
+
+/// Noise cells per unit of length on the ground.
+const UNDULATION: f32 = 0.28;
+const RIDGE: f32 = 0.045;
+const RIDGE_OFFSET: Vec2 = Vec2::new(4.2, -1.7);
+
+/// The noise of the ground from one corner to the other. It does not change with time.
+struct GroundTable {
+    undulation: Fbm2Table<3>,
+    ridge: Fbm2Table<4>,
+}
+
+static GROUND: LazyLock<GroundTable> = LazyLock::new(|| {
+    let corners = [GroundTable::MIN, GroundTable::MAX];
+    let undulation = corners.map(|xz| xz * UNDULATION);
+    let ridge = corners.map(|xz| xz * RIDGE + RIDGE_OFFSET);
+    GroundTable {
+        undulation: Fbm2Table::new(undulation[0], undulation[1]),
+        ridge: Fbm2Table::new(ridge[0], ridge[1]),
+    }
+});
+
+impl GroundTable {
+    // X and Z. The rays of the built-in camera stay inside for the first 50 seconds, even in
+    // pictures of 21:9.
+    const MIN: Vec2 = Vec2::new(-90.0, -4.0);
+    const MAX: Vec2 = Vec2::new(86.0, 100.0);
+
+    #[inline]
+    fn height(&self, xz: [Vec4; 2]) -> Vec4 {
+        ground_profile(xz, |p| self.undulation.sample(p), |p| self.ridge.sample(p))
+    }
+
+    /// Whether the table has every step along a ray. Rounding keeps the points of a ray in
+    /// order, so all of them lie between the first and the last. The samples for a normal
+    /// lie less than 4 mm away, and the tables have a whole cell to spare.
+    fn covers(ray: &Ray) -> bool {
+        [NEAR, FAR].iter().all(|&t| {
+            let p = ray.at(t);
+            let xz = Vec2::new(p.x, p.z);
+            xz.cmpge(Self::MIN).all() && xz.cmple(Self::MAX).all()
+        })
+    }
+}
+
+/// Ground height profile: gently sloping snow-dusted shore on x < 0, wet sand near x = 0, water on x > 0.
+#[inline]
+fn ground_profile(
+    [x, z]: [Vec4; 2],
+    undulation: impl FnOnce([Vec4; 2]) -> Vec4,
+    ridge: impl FnOnce([Vec4; 2]) -> Vec4,
+) -> Vec4 {
+    let slope = -0.11 * x;
+    let undul = (undulation([x * UNDULATION, z * UNDULATION]) - 0.5) * 0.38;
+    const PEAKS: Vec4 = Vec4::splat(16.0);
+    let distant_peaks = if z.cmpgt(PEAKS).any() {
+        let ridge = ridge([x * RIDGE + RIDGE_OFFSET.x, z * RIDGE + RIDGE_OFFSET.y]);
+        // smoothstep(16.0, 48.0, z) in lanes, exactly zero in front of the peaks
+        let t = ((z - 16.0) / (48.0 - 16.0)).clamp(Vec4::ZERO, Vec4::ONE);
+        t * t * (3.0 - 2.0 * t) * ridge * 11.5
+    } else {
+        Vec4::ZERO
+    };
+    slope + undul + distant_peaks
+}
+
 /// Distance to the boulders on ground of height `gh`, or a lower bound without noise
 /// where they are too far from the ground surface to blend with it.
 #[inline]
@@ -49,13 +122,22 @@ fn rock_distance(p: Vec3, gh: f32, d_ground: f32) -> f32 {
     min(a, b)
 }
 
-/// Noise cells shared by the steps of neighboring rays. Most steps are far shorter than
-/// a cell of the low-frequency ground, so they can skip its hashes.
+/// Noise cells shared by the steps of neighboring rays that leave the [GroundTable]. Most
+/// steps are far shorter than a cell of the low-frequency ground, so they can skip its hashes.
 #[derive(Default)]
 struct RayNoise {
     undulation: Fbm2Batch<3>,
     ridge: Fbm2Batch<4>,
-    ripple: Fbm2Batch<{ WaveFrame::RIPPLE_OCTAVES }>,
+    ripple: RippleNoise,
+}
+
+type RippleNoise = Fbm2Batch<{ WaveFrame::RIPPLE_OCTAVES }>;
+
+impl RayNoise {
+    #[inline]
+    fn ground_height(&mut self, xz: [Vec4; 2]) -> Vec4 {
+        ground_profile(xz, |p| self.undulation.sample(p), |p| self.ridge.sample(p))
+    }
 }
 
 /// [WaveFrame::swell] at four points in lanes.
@@ -156,26 +238,9 @@ impl SnowShoreMacroScene {
 }
 
 impl ShoreFrame<'_> {
-    /// Ground height profile: gently sloping snow-dusted shore on x < 0, wet sand near x = 0, water on x > 0.
+    /// The distance from points above ground of height `gh`.
     #[inline]
-    fn ground_height(&self, [x, z]: [Vec4; 2], noise: &mut RayNoise) -> Vec4 {
-        let slope = -0.11 * x;
-        let undul = (noise.undulation.sample([x * 0.28, z * 0.28]) - 0.5) * 0.38;
-        const PEAKS: Vec4 = Vec4::splat(16.0);
-        let distant_peaks = if z.cmpgt(PEAKS).any() {
-            let ridge = noise.ridge.sample([x * 0.045 + 4.2, z * 0.045 + -1.7]);
-            // smoothstep(16.0, 48.0, z) in lanes, exactly zero in front of the peaks
-            let t = ((z - 16.0) / (48.0 - 16.0)).clamp(Vec4::ZERO, Vec4::ONE);
-            t * t * (3.0 - 2.0 * t) * ridge * 11.5
-        } else {
-            Vec4::ZERO
-        };
-        slope + undul + distant_peaks
-    }
-
-    #[inline]
-    fn eval_sdf(&self, [x, y, z]: [Vec4; 3], noise: &mut RayNoise) -> SdfBatch {
-        let gh = self.ground_height([x, z], noise);
+    fn eval_sdf(&self, [x, y, z]: [Vec4; 3], gh: Vec4, ripple: &mut RippleNoise) -> SdfBatch {
         let d_ground = (y - gh) * 0.65;
         const SNOW_LINE: Vec4 = Vec4::splat(0.22);
         let snow = y.cmpgt(SNOW_LINE).bitmask();
@@ -212,7 +277,7 @@ impl ShoreFrame<'_> {
                 .cmple(water_distance(swell + self.waves.max_ripple()))
                 .all()
             {
-                let ripple = noise.ripple.sample(self.waves.ripple_coord([x, z]));
+                let ripple = ripple.sample(self.waves.ripple_coord([x, z]));
                 let water = water_distance(swell + self.waves.ripple(ripple));
                 let wet = !dist.cmple(water);
                 dist = Vec4::select(wet, water, dist);
@@ -268,9 +333,20 @@ impl SceneFrame for ShoreFrame<'_> {
     fn trace_batch(&self, rays: &[Ray], hits: &mut [Option<Hit>]) {
         // Shallow rays can spend hundreds of short steps skimming a wave
         // before reaching a distant ridge. Early exit still handles close hits.
-        sphere_trace_batch(rays, hits, 0.08, 95.0, 1024, 1.5e-3, |p, noise| {
-            self.eval_sdf(p, noise)
-        });
+        const STEPS: u32 = 1024;
+        const EPSILON: f32 = 1.5e-3;
+        if rays.iter().all(GroundTable::covers) {
+            let ground: &GroundTable = &GROUND;
+            sphere_trace_batch(rays, hits, NEAR, FAR, STEPS, EPSILON, |p, ripple| {
+                self.eval_sdf(p, ground.height([p[0], p[2]]), ripple)
+            });
+        } else {
+            sphere_trace_batch(rays, hits, NEAR, FAR, STEPS, EPSILON, |p, noise| {
+                let noise: &mut RayNoise = noise;
+                let gh = noise.ground_height([p[0], p[2]]);
+                self.eval_sdf(p, gh, &mut noise.ripple)
+            });
+        }
     }
 
     fn shade_pair(&self, ray: &Ray, hit: Option<&Hit>) -> (Vec3, f32) {
@@ -382,7 +458,7 @@ mod tests {
             for ix in -16..=8 {
                 let x = ix as f32 * 0.2;
                 for z in [
-                    3.9, 4.1, 4.4, 5.2, 5.95, 6.4, 7.0, 7.6, 8.2, 8.65, 8.9, 18.0, 45.0,
+                    3.9, 4.1, 4.4, 5.2, 5.95, 6.4, 7.0, 7.6, 8.2, 8.65, 8.9, 16.1, 18.0, 45.0,
                 ] {
                     let xz = Vec2::new(x, z);
                     let ground = ground_height(xz);
@@ -396,12 +472,16 @@ mod tests {
             for stride in [1, 7, 400] {
                 for i in 0..points.len() {
                     let lanes = [0, 1, 2, 3].map(|lane| (i + lane * stride) % points.len());
-                    let actual = frame.eval_sdf(lanes_of(lanes.map(|i| points[i])), &mut noise);
-                    for (lane, i) in lanes.into_iter().enumerate() {
-                        let (p, expected) = (points[i], expected[i]);
-                        let dist = actual.dist[lane];
-                        assert_eq!(actual.surface_id[lane], expected.surface_id, "{p} at {t}");
-                        assert_eq!(dist.to_bits(), expected.dist.to_bits(), "{p} at {t}");
+                    let p = lanes_of(lanes.map(|i| points[i]));
+                    let xz = [p[0], p[2]];
+                    for gh in [GROUND.height(xz), noise.ground_height(xz)] {
+                        let actual = frame.eval_sdf(p, gh, &mut noise.ripple);
+                        for (lane, i) in lanes.into_iter().enumerate() {
+                            let (p, expected) = (points[i], expected[i]);
+                            let dist = actual.dist[lane];
+                            assert_eq!(actual.surface_id[lane], expected.surface_id, "{p} at {t}");
+                            assert_eq!(dist.to_bits(), expected.dist.to_bits(), "{p} at {t}");
+                        }
                     }
                 }
             }
@@ -430,6 +510,83 @@ mod tests {
         }
     }
 
+    // The hits of a batch must be those of single rays without tables, culling, memos or lanes.
+    fn assert_plain_hits(scene: &SnowShoreMacroScene, rays: &[Ray], t: f32) -> Vec<Option<Hit>> {
+        let mut hits = vec![None; rays.len()];
+        scene.frame(t).trace_batch(rays, &mut hits);
+        for (ray, hit) in rays.iter().zip(&hits) {
+            let expected = sphere_trace(ray, 0.08, 95.0, 1024, 1.5e-3, |p| unculled(scene, p, t));
+            let bits = |hit: &Hit| (hit.t.to_bits(), hit.normal, hit.surface_id);
+            assert_eq!(
+                hit.as_ref().map(bits),
+                expected.as_ref().map(bits),
+                "{ray:?}"
+            );
+        }
+        hits
+    }
+
+    #[test]
+    fn rays_that_leave_the_ground_table_hit_the_same_ground() {
+        let scene = SnowShoreMacroScene::new();
+        let (min, max) = (GroundTable::MIN, GroundTable::MAX);
+        let (mut inside, mut all) = (Vec::new(), Vec::new());
+        for i in 0..32 {
+            let place = min + (max - min) * (0.1 + 0.25 * (i / 8) as f32);
+            // Next to the edge, and farther away than the spare cells reach.
+            let beyond = [-9.0, -0.001, 0.001, 9.0][i % 4];
+            for (edge, outward) in [
+                (Vec2::new(min.x, place.y), Vec2::NEG_X),
+                (Vec2::new(max.x, place.y), Vec2::X),
+                (Vec2::new(place.x, min.y), Vec2::NEG_Y),
+                (Vec2::new(place.x, max.y), Vec2::Y),
+            ] {
+                let end = edge + outward * beyond;
+                let end = Vec3::new(end.x, 1.0 + (i % 8) as f32, end.y);
+                let dir = Vec3::new(outward.x, -0.05, outward.y).normalize();
+                // The last or the first step of the ray is at the end.
+                let leaving = Ray {
+                    origin: end - dir * FAR,
+                    dir,
+                };
+                let dir = Vec3::new(-outward.x, -0.05, -outward.y).normalize();
+                let entering = Ray {
+                    origin: end - dir * NEAR,
+                    dir,
+                };
+                for ray in [leaving, entering] {
+                    assert_eq!(GroundTable::covers(&ray), beyond < 0.0, "{ray:?}");
+                    all.push(ray);
+                    if beyond < 0.0 {
+                        inside.push(ray);
+                    }
+                }
+            }
+        }
+        // One ray outside sends its whole batch along the other path.
+        for rays in [&inside, &all] {
+            let hits = assert_plain_hits(&scene, rays, 2.5);
+            let met = hits.iter().flatten().count();
+            assert!(met > rays.len() / 2, "{met} of {}", rays.len());
+        }
+        let lost = Ray {
+            origin: Vec3::NAN,
+            dir: Vec3::Z,
+        };
+        assert!(!GroundTable::covers(&lost));
+    }
+
+    #[test]
+    fn the_ground_table_covers_the_built_in_camera() {
+        let scene = SnowShoreMacroScene::new();
+        for t in [0.0, 30.0, 50.0] {
+            for (x, y) in [(0, 0), (2559, 0), (0, 1079), (2559, 1079), (1280, 540)] {
+                let ray = scene.camera(t).ray(x, y, 2560, 1080, (0.5, 0.5));
+                assert!(GroundTable::covers(&ray), "{x},{y} at {t}");
+            }
+        }
+    }
+
     #[test]
     fn grazing_rays_reach_the_surface_beyond_the_first_wave() {
         let scene = SnowShoreMacroScene::new();
@@ -441,18 +598,10 @@ mod tests {
                 scene.trace_primary(&ray, 0.0).is_some(),
                 "sky gap at {x},{y}"
             );
-            // A batch has the hits of single rays without culling, memos or lanes.
             let rays: Vec<_> = (x - 11..x + 12)
                 .map(|x| camera.ray(x, y, 640, 360, (0.5, 0.5)))
                 .collect();
-            let mut hits = vec![None; rays.len()];
-            scene.frame(0.0).trace_batch(&rays, &mut hits);
-            for (ray, hit) in rays.iter().zip(hits) {
-                let sdf = |p| unculled(&scene, p, 0.0);
-                let expected = sphere_trace(ray, 0.08, 95.0, 1024, 1.5e-3, sdf);
-                let bits = |hit: Hit| (hit.t.to_bits(), hit.normal, hit.surface_id);
-                assert_eq!(hit.map(bits), expected.map(bits), "{ray:?}");
-            }
+            assert_plain_hits(&scene, &rays, 0.0);
         }
     }
 }
