@@ -30,6 +30,21 @@ Without a driver, omit `SYMPLECT3D_REQUIRE_GPU=1`. The dispatch and buffer limit
 
 On a shared machine, limit the load with `CARGO_BUILD_JOBS=2` and `RAYON_NUM_THREADS=2`.
 
+### What runs automatically
+
+GitHub Actions runs `.github/workflows/checks.yml` on every pull request and on `main`.
+
+| Check | Automated on | Still needed locally |
+| --- | --- | --- |
+| Tests with default features | Linux with Rust 1.85.0 and stable, macOS and Windows with stable | |
+| Formatting, Clippy and rustdoc, with and without `wgpu` | Linux with Rust 1.85.0 and stable | |
+| Python script tests | Linux with Python 3.10 | |
+| GPU kernels | Compiled on Linux, never run | `SYMPLECT3D_REQUIRE_GPU=1 cargo test --features wgpu` if you change GPU code or the CPU code it repeats |
+| Smoke renders | No | If a change can affect an image |
+| Performance | No | If a change is meant to affect speed |
+
+A green run says nothing about real GPUs, image quality or speed. Report those results in the pull request.
+
 ## Smoke renders
 
 Render both scenes and check each pair. Output goes to `out/`, which Git ignores.

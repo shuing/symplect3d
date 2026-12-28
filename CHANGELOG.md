@@ -4,6 +4,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+### Added
+
+- GitHub Actions checks every pull request and `main`: tests on Linux, macOS and Windows, formatting, Clippy and rustdoc with Rust 1.85.0 and stable, and the Python script tests. GPU code is compiled but not run.
+
 ## [0.1.2] - 2026-12-28
 
 Syncs the verified local sprint commits 560bfee, 4eb3ca2, a4df976, df98e10, 1f55880, 395f854 and a9afe8b onto v0.1.1, which merged pull requests #6, #7, #9, #10, #11, #12, #15, #17 and #18. Both built-in scenes still match v0.1.1 byte for byte.
