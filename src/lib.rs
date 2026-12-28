@@ -29,6 +29,7 @@ pub mod cloth;
 pub mod color;
 pub mod field;
 pub mod film;
+pub mod fluid;
 #[cfg(feature = "wgpu")]
 pub mod gpu;
 pub mod leaf;
