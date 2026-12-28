@@ -4,6 +4,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-28
+
 ### Added
 
 - `cloth::Cloth` simulates woven sheets with extended position-based dynamics (XPBD). `cloth::Fabric` has presets for silk, linen, cotton and wool in SI units, and `Fabric::wet` soaks any of them. Air velocity and colliders are closures, so wind fields and scene SDFs fit directly. Vertices can be pinned or moved.
