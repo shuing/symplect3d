@@ -2,6 +2,7 @@
 //! and 0 chroma offset neutral grey Clay, with 1-frame hard-cut timeline support.
 
 use std::io::{self, ErrorKind, Write};
+use std::num::NonZeroU32;
 use std::path::Path;
 
 use glam::{DVec3, Vec3};
@@ -175,6 +176,92 @@ pub struct RenderConfig {
     pub samples: u32,
 }
 
+/// Limit of the precision of f32 sample indices.
+const MAX_SAMPLES: u32 = 1 << 24;
+
+/// Part of a frame in pixels, counted from the upper left corner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Region {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Optional parts of a render. The default renders the whole frame at one moment.
+#[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
+pub struct RenderOptions {
+    /// Render only this part of the frame. The buffers and [DualRenderOutput::geometry_hash]
+    /// are those of the region. Each pixel has the bits that it has in the whole frame.
+    /// [RenderConfig::width] and [RenderConfig::height] still describe the whole frame and
+    /// must be within its size limits.
+    pub region: Option<Region>,
+    /// Motion blur. The shutter stays open for `1 / part` of the frame interval, from the
+    /// time of the frame on. 1 is a shutter of 360 degrees and 2 one of 180 degrees.
+    ///
+    /// Every sample of a pixel sees its own moment. With `k = samples * part`, the renderer
+    /// calls [Scene::prepare_frame] once per sample `s`, with frame `frame * k + s` at
+    /// `fps * k` frames per second, and traces and shades that sample with the result.
+    /// Sample 0 gets the [RenderConfig] of the render itself, so 1 sample per pixel gives
+    /// the picture without blur, and [DualRenderOutput::geometry_hash] is that of the
+    /// picture without blur at any sample count. Both numbers must fit `u32`.
+    ///
+    /// Limits:
+    /// - A moving shape shows as up to `samples` sharp copies, not as a continuous smear.
+    ///   The copies separate when the shape moves further than about `samples` times its
+    ///   size during the exposure.
+    /// - All `samples` prepared frames exist at once, so the time and the memory of
+    ///   preparation grow with the sample count.
+    /// - A scene that uses [RenderConfig::frame] as an index into stored states gets other
+    ///   numbers here. It has to take its moment from [RenderConfig::time_sec].
+    /// - The camera stands still at the time of the frame.
+    /// - The moments have the precision of [RenderConfig::time_sec], an `f32`.
+    pub shutter: Option<NonZeroU32>,
+}
+
+impl RenderOptions {
+    /// Sets [Self::region].
+    pub fn region(mut self, region: Region) -> Self {
+        self.region = Some(region);
+        self
+    }
+
+    /// Sets [Self::shutter].
+    pub fn shutter(mut self, part: NonZeroU32) -> Self {
+        self.shutter = Some(part);
+        self
+    }
+
+    /// Checks `cfg` and the options that depend on it, without a scene. [try_render_with]
+    /// does the same before it does anything else.
+    pub fn validate(&self, cfg: &RenderConfig) -> io::Result<()> {
+        cfg.validate()?;
+        if let Some(r) = self.region {
+            let fits = |start: u32, size: u32, full: u32| {
+                size > 0 && start.checked_add(size).is_some_and(|end| end <= full)
+            };
+            if !fits(r.x, r.width, cfg.width) || !fits(r.y, r.height, cfg.height) {
+                return Err(invalid("region is empty or reaches beyond the frame"));
+            }
+        }
+        if let Some(part) = self.shutter {
+            // The largest frame number and rate that the moments of the samples need.
+            let fits = cfg.samples.checked_mul(part.get()).is_some_and(|k| {
+                let last = cfg.frame.checked_mul(k);
+                let last = last.and_then(|first| first.checked_add(cfg.samples - 1));
+                last.is_some() && cfg.fps.checked_mul(k).is_some()
+            });
+            if !fits {
+                return Err(invalid(
+                    "frame or fps times samples and shutter part exceeds u32",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 fn invalid(msg: &'static str) -> io::Error {
     io::Error::new(ErrorKind::InvalidInput, msg)
 }
@@ -198,7 +285,7 @@ impl RenderConfig {
         if self.fps == 0 {
             return Err(invalid("fps must be positive"));
         }
-        if !(1..=1 << 24).contains(&self.samples) {
+        if !(1..=MAX_SAMPLES).contains(&self.samples) {
             return Err(invalid("samples must be between 1 and 16777216"));
         }
         Ok(())
@@ -209,24 +296,58 @@ impl RenderConfig {
     }
 }
 
+/// One camera sample of a render.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SampleId {
+    /// Column of the pixel in the full frame of [RenderConfig::width] pixels.
+    pub x: u32,
+    /// Row of the pixel in the full frame of [RenderConfig::height] pixels.
+    pub y: u32,
+    /// Number of the sample in its pixel, from 0 to `samples - 1`. See [sample_offset].
+    pub sample: u32,
+}
+
 /// Geometry and shading at a single instant, shared by all rows of a render.
 /// A frame can borrow its [Scene] and own computed state such as displaced vertices.
 /// The results must not depend on the order of the rays or on how they are batched.
+///
+/// The renderer calls [Self::trace_samples] and [Self::shade_sample], which by default drop
+/// the [SampleId] and call [Self::trace_batch] and [Self::shade_pair].
+///
+/// The current renderer shades the samples of a pixel one after another, in the order of
+/// [SampleId::sample], on one thread. It may trace them in separate batches. A frame may use
+/// this to cache work, for example in a thread local keyed by the pixel, but its results
+/// must be the same without it.
 pub trait SceneFrame: Sync {
     /// Intersect one primary ray.
     fn trace_primary(&self, ray: &Ray) -> Option<Hit>;
 
     /// Intersect consecutive samples of a row and write the hit of `rays[i]` to `hits[i]`.
-    /// The renderer calls this once for every sample. It passes slices of equal length, with
-    /// `hits` full of misses. Override it to share work between neighboring rays.
+    /// The default [Self::trace_samples] passes every sample here once, in slices of equal
+    /// length with `hits` full of misses. Override it to share work between neighboring rays.
     fn trace_batch(&self, rays: &[Ray], hits: &mut [Option<Hit>]) {
         for (ray, hit) in rays.iter().zip(hits) {
             *hit = self.trace_primary(ray);
         }
     }
 
+    /// Like [Self::trace_batch], with `ids[i]` naming the sample of `rays[i]`. The renderer
+    /// calls this once for every sample, with three slices of equal length and `hits` full
+    /// of misses.
+    fn trace_samples(&self, rays: &[Ray], ids: &[SampleId], hits: &mut [Option<Hit>]) {
+        let _ = ids;
+        self.trace_batch(rays, hits);
+    }
+
     /// Shade the same hit or miss for Beauty and Clay.
     fn shade_pair(&self, ray: &Ray, hit: Option<&Hit>) -> (Vec3, f32);
+
+    /// Like [Self::shade_pair], with the sample that the ray belongs to. The renderer calls
+    /// this once for every sample.
+    fn shade_sample(&self, ray: &Ray, hit: Option<&Hit>, id: SampleId) -> (Vec3, f32) {
+        let _ = id;
+        self.shade_pair(ray, hit)
+    }
 }
 
 struct DirectFrame<'a, S: ?Sized> {
@@ -244,6 +365,67 @@ impl<S: Scene + ?Sized> SceneFrame for DirectFrame<'_, S> {
     }
 }
 
+/// One prepared frame per sample, each at its own moment of the exposure.
+struct Exposure<'a> {
+    moments: Vec<Box<dyn SceneFrame + 'a>>,
+}
+
+impl<'a> Exposure<'a> {
+    /// Prepares the moments of [RenderOptions::shutter] after `first`, the frame of sample 0.
+    fn prepare<S: Scene + ?Sized>(
+        scene: &'a S,
+        cfg: RenderConfig,
+        part: NonZeroU32,
+        first: Box<dyn SceneFrame + 'a>,
+    ) -> io::Result<Self> {
+        // [RenderOptions::validate] has checked that these numbers fit.
+        let k = cfg.samples * part.get();
+        let mut moments = vec![first];
+        for s in 1..cfg.samples {
+            moments.push(scene.prepare_frame(RenderConfig {
+                frame: cfg.frame * k + s,
+                fps: cfg.fps * k,
+                ..cfg
+            })?);
+        }
+        Ok(Self { moments })
+    }
+}
+
+impl SceneFrame for Exposure<'_> {
+    fn trace_primary(&self, ray: &Ray) -> Option<Hit> {
+        self.moments[0].trace_primary(ray)
+    }
+
+    fn trace_samples(&self, rays: &[Ray], ids: &[SampleId], hits: &mut [Option<Hit>]) {
+        let step = self.moments.len();
+        let (mut own_rays, mut own_ids, mut own_hits) = (Vec::new(), Vec::new(), Vec::new());
+        // The renderer passes consecutive samples, so every `step`-th ray belongs to the
+        // same moment. Each moment can still share work between those rays.
+        for first in 0..rays.len().min(step) {
+            own_rays.clear();
+            own_rays.extend(rays[first..].iter().step_by(step));
+            own_ids.clear();
+            own_ids.extend(ids[first..].iter().step_by(step));
+            own_hits.clear();
+            own_hits.resize(own_rays.len(), None);
+            let moment = &self.moments[ids[first].sample as usize];
+            moment.trace_samples(&own_rays, &own_ids, &mut own_hits);
+            for (hit, own) in hits[first..].iter_mut().step_by(step).zip(&own_hits) {
+                *hit = *own;
+            }
+        }
+    }
+
+    fn shade_pair(&self, ray: &Ray, hit: Option<&Hit>) -> (Vec3, f32) {
+        self.moments[0].shade_pair(ray, hit)
+    }
+
+    fn shade_sample(&self, ray: &Ray, hit: Option<&Hit>, id: SampleId) -> (Vec3, f32) {
+        self.moments[id.sample as usize].shade_sample(ray, hit, id)
+    }
+}
+
 /// Trait implemented by every procedural 3D scene in symplect3d.
 ///
 /// The split between `trace_primary` and `shade_pair` enforces
@@ -254,7 +436,8 @@ pub trait Scene: Send + Sync {
     fn description(&self) -> &'static str;
     fn camera(&self, time_sec: f32) -> Camera;
 
-    /// Called once by [try_render_dual] after validation, before dispatching rows.
+    /// Called once by [try_render_dual] after validation, before dispatching rows, and once
+    /// per sample with [RenderOptions::shutter].
     /// Override to compute state shared by primary rays and shading. The default
     /// calls [Self::trace_primary] and [Self::shade_pair] at [RenderConfig::time_sec].
     /// Each render owns its frame, so the same scene can render several times
@@ -284,9 +467,19 @@ pub trait Scene: Send + Sync {
     }
 }
 
-/// Deterministic subpixel offsets. Preserve the center and the balanced 2×2 grid
-/// for 1 and 4 spp. All other counts use a base-2/base-3 Halton sequence.
-fn sample_offset(s: u32, spp: u32) -> (f32, f32) {
+/// Position inside its pixel of camera sample `sample` of `samples`, in pixels from the upper
+/// left corner, each in `[0, 1)`. These are the offsets that [try_render_dual] passes to
+/// [Camera::ray]: the center for 1 sample, a 2×2 grid for 4 and a base-2/base-3 Halton
+/// sequence for all other counts.
+///
+/// Returns `None` if `samples` is not between 1 and 16777216, the range of
+/// [RenderConfig::validate], or if `sample` is not below `samples`.
+pub fn sample_offset(sample: u32, samples: u32) -> Option<(f32, f32)> {
+    (samples <= MAX_SAMPLES && sample < samples).then(|| subpixel(sample, samples))
+}
+
+/// [sample_offset] for numbers known to be in range.
+fn subpixel(s: u32, spp: u32) -> (f32, f32) {
     match spp {
         1 => (0.5, 0.5),
         4 => (0.25 + 0.5 * (s % 2) as f32, 0.25 + 0.5 * (s / 2) as f32),
@@ -326,17 +519,35 @@ pub fn try_render_dual<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
     backend: &B,
     cfg: RenderConfig,
 ) -> io::Result<DualRenderOutput> {
-    cfg.validate()?;
-    let frame = scene.prepare_frame(cfg)?;
+    try_render_with(scene, backend, cfg, RenderOptions::default())
+}
+
+/// Like [try_render_dual], with [RenderOptions]. Invalid options return
+/// [ErrorKind::InvalidInput] before the scene is called.
+pub fn try_render_with<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
+    scene: &S,
+    backend: &B,
+    cfg: RenderConfig,
+    options: RenderOptions,
+) -> io::Result<DualRenderOutput> {
+    options.validate(&cfg)?;
+    let region = options.region.unwrap_or(Region {
+        x: 0,
+        y: 0,
+        width: cfg.width,
+        height: cfg.height,
+    });
+    let mut frame = scene.prepare_frame(cfg)?;
+    if let Some(part) = options.shutter.filter(|_| cfg.samples > 1) {
+        frame = Box::new(Exposure::prepare(scene, cfg, part, frame)?);
+    }
     let cam = scene.camera(cfg.time_sec());
-    let offsets: Vec<_> = (0..cfg.samples)
-        .map(|s| sample_offset(s, cfg.samples))
-        .collect();
+    let offsets: Vec<_> = (0..cfg.samples).map(|s| subpixel(s, cfg.samples)).collect();
     let inv_spp = 1.0 / f64::from(cfg.samples);
-    let w = cfg.width as usize;
-    let mut beauty = ImageBuffer::try_new(cfg.width, cfg.height)?;
-    let mut clay = ImageBuffer::try_new(cfg.width, cfg.height)?;
-    let mut geometry = vec![PixelGeometry::default(); w * cfg.height as usize];
+    let w = region.width as usize;
+    let mut beauty = ImageBuffer::try_new(region.width, region.height)?;
+    let mut clay = ImageBuffer::try_new(region.width, region.height)?;
+    let mut geometry = vec![PixelGeometry::default(); w * region.height as usize];
 
     let mut rows: Vec<_> = beauty
         .rgb
@@ -345,21 +556,31 @@ pub fn try_render_dual<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
         .zip(geometry.chunks_exact_mut(w))
         .collect();
     backend.try_for_each_mut(&mut rows, |y, ((beauty_row, clay_row), geo_row)| {
-        let py = y as u32;
-        let mut samples = (0..cfg.width).flat_map(|px| offsets.iter().map(move |&s| (px, s)));
+        // Rays, ids and dither use the pixel numbers of the whole frame.
+        let py = region.y + y as u32;
+        let mut samples = (region.x..region.x + region.width)
+            .flat_map(|px| (0..).zip(&offsets).map(move |(s, &o)| (px, s, o)));
         let mut rays = Vec::with_capacity(BATCH);
+        let mut ids = Vec::with_capacity(BATCH);
         let mut hits = [None; BATCH];
         let mut next = 0;
         for (x, geo) in geo_row.iter_mut().enumerate() {
-            let px = x as u32;
+            let px = region.x + x as u32;
             // A long run of bright, finite f32 samples must not overflow the average.
             let mut beauty_acc = DVec3::ZERO;
             let mut clay_acc = 0.0f64;
             for s in 0..offsets.len() {
                 if next == rays.len() {
-                    let batch = samples.by_ref().take(BATCH);
                     rays.clear();
-                    rays.extend(batch.map(|(px, s)| cam.ray(px, py, cfg.width, cfg.height, s)));
+                    ids.clear();
+                    for (px, sample, offset) in samples.by_ref().take(BATCH) {
+                        rays.push(cam.ray(px, py, cfg.width, cfg.height, offset));
+                        ids.push(SampleId {
+                            x: px,
+                            y: py,
+                            sample,
+                        });
+                    }
                     if !rays.iter().all(Ray::is_finite) {
                         return Err(io::Error::new(
                             ErrorKind::InvalidData,
@@ -367,10 +588,10 @@ pub fn try_render_dual<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
                         ));
                     }
                     hits.fill(None);
-                    frame.trace_batch(&rays, &mut hits[..rays.len()]);
+                    frame.trace_samples(&rays, &ids, &mut hits[..rays.len()]);
                     next = 0;
                 }
-                let (ray, hit) = (rays[next], hits[next]);
+                let (ray, id, hit) = (rays[next], ids[next], hits[next]);
                 next += 1;
                 if let Some(h) = hit {
                     if !h.t.is_finite()
@@ -390,7 +611,7 @@ pub fn try_render_dual<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
                         };
                     }
                 }
-                let (rgb, luma) = frame.shade_pair(&ray, hit.as_ref());
+                let (rgb, luma) = frame.shade_sample(&ray, hit.as_ref(), id);
                 beauty_acc += rgb.as_dvec3();
                 clay_acc += f64::from(luma);
             }
@@ -492,18 +713,27 @@ mod tests {
     #[test]
     fn halton_offsets_stay_inside_the_pixel_and_do_not_repeat() {
         use std::collections::HashSet;
-        assert_eq!(sample_offset(0, 1), (0.5, 0.5));
+        assert_eq!(sample_offset(0, 1), Some((0.5, 0.5)));
         for spp in [2, 3, 4, 5, 7, 13, 64, 1025] {
             let mut offsets = HashSet::new();
             for i in 0..spp {
-                let (x, y) = sample_offset(i, spp);
+                let (x, y) = sample_offset(i, spp).unwrap();
                 assert!((0.0..1.0).contains(&x) && (0.0..1.0).contains(&y));
                 assert!(offsets.insert((x.to_bits(), y.to_bits())));
-                assert_eq!(sample_offset(i, spp), (x, y));
+                assert_eq!(sample_offset(i, spp), Some((x, y)));
             }
         }
-        let (x, y) = sample_offset((1 << 24) - 1, 1 << 24);
+        let (x, y) = sample_offset((1 << 24) - 1, 1 << 24).unwrap();
         assert!((0.0..1.0).contains(&x) && (0.0..1.0).contains(&y));
+        for (i, spp) in [
+            (0, 0),
+            (1, 1),
+            (4, 4),
+            (u32::MAX, u32::MAX),
+            (0, (1 << 24) + 1),
+        ] {
+            assert_eq!(sample_offset(i, spp), None, "{i} of {spp}");
+        }
     }
 
     #[test]
