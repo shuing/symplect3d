@@ -104,7 +104,7 @@ Windows（x86-64）仅在 GitHub Actions 上运行过自动测试。尚未在 Li
 | `sobel_gradient_correlation` | `0.905393` | `0.490933` |
 | `beauty_mean_luma` | `202.609` | `172.217` |
 | `clay_mean_luma` | `124.997` | `137.001` |
-| `beauty_clipped_white_pct` | `0.0000%` | `0.0000%` |
+| `beauty_clipped_white_pct` | `0.0000%` | `0.7622%` |
 | `geometry_hash` | `d3ae9c45d33a497d` | `a1bea83164558379` |
 | `engine_matches_images` | `true` | `true` |
 | Rust + OpenCV | **PASS** | **PASS** |
@@ -171,7 +171,7 @@ python3 scripts/qa_diagnostics.py \
 
 输入需为分辨率相同的两张 RGB8 图像。指定 `--qa-json` 时，脚本会比对分辨率与两张图像解码后 RGB 数据的 CRC32，报告与图片不匹配时判定失败。省略报告时，`pass` 只检查 Clay 是否为中性灰，几何字段为 `null`。退出码 `0` 表示通过，`1` 表示 QA 失败，`2` 表示输入或读写错误。旧报告若缺少两个 CRC32 字段，请重新生成。
 
-Canny 重合率表示距 Beauty 边缘 1 px 以内的 Clay 边缘比例。Sobel 值为梯度幅值的皮尔逊相关系数。两项均受着色影响，无定义时返回 `null`。平均亮度按 Rec.709 权重计算编码后的像素值，纯白溢出率统计三个通道均为 255 的像素。
+Canny 重合率表示距 Beauty 边缘 1 px 以内的 Clay 边缘比例。Sobel 值为梯度幅值的皮尔逊相关系数。两项均受着色影响，无定义时返回 `null`。平均亮度按 Rec.709 权重计算编码后的像素值，纯白溢出率统计三个通道均不低于 250 的像素。色调曲线不会使三个通道同时达到 255，而从 250 起高光细节已经丢失。
 
 | `--diag-out` | 诊断图说明 |
 | --- | --- |

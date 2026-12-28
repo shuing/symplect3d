@@ -39,7 +39,7 @@
 
 以 symplect3d 为基础制作的 8 个示例。绘制、判断可见物体、写出文件和检查由引擎完成；而质感与运动大多是为各个示例单独编写的，**这些源代码不在本仓库中**。
 
-全部 10 个示例以及[交给 AI 智能体的委托文](prompts/README.zh-CN.md)均已公开，并附有可以自己尝试的模板。
+全部 10 个示例以及[交给 AI 智能体的请求文](prompts/README.zh-CN.md)均已公开，并附有可以自己尝试的模板。
 
 ## 一张画面是怎样完成的
 
@@ -58,7 +58,7 @@
 6. **光** — 加入材质、太阳、天空和阴影。过亮的部分此时仍被截成白色。
 7. **Beauty** — 把亮度平滑地收进屏幕能显示的范围，画面完成。
 
-画面与运动由项目所有者和 AI 智能体想象并构建而成。据所有者说明，最初的委托交给了 GrokBot，由 Codex 的 GPT-6.3-Astra 负责实现；随后 Astra 与 Claude Opus 很快把它改写成适合 GrokBot 虚拟机环境的内容，实现工作由此推进。详情见[最初的委托文](prompts/origin/README.zh-CN.md)。
+画面与运动由项目所有者和 AI 智能体想象并构建而成。据所有者说明，最初的请求交给了 GrokBot，由 Codex 的 GPT-6.3-Astra 负责实现；随后 Astra 与 Claude Opus 很快把它改写成适合 GrokBot 虚拟机环境的内容，实现工作由此推进。详情见[最初的请求文](prompts/origin/README.zh-CN.md)。
 
 ## 画面背后的思路
 
@@ -182,7 +182,7 @@ cargo run --release -- render --scene pole --samples 4 --out out/pole
   <img src="docs/images/work-breaker-clay.jpg" width="49%" alt="同一帧水花与岩石的灰色 Clay。">
 </p>
 
-拍打岩石的海浪，同一帧的 Beauty 与 Clay。所有者的作品（用 GrokBot 制作，委托文没有保留下来）。
+拍打岩石的海浪，同一帧的 Beauty 与 Clay。所有者的作品（用 GrokBot 制作，请求文没有保留下来）。
 
 ## 目前还做不到的事
 

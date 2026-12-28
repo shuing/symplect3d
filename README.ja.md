@@ -182,7 +182,7 @@ cargo run --release -- render --scene pole --samples 4 --out out/pole
   <img src="docs/images/work-breaker-clay.jpg" width="49%" alt="同じフレームの波しぶきと岩を灰色で描いた Clay。">
 </p>
 
-岩に砕ける波。同じフレームの Beauty と Clay です。オーナーの作品（GrokBot で制作。依頼文は残っていない）。
+岩に砕ける波。同じフレームの Beauty と Clay です。オーナーが GrokBot で制作した作品で、依頼文は残っていません。
 
 ## まだできないこと
 
