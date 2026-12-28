@@ -1,6 +1,7 @@
 //! Renders a shallow pool as Beauty and Clay: rocks and two posts below wavy clear water
 //! that runs out on a sand bank, with the caustics on the floor. The water surface is the
 //! primary hit, and both passes follow the same refracted and mirrored rays beyond it.
+//! With `DIR`, a third image, `clay_behind.png`, is the Clay of what the refracted ray meets.
 //! Prints the timings and the QA report.
 //!
 //! ```bash
@@ -19,7 +20,9 @@ use symplect3d::math::portable::{cos, sin};
 use symplect3d::math::{fbm2, fbm3, smoothstep, Aabb, Ray};
 use symplect3d::qa::QaReport;
 use symplect3d::refraction::ClearMedium;
-use symplect3d::render::{try_render_dual, RenderConfig, Scene, SceneFrame};
+use symplect3d::render::{
+    try_render_layers, RenderConfig, RenderOptions, SampleId, Scene, SceneFrame,
+};
 use symplect3d::sdf::{
     op_smooth_union, sd_capsule, sd_sphere, soft_shadow, sphere_trace, Hit, SdfSample,
 };
@@ -299,6 +302,18 @@ impl SceneFrame for PoolFrame<'_> {
             Some(hit) => self.in_air(hit, -ray.dir),
         }
     }
+
+    fn shade_clay_behind(&self, ray: &Ray, hit: &Hit, _: SampleId) -> Option<f32> {
+        if hit.surface_id != SURFACE {
+            return None;
+        }
+        // The Clay below the water alone, without the mirror and the Fresnel weight.
+        let dir = WATER.split(ray.dir, hit.normal).refracted?;
+        Some(
+            self.below_water(&Ray::new(hit.position + dir * 1e-3, dir))
+                .1,
+        )
+    }
 }
 
 impl Scene for Pool {
@@ -386,7 +401,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let scene = Pool::new();
     let start = Instant::now();
-    let pair = try_render_dual(&scene, &CpuRayonBackend::new(), cfg)?;
+    // The third image costs a second shading below the water, so only with files to write.
+    let mut options = RenderOptions::default();
+    options.clay_behind = out.is_some();
+    let layers = try_render_layers(&scene, &CpuRayonBackend::new(), cfg, options)?;
+    let pair = layers.pair;
     println!(
         "render at {width}x{height}, {samples} spp: {:.1} s",
         start.elapsed().as_secs_f64()
@@ -397,6 +416,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::fs::create_dir_all(&dir)?;
         pair.beauty.save_png(dir.join("beauty.png"))?;
         pair.clay.save_png(dir.join("clay.png"))?;
+        if let Some(behind) = &layers.clay_behind {
+            behind.save_png(dir.join("clay_behind.png"))?;
+        }
         qa.save_json(dir.join("qa.json"))?;
     }
     if qa.pass {
