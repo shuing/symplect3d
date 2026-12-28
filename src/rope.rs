@@ -635,12 +635,13 @@ impl Lay {
         Some(Self { pitch, helices })
     }
 
-    /// Radius of the helix of a strand in m.
+    /// Radius of the helix of a strand in m. Panics outside the lay.
     pub fn radius(&self, strand: usize) -> f32 {
         self.helices[strand][0]
     }
 
-    /// Point of a strand at the distance `s` in m along it from the start.
+    /// Point of a strand at the distance `s` in m along it from the start. Panics outside
+    /// the lay.
     pub fn position(&self, strand: usize, s: f32) -> Vec3 {
         let [radius, phase] = self.helices[strand];
         let around = std::f32::consts::TAU * radius;
