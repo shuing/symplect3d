@@ -195,7 +195,7 @@ impl<'a> Skies<'a> {
             scene.lighting.sun_color,
             Vec3::new(clouds.base_altitude, clouds.top_altitude, clouds.coverage),
         ];
-        (usual.into_iter().all(near) && time_sec < 1e6).then(|| Self {
+        (usual.into_iter().all(near) && time_sec < 1e6).then_some(Self {
             scene,
             time_sec,
             samples: cfg.samples,
