@@ -249,7 +249,15 @@ With 20,000 particles and 20 steps, the CPU and both Mesa 25.0.7 software driver
 | lavapipe (Vulkan) | 3.79 ms | 13.43 ms |
 | llvmpipe (OpenGL) | 3.51 ms | 13.53 ms |
 
-Both drivers use the CPU. Neither fuses or reorders operations on its own, so the safeguard against that is untested. Hardware GPU performance remains unverified. An Apple M3 Pro returned the same hash through Metal with the earlier exact kernels. There the median time per step was 0.49 ms on the GPU, including transfers, and 3.35 ms on one CPU thread (10 runs each, with other jobs running).
+Both drivers use the CPU, and neither fuses or reorders operations on its own. The GPU of an Apple M3 Pro does both through Metal. There, `a * b + c` written with the WGSL operators differed from the CPU for 8,703 of 50,000 inputs, each time with the result of a fused multiply-add. With the operations of `gpu::NATIVE`, none differed. The example returned the bits of the CPU with both kinds of arithmetic. It took this long per step, including transfers (median / minimum of 10 runs, with other jobs running):
+
+| Particles × steps | CPU | Native `f32` | Integers only |
+| --- | --- | --- | --- |
+| 20,000 × 20 | 2.37 / 1.41 ms (1 thread) | 0.27 / 0.26 ms | 0.42 / 0.41 ms |
+| 100,000 × 30 | 4.90 / 3.55 ms (2 threads) | 0.47 / 0.45 ms | 1.25 / 1.25 ms |
+| 1,000,000 × 30 | 21.42 / 17.07 ms (11 threads) | 3.76 / 3.71 ms | 11.40 / 11.37 ms |
+
+GPUs from other vendors remain untested.
 
 `ParticleField::step` computes the time-dependent gust once per step and shares it across particles. For 20,000 particles over 40 steps, median CPU time fell 7.5–8.9% at 1, 2 and 4 threads compared with computing the gust per particle (7 alternating runs per build and thread count). Elapsed times varied with host load.
 
