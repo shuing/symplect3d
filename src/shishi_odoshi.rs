@@ -470,9 +470,10 @@ impl ShishiOdoshi {
         let slack = 1e-9 + 1e-12 * time;
         let mut last = 0.0;
         for s in strikes {
-            if !(s.time >= last - slack && s.time <= time + slack)
-                || ![s.speed, s.mass].iter().all(|v| v.is_finite() && *v >= 0.0)
-            {
+            // Both are false for NaN.
+            let in_order = (last - slack..=time + slack).contains(&s.time);
+            let sound = [s.speed, s.mass].iter().all(|v| v.is_finite() && *v >= 0.0);
+            if !in_order || !sound {
                 return Err("blows must be in order, not later than the state and not negative");
             }
             last = s.time;
