@@ -24,7 +24,7 @@
 | Rust / Cargo | `rustc 1.85.1` / `cargo 1.85.1` |
 | FFmpeg / FFprobe | `ffmpeg 7.1.6` / `ffprobe 7.1.6` |
 | Python / OpenCV / NumPy | `Python 3.13.5` / `OpenCV 5.1.0` (`opencv-python-headless 5.1.0.95`) / `NumPy 2.5.5` |
-| `CARGO_BUILD_JOBS=2 cargo test` | **186 passed, 0 failed** · 136 项库测试 + 29 项集成测试 + 1 项示例测试 + 20 项文档测试 · 编译警告 0 项 |
+| `CARGO_BUILD_JOBS=2 cargo test` | **187 passed, 0 failed** · 136 项库测试 + 30 项集成测试 + 1 项示例测试 + 20 项文档测试 · 编译警告 0 项 |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` (Clippy, rustdoc) |
 | `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py` | **11 passed, 0 failed** |
 | `cargo test --features wgpu --test gpu` | **11 passed, 0 failed** · 在 lavapipe 和 llvmpipe 上运行，未测试真实 GPU |
