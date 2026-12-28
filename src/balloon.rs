@@ -48,7 +48,7 @@ use glam::{DVec3, Vec3};
 
 use crate::backend::ComputeBackend;
 use crate::math::Vec3SoA;
-use crate::sdf::{estimate_normal, SdfSample};
+use crate::sdf::{checked_normal, SdfSample};
 
 /// Density of the water in kg/m³.
 const WATER_DENSITY: f32 = 1000.0;
@@ -389,7 +389,8 @@ impl Balloon {
     /// One shift common to all points then makes their momentum that of the lumped water.
     ///
     /// Fails for a spacing that is not positive, that puts no point inside or that needs
-    /// more than 16777216 grid points.
+    /// more than 16777216 grid points, and where a velocity or the volume of a point is
+    /// out of the range of `f32`.
     pub fn water_points(&self, spacing: f32) -> Result<Vec<WaterPoint>, &'static str> {
         if !spacing.is_finite() || spacing <= 0.0 {
             return Err("water spacing must be finite and positive");
@@ -429,7 +430,7 @@ impl Balloon {
     ///
     /// Meshes of 4,096 triangles or more use the workers of `backend`. The state stays
     /// unchanged if the input is invalid, if more than 1048576 substeps would be needed or
-    /// if a result is not finite.
+    /// if a result, including the pressure and the contact force, is not finite.
     pub fn step_with<B, C>(
         &mut self,
         backend: &B,
@@ -570,6 +571,13 @@ impl Balloon {
             (pressure_impulse / f64::from(time)) as f32
         };
         self.contact_force = (contact_impulse / f64::from(time)).as_vec3();
+        // A very short step can push these out of range while the vertices stay finite.
+        if !(acceleration.is_finite()
+            && self.pressure.is_finite()
+            && self.contact_force.is_finite())
+        {
+            return Err("non-finite balloon update");
+        }
         self.check_lengths()
     }
 
@@ -718,7 +726,8 @@ impl Balloon {
                 if distance >= clearance {
                     continue;
                 }
-                let out = estimate_normal(now[i], 0.5 * clearance.max(1e-5), &collider);
+                let out = checked_normal(now[i], 0.5 * clearance.max(1e-5), &collider)
+                    .ok_or("non-finite balloon contact")?;
                 let depth = clearance - distance;
                 let mut shift = out * depth;
                 if !shift.is_finite() {
@@ -1054,7 +1063,7 @@ fn fill(state: &Released, volume: f64, spacing: f32) -> Result<Vec<WaterPoint>, 
         return Err("water spacing too fine");
     }
     // Where each column crosses the skin: height, winding and velocity.
-    let mut crossings: Vec<Vec<(f64, i32, Vec3)>> = vec![Vec::new(); nx * nz];
+    let mut crossings: Vec<Vec<(f64, i32, DVec3)>> = vec![Vec::new(); nx * nz];
     // Off the middle of the cell, so that columns do not run through mesh vertices.
     let at = |start: f32, i: usize, shift: f64| {
         f64::from(start) + (i as f64 + shift) * f64::from(spacing)
@@ -1093,11 +1102,11 @@ fn fill(state: &Released, volume: f64, spacing: f32) -> Result<Vec<WaterPoint>, 
                 }
                 let sum = weight[0] + weight[1] + weight[2];
                 let mut y = 0.0;
-                let mut velocity = Vec3::ZERO;
+                let mut velocity = DVec3::ZERO;
                 for c in 0..3 {
                     let w = weight[c] / sum;
                     y += p[c].y * w;
-                    velocity += state.velocities[t[c] as usize] * w as f32;
+                    velocity += state.velocities[t[c] as usize].as_dvec3() * w;
                 }
                 let winding = if area > 0.0 { 1 } else { -1 };
                 crossings[k * nx + i].push((y, winding, velocity));
@@ -1120,15 +1129,14 @@ fn fill(state: &Released, volume: f64, spacing: f32) -> Result<Vec<WaterPoint>, 
             while j < ny && at(low.y, j, 0.5) < top {
                 let y = at(low.y, j, 0.5);
                 let s = if top > bottom {
-                    ((y - bottom) / (top - bottom)) as f32
+                    (y - bottom) / (top - bottom)
                 } else {
                     0.5
                 };
-                points.push(WaterPoint {
-                    position: Vec3::new(x as f32, y as f32, z as f32),
-                    velocity: pair[0].2 + (pair[1].2 - pair[0].2) * s,
-                    volume: 0.0,
-                });
+                points.push((
+                    Vec3::new(x as f32, y as f32, z as f32),
+                    pair[0].2 + (pair[1].2 - pair[0].2) * s,
+                ));
                 j += 1;
             }
         }
@@ -1137,19 +1145,31 @@ fn fill(state: &Released, volume: f64, spacing: f32) -> Result<Vec<WaterPoint>, 
         return Err("water spacing too coarse");
     }
     let share = (volume / points.len() as f64) as f32;
+    if !(share > 0.0 && share.is_finite()) {
+        return Err("water volume per point out of range");
+    }
     let (mut momentum, mut mass) = (DVec3::ZERO, 0.0_f64);
     for (v, &m) in state.velocities.iter().zip(&state.water_mass) {
         momentum += v.as_dvec3() * f64::from(m);
         mass += f64::from(m);
     }
-    let mean: DVec3 =
-        points.iter().map(|p| p.velocity.as_dvec3()).sum::<DVec3>() / points.len() as f64;
-    let shift = (momentum / mass - mean).as_vec3();
-    for point in &mut points {
-        point.volume = share;
-        point.velocity += shift;
-    }
-    Ok(points)
+    let mean = points.iter().map(|p| p.1).sum::<DVec3>() / points.len() as f64;
+    let shift = momentum / mass - mean;
+    points
+        .into_iter()
+        .map(|(position, velocity)| {
+            let velocity = (velocity + shift).as_vec3();
+            if velocity.is_finite() {
+                Ok(WaterPoint {
+                    position,
+                    velocity,
+                    volume: share,
+                })
+            } else {
+                Err("water velocity out of range")
+            }
+        })
+        .collect()
 }
 
 /// The unit sphere as a subdivided icosahedron with outward triangles.

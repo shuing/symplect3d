@@ -153,7 +153,7 @@ impl Picture {
             }
         }
         let floor = (ray.dir.y < 0.0)
-            .then(|| -ray.origin.y / ray.dir.y)
+            .then_some(-ray.origin.y / ray.dir.y)
             .filter(|&t| t > 0.0 && t < best.map_or(20.0, |b| b.0));
         if let Some(t) = floor {
             return Some(Contact {
@@ -591,7 +591,7 @@ fn water_surface(water: &[&WaterPoint]) -> io::Result<Option<Mesh>> {
         for j in 0..size[1] - 1 {
             for i in 0..size[0] - 1 {
                 let corner: [(usize, Vec3); 8] = std::array::from_fn(|c| {
-                    let (x, y, z) = (i + (c & 1), j + (c >> 1 & 1), k + (c >> 2));
+                    let (x, y, z) = (i + (c & 1), j + ((c >> 1) & 1), k + (c >> 2));
                     let p = low + Vec3::new(x as f32, y as f32, z as f32) * CELL;
                     (node(x, y, z), p)
                 });

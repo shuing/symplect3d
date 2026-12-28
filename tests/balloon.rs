@@ -445,3 +445,58 @@ fn invalid_input_is_an_error_and_changes_nothing() {
     assert!(b.step_with(&CpuRayonBackend::new(), good, floor).is_err());
     assert!(b.water_points(0.01).is_err());
 }
+
+#[test]
+fn a_contact_force_that_overflows_is_an_error() {
+    let mut b = Balloon::new(Membrane::NATURAL_RUBBER, 1, Vec3::Y * 0.03, 2.0).unwrap();
+    let hash = b.state_hash();
+    // The floor pushes the skin out in a time so short that the force leaves `f32`.
+    let step = BalloonStep {
+        dt: 1e-23,
+        ..Default::default()
+    };
+    assert!(b.step_with(&CpuRayonBackend::new(), step, floor).is_err());
+    assert_eq!(b.state_hash(), hash);
+    assert_eq!(b.contact_force(), Vec3::ZERO);
+}
+
+#[test]
+fn a_contact_normal_from_a_nan_sample_is_an_error() {
+    let mut b = Balloon::new(Membrane::NATURAL_RUBBER, 1, Vec3::ZERO, 2.0).unwrap();
+    let hash = b.state_hash();
+    let low = positions(&b).map(|p| p.y).fold(f32::INFINITY, f32::min);
+    // Finite at the vertex, undefined just below it, where the normal is sampled.
+    let edge = move |p: Vec3| {
+        let dist = if p.y < low - 3e-5 {
+            f32::NAN
+        } else {
+            p.y - low
+        };
+        SdfSample::new(dist, 1)
+    };
+    let step = BalloonStep {
+        dt: 1e-6,
+        ..weightless()
+    };
+    assert!(b.step_with(&CpuRayonBackend::new(), step, edge).is_err());
+    assert_eq!(b.state_hash(), hash);
+}
+
+#[test]
+fn water_points_stay_finite_and_have_a_volume() {
+    let mut b = Balloon::new(Membrane::NATURAL_RUBBER, 2, Vec3::ZERO, 2.0).unwrap();
+    for i in 0..b.positions.len() {
+        let side = if b.positions.get(i).y > 0.0 {
+            1.0
+        } else {
+            -1.0
+        };
+        b.velocities.set(i, Vec3::X * (side * 0.75 * f32::MAX));
+    }
+    let points = b.water_points(0.01).unwrap();
+    assert!(points.iter().all(|p| p.velocity.is_finite()));
+
+    // Parcels of this balloon are smaller than the least `f32`.
+    let speck = Balloon::new(Membrane::NATURAL_RUBBER, 0, Vec3::ZERO, 1.6e-12).unwrap();
+    assert!(speck.water_points(5e-16).is_err());
+}
