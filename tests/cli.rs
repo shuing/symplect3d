@@ -60,6 +60,7 @@ fn help_version_info_and_scene_list() {
         (vec!["audio", "-h"], "--duration"),
         (vec!["render", "--scene", "pole", "--help"], "EXIT CODES"),
         (vec!["--help"], "--region <X,Y,W,H>"),
+        (vec!["--help"], "--shutter <degrees>"),
         (vec!["--version"], env!("CARGO_PKG_VERSION")),
         (vec!["info"], "CUDA required  : false"),
         (vec!["info"], "GPU adapters   : "),
@@ -492,6 +493,48 @@ fn invalid_regions_exit_with_2_and_write_nothing() {
     ] {
         let args = ["render", "--region", region, "--qa-json", "r/qa.json"];
         dir.run(&args, 2);
+    }
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+}
+
+#[test]
+fn shutter_renders_both_scenes_and_is_no_blur_at_one_sample() {
+    let dir = Scratch::new();
+    for scene in ["pole", "shore"] {
+        let line = "render --width 16 --height 9 --frame 100 --scene";
+        for (out, more) in [
+            ("sharp", &[][..]),
+            ("one", &["--shutter", "180"]),
+            ("four", &["--shutter", "360", "--samples", "4"]),
+        ] {
+            let out = format!("{scene}/{out}");
+            let args = line.split(' ').chain([scene, "--out", &out]);
+            dir.run(&args.chain(more.iter().copied()).collect::<Vec<_>>(), 0);
+        }
+        for name in ["beauty_0100.png", "clay_0100.png"] {
+            let sharp = dir.read(&format!("{scene}/sharp/{name}"));
+            assert_eq!(sharp, dir.read(&format!("{scene}/one/{name}")));
+            assert!(dir.0.join(format!("{scene}/four/{name}")).exists());
+        }
+    }
+}
+
+#[test]
+fn invalid_shutters_explain_themselves_and_write_nothing() {
+    let dir = Scratch::new();
+    for value in ["0", "7", "361", "720", "-180", "180.0", "oops"] {
+        let output = dir.run(&["render", "--shutter", value], 2);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("divide 360"), "{value}: {stderr}");
+    }
+    // Frame or rate times samples and part no longer fits u32.
+    for args in [
+        "render --shutter 180 --frame 4294967295",
+        "render --shutter 180 --frame 2147483647 --frames 2",
+        "render --shutter 1 --fps 4294967295",
+        "render --shutter 360 --samples 16 --frame 268435456 --qa-json r/qa.json",
+    ] {
+        dir.run(&args.split(' ').collect::<Vec<_>>(), 2);
     }
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
 }

@@ -6,6 +6,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io::{self, ErrorKind, Write};
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
@@ -54,6 +55,7 @@ RENDER OPTIONS:
   --frames <count>     Consecutive frames (default 1)
   --fps <n>            Frames per second (default 30)
   --samples <spp>      Samples per pixel (1..=16777216, default 1)
+  --shutter <degrees>  Motion blur, one moment per sample. A divisor of 360 (180 is half a frame)
   --out <dir>          Output directory (default ./out)
   --qa-json <path>     QA report (qa.json becomes qa_NNNN.json for multiple frames)
 
@@ -181,6 +183,19 @@ fn parse_region(value: &str) -> io::Result<Region> {
         }),
         _ => Err(invalid(format!("--region expects X,Y,W,H, got {value:?}"))),
     }
+}
+
+/// The part of the frame interval that the shutter stays open, from its angle.
+fn parse_shutter(value: &str) -> io::Result<NonZeroU32> {
+    let degrees = value.parse::<u32>().ok();
+    degrees
+        .filter(|&d| d != 0 && 360 % d == 0)
+        .and_then(|d| NonZeroU32::new(360 / d))
+        .ok_or_else(|| {
+            invalid(format!(
+                "--shutter expects whole degrees that divide 360, such as 180 or 90, got {value:?}"
+            ))
+        })
 }
 
 fn create_parent(path: &Path) -> io::Result<()> {
@@ -350,6 +365,7 @@ fn cmd_render(args: &[String]) -> io::Result<()> {
             "--out" => out_dir = Path::new(val),
             "--qa-json" => qa_json = Some(Path::new(val)),
             "--region" => options = options.region(parse_region(val)?),
+            "--shutter" => options = options.shutter(parse_shutter(val)?),
             _ => return Err(invalid(format!("unknown render option {flag:?}"))),
         }
     }

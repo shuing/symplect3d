@@ -2,6 +2,7 @@
 //! and 0 chroma offset neutral grey Clay, with 1-frame hard-cut timeline support.
 
 use std::io::{self, ErrorKind};
+use std::num::NonZeroU32;
 use std::path::Path;
 
 use glam::{DVec3, Vec3};
@@ -169,12 +170,39 @@ pub struct RenderOptions {
     /// [RenderConfig::width] and [RenderConfig::height] still describe the whole frame and
     /// must be within its size limits.
     pub region: Option<Region>,
+    /// Motion blur. The shutter stays open for `1 / part` of the frame interval, from the
+    /// time of the frame on. 1 is a shutter of 360 degrees and 2 one of 180 degrees.
+    ///
+    /// Every sample of a pixel sees its own moment. With `k = samples * part`, the renderer
+    /// calls [Scene::prepare_frame] once per sample `s`, with frame `frame * k + s` at
+    /// `fps * k` frames per second, and traces and shades that sample with the result.
+    /// Sample 0 gets the [RenderConfig] of the render itself, so 1 sample per pixel gives
+    /// the picture without blur, and [DualRenderOutput::geometry_hash] is that of the
+    /// picture without blur at any sample count. Both numbers must fit `u32`.
+    ///
+    /// Limits:
+    /// - A moving shape shows as up to `samples` sharp copies, not as a continuous smear.
+    ///   The copies separate when the shape moves further than about `samples` times its
+    ///   size during the exposure.
+    /// - All `samples` prepared frames exist at once, so the time and the memory of
+    ///   preparation grow with the sample count.
+    /// - A scene that uses [RenderConfig::frame] as an index into stored states gets other
+    ///   numbers here. It has to take its moment from [RenderConfig::time_sec].
+    /// - The camera stands still at the time of the frame.
+    /// - The moments have the precision of [RenderConfig::time_sec], an `f32`.
+    pub shutter: Option<NonZeroU32>,
 }
 
 impl RenderOptions {
     /// Sets [Self::region].
     pub fn region(mut self, region: Region) -> Self {
         self.region = Some(region);
+        self
+    }
+
+    /// Sets [Self::shutter].
+    pub fn shutter(mut self, part: NonZeroU32) -> Self {
+        self.shutter = Some(part);
         self
     }
 
@@ -188,6 +216,19 @@ impl RenderOptions {
             };
             if !fits(r.x, r.width, cfg.width) || !fits(r.y, r.height, cfg.height) {
                 return Err(invalid("region is empty or reaches beyond the frame"));
+            }
+        }
+        if let Some(part) = self.shutter {
+            // The largest frame number and rate that the moments of the samples need.
+            let fits = cfg.samples.checked_mul(part.get()).is_some_and(|k| {
+                let last = cfg.frame.checked_mul(k);
+                let last = last.and_then(|first| first.checked_add(cfg.samples - 1));
+                last.is_some() && cfg.fps.checked_mul(k).is_some()
+            });
+            if !fits {
+                return Err(invalid(
+                    "frame or fps times samples and shutter part exceeds u32",
+                ));
             }
         }
         Ok(())
@@ -297,6 +338,67 @@ impl<S: Scene + ?Sized> SceneFrame for DirectFrame<'_, S> {
     }
 }
 
+/// One prepared frame per sample, each at its own moment of the exposure.
+struct Exposure<'a> {
+    moments: Vec<Box<dyn SceneFrame + 'a>>,
+}
+
+impl<'a> Exposure<'a> {
+    /// Prepares the moments of [RenderOptions::shutter] after `first`, the frame of sample 0.
+    fn prepare<S: Scene + ?Sized>(
+        scene: &'a S,
+        cfg: RenderConfig,
+        part: NonZeroU32,
+        first: Box<dyn SceneFrame + 'a>,
+    ) -> io::Result<Self> {
+        // [RenderOptions::validate] has checked that these numbers fit.
+        let k = cfg.samples * part.get();
+        let mut moments = vec![first];
+        for s in 1..cfg.samples {
+            moments.push(scene.prepare_frame(RenderConfig {
+                frame: cfg.frame * k + s,
+                fps: cfg.fps * k,
+                ..cfg
+            })?);
+        }
+        Ok(Self { moments })
+    }
+}
+
+impl SceneFrame for Exposure<'_> {
+    fn trace_primary(&self, ray: &Ray) -> Option<Hit> {
+        self.moments[0].trace_primary(ray)
+    }
+
+    fn trace_samples(&self, rays: &[Ray], ids: &[SampleId], hits: &mut [Option<Hit>]) {
+        let step = self.moments.len();
+        let (mut own_rays, mut own_ids, mut own_hits) = (Vec::new(), Vec::new(), Vec::new());
+        // The renderer passes consecutive samples, so every `step`-th ray belongs to the
+        // same moment. Each moment can still share work between those rays.
+        for first in 0..rays.len().min(step) {
+            own_rays.clear();
+            own_rays.extend(rays[first..].iter().step_by(step));
+            own_ids.clear();
+            own_ids.extend(ids[first..].iter().step_by(step));
+            own_hits.clear();
+            own_hits.resize(own_rays.len(), None);
+            let moment = &self.moments[ids[first].sample as usize];
+            moment.trace_samples(&own_rays, &own_ids, &mut own_hits);
+            for (hit, own) in hits[first..].iter_mut().step_by(step).zip(&own_hits) {
+                *hit = *own;
+            }
+        }
+    }
+
+    fn shade_pair(&self, ray: &Ray, hit: Option<&Hit>) -> (Vec3, f32) {
+        self.moments[0].shade_pair(ray, hit)
+    }
+
+    fn shade_sample(&self, ray: &Ray, hit: Option<&Hit>, id: SampleId) -> (Vec3, f32) {
+        self.moments[id.sample as usize].shade_sample(ray, hit, id)
+    }
+}
+
 /// Trait implemented by every procedural 3D scene in symplect3d.
 ///
 /// The split between `trace_primary` and `shade_pair` enforces
@@ -307,7 +409,8 @@ pub trait Scene: Send + Sync {
     fn description(&self) -> &'static str;
     fn camera(&self, time_sec: f32) -> Camera;
 
-    /// Called once by [try_render_dual] after validation, before dispatching rows.
+    /// Called once by [try_render_dual] after validation, before dispatching rows, and once
+    /// per sample with [RenderOptions::shutter].
     /// Override to compute state shared by primary rays and shading. The default
     /// calls [Self::trace_primary] and [Self::shade_pair] at [RenderConfig::time_sec].
     /// Each render owns its frame, so the same scene can render several times
@@ -407,7 +510,10 @@ pub fn try_render_with<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
         width: cfg.width,
         height: cfg.height,
     });
-    let frame = scene.prepare_frame(cfg)?;
+    let mut frame = scene.prepare_frame(cfg)?;
+    if let Some(part) = options.shutter.filter(|_| cfg.samples > 1) {
+        frame = Box::new(Exposure::prepare(scene, cfg, part, frame)?);
+    }
     let cam = scene.camera(cfg.time_sec());
     let offsets: Vec<_> = (0..cfg.samples).map(|s| subpixel(s, cfg.samples)).collect();
     let inv_spp = 1.0 / f64::from(cfg.samples);
