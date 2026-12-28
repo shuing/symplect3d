@@ -366,7 +366,8 @@ impl ShoreFrame<'_> {
                 let coord = self.waves.ripple_coord([x, z]);
                 let ripple = self.ripples.sample(coord, ripple);
                 let water = water_distance(swell + self.waves.ripple(ripple));
-                let wet = !dist.cmple(water);
+                // The swell may be NaN in the other lanes, which may lie anywhere.
+                let wet = near_water & !dist.cmple(water);
                 dist = Vec4::select(wet, water, dist);
                 surface_id = Vec4::select(wet, WATER, surface_id);
             }
@@ -1075,6 +1076,26 @@ mod tests {
                 let actual: Vec<_> = hits.into_iter().map(|hit| hit.map(bits)).collect();
                 assert_eq!(actual, expected[start..end], "{n} rays from {start}");
             }
+        }
+    }
+
+    #[test]
+    fn a_ray_that_needs_the_water_does_not_change_its_neighbor() {
+        let scene = SnowShoreMacroScene::new();
+        let frame = scene.frame(0.0);
+        // The phase of the waves overflows at the first ray, which starts inside the ground.
+        let far = Ray::new(Vec3::new(-10.0, 0.0, -3e38), Vec3::Y);
+        let wet = Ray::new(Vec3::new(10.0, -0.5, 0.0), Vec3::Y);
+        for (rays, ids) in [
+            ([far, wet], [SURF_WET_SAND, SURF_WATER]),
+            ([wet, far], [SURF_WATER, SURF_WET_SAND]),
+        ] {
+            let mut hits = [None; 2];
+            frame.trace_batch(&rays, &mut hits);
+            let bits = |hit: Hit| (hit.t.to_bits(), hit.normal, hit.surface_id);
+            let alone = rays.map(|ray| frame.trace_primary(&ray).map(bits));
+            assert_eq!(hits.map(|hit| hit.map(bits)), alone, "{rays:?}");
+            assert_eq!(alone.map(|hit| hit.map(|(.., id)| id)), ids.map(Some));
         }
     }
 

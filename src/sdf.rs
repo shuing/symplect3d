@@ -376,7 +376,7 @@ pub fn op_smooth_union(d1: f32, d2: f32, k: f32) -> f32 {
     d2 * (1.0 - h) + d1 * h - k * h * (1.0 - h)
 }
 
-/// [op_smooth_union] in four lanes, for a finite `k` and distances that are not NaN.
+/// [op_smooth_union] in four lanes, for a positive, finite `k` and distances that are not NaN.
 #[inline]
 pub(crate) fn smooth_union4(d1: Vec4, d2: Vec4, k: f32) -> Vec4 {
     let gap = d2 - d1;
