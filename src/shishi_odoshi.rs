@@ -250,6 +250,26 @@ fn fifth_root(x: f64) -> f64 {
     }
 }
 
+/// Everything but the blows that changes while a [ShishiOdoshi] runs, in SI units. See
+/// [ShishiOdoshi::state].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TubeState {
+    /// Tilt in rad. Positive angles raise the mouth.
+    pub angle: f64,
+    /// Angular velocity in rad/s.
+    pub spin: f64,
+    /// Water in the chamber in m³.
+    pub volume: f64,
+    /// Height of the water surface above the hinge in m.
+    pub level: f64,
+    /// Simulated time in s.
+    pub time: f64,
+    /// Water in m³ that has left over the lip since the start.
+    pub poured: f64,
+    /// Rate in m³/s at which water left over the lip at the end of the last step.
+    pub outflow: f64,
+}
+
 /// A shishi-odoshi in motion.
 ///
 /// ```
@@ -373,6 +393,99 @@ impl ShishiOdoshi {
             level: body.settle(sin, cos, volume, 0.0).level,
         };
         self.outflow = 0.0;
+        Ok(())
+    }
+
+    /// The state in full precision. Together with [Self::strikes] it is all that
+    /// [Self::set_state] needs.
+    pub fn state(&self) -> TubeState {
+        let State {
+            angle,
+            spin,
+            volume,
+            level,
+        } = self.state;
+        TubeState {
+            angle,
+            spin,
+            volume,
+            level,
+            time: self.time,
+            poured: self.poured,
+            outflow: self.outflow,
+        }
+    }
+
+    /// Restores a state and the blows before it, so that a tube of the same shape resumes
+    /// with the same bits. The tube itself is not part of the state.
+    ///
+    /// Rejects values that are not finite, an angle beyond the stops, water that does not
+    /// fit the chamber or its level, negative time or amounts, and blows that are out of
+    /// order, later than `time` or negative. The tube stays unchanged then.
+    ///
+    /// ```
+    /// use symplect3d::shishi_odoshi::{ShishiOdoshi, Tube, TubeStep};
+    ///
+    /// let mut shishi = ShishiOdoshi::new(Tube::BAMBOO)?;
+    /// shishi.step_with(TubeStep::default(), |_, _| 1e-3)?;
+    ///
+    /// let mut resumed = ShishiOdoshi::new(*shishi.tube())?;
+    /// resumed.set_state(shishi.state(), shishi.strikes())?;
+    /// assert_eq!(resumed.state_hash(), shishi.state_hash());
+    /// # Ok::<(), &'static str>(())
+    /// ```
+    pub fn set_state(&mut self, state: TubeState, strikes: &[Strike]) -> Result<(), &'static str> {
+        let body = Body::new(&self.tube, 1.0)?;
+        let TubeState {
+            angle,
+            spin,
+            volume,
+            level,
+            time,
+            poured,
+            outflow,
+        } = state;
+        // The same limit as in step_with, so that the getters stay finite.
+        let finite = [angle, spin, level, outflow]
+            .iter()
+            .all(|&v| (v as f32).is_finite());
+        if !finite || !volume.is_finite() || !time.is_finite() || !poured.is_finite() {
+            return Err("tube state must be finite");
+        }
+        if !(body.dip..=body.rest).contains(&angle) || !(0.0..=body.capacity).contains(&volume) {
+            return Err("angle or volume beyond the stops or the chamber");
+        }
+        if time < 0.0 || poured < 0.0 || outflow < 0.0 {
+            return Err("tube time, poured water and outflow must be nonnegative");
+        }
+        let (sin, cos) = sin_cos(angle);
+        let held = body.pool(sin, cos, level).volume;
+        let top = (body.node * sin).max(body.mouth * sin) + body.radius * cos;
+        if !(body.floor(sin, cos)..=top).contains(&level)
+            || (held - volume).abs() > 1e-6 * body.capacity
+        {
+            return Err("water level does not match the angle and the volume");
+        }
+        // Blow times are summed per substep and can differ from `time` in the last digits.
+        let slack = 1e-9 + 1e-12 * time;
+        let mut last = 0.0;
+        for s in strikes {
+            // Both are false for NaN.
+            let in_order = (last - slack..=time + slack).contains(&s.time);
+            let sound = [s.speed, s.mass].iter().all(|v| v.is_finite() && *v >= 0.0);
+            if !in_order || !sound {
+                return Err("blows must be in order, not later than the state and not negative");
+            }
+            last = s.time;
+        }
+        self.state = State {
+            angle,
+            spin,
+            volume,
+            level,
+        };
+        (self.time, self.poured, self.outflow) = (time, poured, outflow);
+        self.strikes = strikes.to_vec();
         Ok(())
     }
 
