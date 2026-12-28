@@ -35,8 +35,8 @@
 //!
 //! - The flow is uniform across each slice, so the shape of a drop is approximate where the
 //!   surface is steep, such as close to a contact much narrower than the drop.
-//! - Right after a break, capillary waves shorter than the radius of a drop show as ledges a
-//!   few slices long. The slender approximation does not hold for them.
+//! - Elastic liquids can show ledges a few slices long on a drop right after it breaks
+//!   off.
 //! - Shear thinning of [Liquid] is ignored. Threads stretch and barely shear.
 //! - Polymers stretch without limit, as in Oldroyd-B. There is no finite extensibility.
 //! - No air drag, no wind, no sideways motion. Falling drops pass through each other.
@@ -430,14 +430,35 @@ impl Column {
         }
     }
 
-    /// Halves slice `i`, which keeps volume and momentum.
-    fn split_cell(&mut self, i: usize) {
-        self.volume[i] *= 0.5;
-        self.volume.insert(i, self.volume[i]);
+    /// Halves slice `i`, which keeps volume and momentum. `sloped` shares the volume between
+    /// the halves as the radius changes around them.
+    fn split_cell(&mut self, i: usize, sloped: bool) {
+        let whole = self.volume[i];
+        // Halves of one radius would leave a ledge, which then rings as a short capillary
+        // wave. Follow the squared radius of the neighbours instead, by the gentler slope.
+        // Elastic liquids keep even halves: sloped ones thin their threads at another rate.
+        // Slices longer than their radius too: sloping them left a ledge on the liquid that stays.
+        let mut tilt = 0.0;
+        let n = self.cells();
+        if sloped && n > 1 && self.length(i) < self.radius(i) {
+            let q = |k: usize| self.volume[k] / self.length(k);
+            let slope =
+                |a: usize| (q(a + 1) - q(a)) / (0.5 * (self.length(a) + self.length(a + 1)));
+            // An end has a slope on one side only.
+            let (up, down) = (slope(i.max(1) - 1), slope(i.min(n - 2)));
+            if up * down > 0.0 {
+                let gentle = if up.abs() < down.abs() { up } else { down };
+                tilt = (0.25 * self.length(i) * gentle / q(i)).clamp(-0.5, 0.5);
+            }
+        }
+        let (a, b) = (0.5 * whole * (1.0 - tilt), 0.5 * whole * (1.0 + tilt));
+        self.volume[i] = b;
+        self.volume.insert(i, a);
         self.azz.insert(i, self.azz[i]);
         self.arr.insert(i, self.arr[i]);
         self.z.insert(i + 1, 0.5 * (self.z[i] + self.z[i + 1]));
-        self.v.insert(i + 1, 0.5 * (self.v[i] + self.v[i + 1]));
+        self.v
+            .insert(i + 1, (b * self.v[i] + a * self.v[i + 1]) / whole);
     }
 
     /// Joins slices `i` and `i + 1`, which keeps volume and momentum.
@@ -484,7 +505,7 @@ impl Column {
             let d = self.length(i);
             let want = target(self, i, self.volume[i], d);
             if d > 1.6 * want {
-                self.split_cell(i);
+                self.split_cell(i, p.relaxation == 0.0);
                 i += 2;
                 continue;
             }
@@ -527,7 +548,8 @@ impl Column {
             above = above || r[i] > wide;
         }
         let k = neck?;
-        self.split_cell(k);
+        let sloped = p.relaxation == 0.0;
+        self.split_cell(k, sloped);
         let mut lower = Column {
             z: self.z[k + 1..].to_vec(),
             v: self.v[k + 1..].to_vec(),
@@ -542,7 +564,7 @@ impl Column {
         self.bottom = false;
         for c in [self, &mut lower] {
             if c.cells() < 2 {
-                c.split_cell(0);
+                c.split_cell(0, sloped);
             }
         }
         Some(lower)

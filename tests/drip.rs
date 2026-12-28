@@ -480,3 +480,46 @@ fn a_discarded_drop_takes_its_volume_and_nothing_else() {
     assert!((volume - gone - drip.volume()).abs() < 1e-12 * volume);
     assert!(drip.profiles().all(|p| p.attached_above()));
 }
+
+/// Degrees by which the tangent of an outline turns beyond the half turn of a convex drop.
+/// Every ledge adds its way out and back.
+fn excess_turning(outline: &[(f64, f64)]) -> f64 {
+    let angles: Vec<f64> = outline
+        .windows(2)
+        .map(|w| (w[1].1 - w[0].1).atan2(w[1].0 - w[0].0).to_degrees())
+        .collect();
+    let ends = (90.0 - angles[0]).abs() + (angles[angles.len() - 1] + 90.0).abs();
+    let bends: f64 = angles.windows(2).map(|w| (w[1] - w[0]).abs()).sum();
+    ends + bends - 180.0
+}
+
+#[test]
+fn no_ledges_after_a_drop_breaks_off() {
+    let mut drip = Drip::new(water(), 2e-3).unwrap();
+    for _ in 0..3000 {
+        drip.step(2.5e-8, GRAVITY, 0.002).unwrap();
+        if drip.profiles().any(|p| !p.attached_above()) {
+            break;
+        }
+    }
+    // The fallen drop and what stays on the outlet, every 2 ms for 60 ms.
+    for moment in 0..30 {
+        drip.step(2.5e-8, GRAVITY, 0.002).unwrap();
+        let largest = drip
+            .profiles()
+            .filter(|p| !p.attached_above())
+            .max_by(|a, b| a.volume().total_cmp(&b.volume()))
+            .expect("no drop fell");
+        let held = drip.profiles().find(|p| p.attached_above()).unwrap();
+        // The corner at the contact line is not a ledge.
+        for (body, corner) in [(largest, 0), (held, 1)] {
+            let outline: Vec<(f64, f64)> = body
+                .samples()
+                .skip(corner)
+                .map(|s| (f64::from(s.0), f64::from(s.1)))
+                .collect();
+            let turning = excess_turning(&outline);
+            assert!(turning < 60.0, "moment {moment}: {turning}");
+        }
+    }
+}
