@@ -3,7 +3,8 @@
 //! Snow-dusted shoreline with weathered coastal boulders, wet reflective sand,
 //! breaking shoreline surf with lacy foam, and distant atmospheric snow peaks.
 
-use std::sync::LazyLock;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::{LazyLock, OnceLock};
 
 use glam::{BVec4A, Vec2, Vec3, Vec4};
 
@@ -39,6 +40,10 @@ const ROCK_REACH: f32 = ROCK_1_RADIUS + ROCK_1_NOISE;
 /// Rays are followed between these distances.
 const NEAR: f32 = 0.08;
 const FAR: f32 = 95.0;
+// Shallow rays can spend hundreds of short steps skimming a wave before reaching a distant
+// ridge. Early exit still handles close hits.
+const STEPS: u32 = 1024;
+const EPSILON: f32 = 1.5e-3;
 
 /// Noise cells per unit of length on the ground.
 const UNDULATION: f32 = 0.28;
@@ -172,6 +177,35 @@ impl RayNoise {
     }
 }
 
+/// How steeply the rays from one point must rise to meet nothing. Those that pass just over
+/// the peaks take so many steps that leaving them out saves more than the horizon costs.
+struct Horizon {
+    origin: Vec3,
+    /// The bits of [ShoreFrame::clear_rise] for every bin of directions to the side, or of
+    /// NaN until a ray needs it.
+    rises: [AtomicU32; Horizon::BINS],
+}
+
+impl Horizon {
+    /// The bins cover directions up to this far to either side per unit of Z.
+    const SIDE: f32 = 2.0;
+    const BINS: usize = 1024;
+    const BIN: f32 = 2.0 * Self::SIDE / Self::BINS as f32;
+    /// The second derivative of the ground in any horizontal direction is less than this. For
+    /// one octave of value noise it is at most 6.5 per cell squared: 6p from the fade along one
+    /// axis plus 4.5(1 - p * p) from the product of both, where p = |1 - 2u|. Over all octaves
+    /// this makes 0.80 for the undulation and 1.27 for the peaks. Where the peaks begin, the
+    /// slope of smoothstep adds 0.22 and its curvature 0.07.
+    const BEND: f32 = 2.4;
+
+    fn new(origin: Vec3) -> Self {
+        Self {
+            origin,
+            rises: std::array::from_fn(|_| AtomicU32::new(f32::NAN.to_bits())),
+        }
+    }
+}
+
 /// [WaveFrame::swell] at four points in lanes.
 struct SwellLanes {
     amplitude: f32,
@@ -232,6 +266,8 @@ struct ShoreFrame<'a> {
     swell: SwellLanes,
     ground: &'a GroundTable,
     ripples: &'a RippleTable,
+    /// The horizon from the origin of the first ray, which is the camera.
+    horizon: OnceLock<Box<Horizon>>,
     lighting: &'a LightingRig,
 }
 
@@ -268,6 +304,7 @@ impl SnowShoreMacroScene {
             swell: SwellLanes::new(&self.waves, time_sec),
             ground: &GROUND,
             ripples: &RIPPLES,
+            horizon: OnceLock::new(),
             lighting: &self.lighting,
         }
     }
@@ -414,19 +451,31 @@ impl Scene for SnowShoreMacroScene {
 impl SceneFrame for ShoreFrame<'_> {
     fn trace_primary(&self, ray: &Ray) -> Option<Hit> {
         let mut hit = [None];
-        self.trace_batch(std::slice::from_ref(ray), &mut hit);
+        self.march(std::slice::from_ref(ray), &mut hit);
         hit[0]
     }
 
     fn trace_batch(&self, rays: &[Ray], hits: &mut [Option<Hit>]) {
-        // Shallow rays can spend hundreds of short steps skimming a wave
-        // before reaching a distant ridge. Early exit still handles close hits.
-        const STEPS: u32 = 1024;
-        const EPSILON: f32 = 1.5e-3;
-        if rays.iter().all(GroundTable::covers) {
-            sphere_trace_batch(rays, hits, NEAR, FAR, STEPS, EPSILON, &OnTable(self));
-        } else {
-            sphere_trace_batch(rays, hits, NEAR, FAR, STEPS, EPSILON, &OffTable(self));
+        const BATCH: usize = 64;
+        assert_eq!(rays.len(), hits.len(), "one hit per ray");
+        let Some(first) = rays.first() else { return };
+        let horizon = self
+            .horizon
+            .get_or_init(|| Box::new(Horizon::new(first.origin)));
+        for (rays, hits) in rays.chunks(BATCH).zip(hits.chunks_mut(BATCH)) {
+            let (mut low, mut places, mut n) = ([*first; BATCH], [0; BATCH], 0);
+            for (i, ray) in rays.iter().enumerate() {
+                if !self.clears(horizon, ray) {
+                    (low[n], places[n]) = (*ray, i);
+                    n += 1;
+                }
+            }
+            hits.fill(None);
+            self.march(&low[..n], &mut hits[..n]);
+            // Going backwards, each hit trades places with a miss.
+            for (i, &place) in places[..n].iter().enumerate().rev() {
+                hits.swap(i, place);
+            }
         }
     }
 
@@ -436,6 +485,90 @@ impl SceneFrame for ShoreFrame<'_> {
 }
 
 impl ShoreFrame<'_> {
+    fn march(&self, rays: &[Ray], hits: &mut [Option<Hit>]) {
+        if rays.iter().all(GroundTable::covers) {
+            sphere_trace_batch(rays, hits, NEAR, FAR, STEPS, EPSILON, &OnTable(self));
+        } else {
+            sphere_trace_batch(rays, hits, NEAR, FAR, STEPS, EPSILON, &OffTable(self));
+        }
+    }
+
+    /// Whether the ray is above the horizon, where [Self::march] would find nothing.
+    #[inline]
+    fn clears(&self, horizon: &Horizon, ray: &Ray) -> bool {
+        let Ray { origin, dir } = *ray;
+        let (side, rise) = (dir.x / dir.z, dir.y / dir.z);
+        // The horizon is for unit vectors, but anyone can make other rays. Those that fall by
+        // more than 1 in 50 rarely miss the water, so they are not worth a bin.
+        let in_view = origin == horizon.origin
+            && dir.length_squared() < 1.001
+            && dir.z > 0.1
+            && side.abs() < Horizon::SIDE
+            && rise > -0.02;
+        if !in_view {
+            return false;
+        }
+        let bin = ((side + Horizon::SIDE) / Horizon::BIN) as usize;
+        let bin = bin.min(Horizon::BINS - 1);
+        let mut clear_rise = f32::from_bits(horizon.rises[bin].load(Relaxed));
+        if clear_rise.is_nan() {
+            // Threads that need the same bin at the same time store the same bits.
+            clear_rise = self.clear_rise(origin, bin as f32 * Horizon::BIN - Horizon::SIDE);
+            horizon.rises[bin].store(clear_rise.to_bits(), Relaxed);
+        }
+        rise > clear_rise
+    }
+
+    /// For the rays from `origin` that go between `side` and `side + Horizon::BIN` to the side
+    /// per unit of Z: the rise per unit of Z above which they keep so far away from everything
+    /// that no step can hit. It is infinite if the [GroundTable] ends before the rays do.
+    #[inline(never)]
+    fn clear_rise(&self, origin: Vec3, side: f32) -> f32 {
+        /// The length of the sections along Z.
+        const STEP: f32 = 0.25;
+        // The largest tolerance of a hit, in height above the ground, and 1 mm for rounding.
+        const CLEARANCE: f32 = EPSILON * (1.0 + 0.015 * FAR) / 0.65 + 1e-3;
+        // This far above the ground, the first boulder is still 0.1 away and the second one
+        // more. A smooth union takes away at most BLEND / 4 = 0.045 of that.
+        const ROCK_TOP: f32 = ROCK_1.y + ROCK_1_RADIUS + 0.5 * ROCK_1_NOISE + 0.1;
+        // This far from the boulders along Z, either the ground is nearer than they are by
+        // BLEND and does not change, or both are farther away than BLEND.
+        const ROCK_ROW: f32 = ROCK_REACH + 2.0 * BLEND;
+
+        let sides = [side, side + Horizon::BIN];
+        let nearest = side.max(-sides[1]).max(0.0);
+        let widest = sides[1].max(-side);
+        // How far the rays get along Z.
+        let reach = 1.001 * FAR / (1.0 + nearest * nearest).sqrt();
+        let end = reach + STEP;
+        let min = Vec2::new(origin.x + (sides[0] * end).min(0.0), origin.z);
+        let max = Vec2::new(origin.x + (sides[1] * end).max(0.0), origin.z + end);
+        if !(min.cmpge(GroundTable::MIN).all() && max.cmple(GroundTable::MAX).all()) {
+            return f32::INFINITY;
+        }
+
+        let (mut near, mut clear_rise) = (0.0, f32::NEG_INFINITY);
+        while near <= reach {
+            let far = near + STEP;
+            let along = Vec4::new(near, near, far, far);
+            let across = Vec4::new(sides[0], sides[1], sides[0], sides[1]) * along;
+            let corners = self.ground.height([origin.x + across, origin.z + along]);
+            // Between two points, the ground rises above the higher one by at most BEND / 8
+            // times their distance squared. This covers both sides, and then the lines across.
+            let width = Horizon::BIN * far;
+            let squares = STEP * STEP * (1.0 + widest * widest) + width * width;
+            let mut top = corners.max_element() + Horizon::BEND / 8.0 * squares;
+            let (first, last) = (origin.z + near, origin.z + far);
+            if last > ROCK_1.z - ROCK_ROW && first < ROCK_2.z + ROCK_ROW {
+                top += ROCK_TOP;
+            }
+            let over = top.max(self.waves.max_height()) + CLEARANCE - origin.y;
+            clear_rise = clear_rise.max(over / if over > 0.0 { near } else { far });
+            near = far;
+        }
+        clear_rise
+    }
+
     fn shade_beauty(&self, ray: &Ray, hit: Option<&Hit>) -> Vec3 {
         if let Some(h) = hit {
             let xz = Vec2::new(h.position.x, h.position.z);
@@ -737,6 +870,214 @@ mod tests {
             for (x, y) in [(0, 0), (2559, 0), (0, 1079), (2559, 1079), (1280, 540)] {
                 let ray = scene.camera(t).ray(x, y, 2560, 1080, (0.5, 0.5));
                 assert!(GroundTable::covers(&ray), "{x},{y} at {t}");
+            }
+        }
+    }
+
+    // The time, the amplitude of the waves and the origin of the rays for some horizons.
+    fn horizons() -> [(f32, f32, Vec3); 7] {
+        let camera = |t| SnowShoreMacroScene::new().camera(t).position;
+        let above_ground = |x, up, z| Vec3::new(x, ground_height(Vec2::new(x, z)) + up, z);
+        [
+            (0.0, 0.14, camera(0.0)),
+            (29.97, -0.31, camera(29.97)),
+            // Still water, which is exactly as high as the waves can get.
+            (0.0, 0.0, camera(0.0)),
+            // The boulders are higher than the ground behind them.
+            (0.0, 0.14, above_ground(-1.8, 0.4, 3.0)),
+            (0.0, 0.14, above_ground(-0.9, 0.3, 3.4)),
+            // Far out on the water, and up on the snow.
+            (3.0, 0.14, Vec3::new(40.0, 0.9, 2.0)),
+            (3.0, 0.14, above_ground(-30.0, 0.5, 2.0)),
+        ]
+    }
+
+    // The second boulder is close to the right, where the ground table covers whole rays.
+    fn between_the_boulders() -> Vec3 {
+        let xz = Vec2::new(-1.2, 6.6);
+        Vec3::new(xz.x, ground_height(xz) + 0.1, xz.y)
+    }
+
+    #[test]
+    fn the_horizon_has_room_for_what_is_between_its_samples() {
+        let mut scene = SnowShoreMacroScene::new();
+        let boulder = (0.0, 0.14, between_the_boulders());
+        let mut looked = 0;
+        for (t, amplitude, origin) in horizons().into_iter().chain([boulder]) {
+            scene.waves.amplitude = amplitude;
+            let frame = scene.frame(t);
+            for bin in (0..Horizon::BINS).step_by(31) {
+                let sides = [0, 1].map(|i| (bin + i) as f32 / 256.0 - 2.0);
+                let clear_rise = frame.clear_rise(origin, sides[0]);
+                if clear_rise == f32::INFINITY {
+                    continue;
+                }
+                let nearest = sides[0].abs().min(sides[1].abs());
+                let slant = (1.0 + nearest * nearest).sqrt();
+                for i in 0..380 {
+                    let ends = [i, i + 1].map(|i| i as f32 * 0.25);
+                    if ends[0] * slant > 95.0 {
+                        break;
+                    }
+                    let corners = ends
+                        .map(|z| sides.map(|side| Vec2::new(origin.x + side * z, origin.z + z)));
+                    let [[a, b], [c, d]] = corners;
+                    let highest = [a, b, c, d].map(ground_height);
+                    let highest = highest.into_iter().fold(f32::MIN, f32::max);
+                    // The ground can bend up by this much between the corners.
+                    let along = a.distance_squared(c).max(b.distance_squared(d));
+                    let mut top = highest + 2.4 / 8.0 * (along + c.distance_squared(d));
+                    // The boulders, and what blending adds to them.
+                    if c.y > 4.2 && a.y < 8.3 {
+                        top += 0.12 + 0.72 + 0.06 + 0.05;
+                    }
+                    // The tolerance of the farthest hit is 3.6 mm.
+                    let top = (top + 0.0036 / 0.65).max(frame.waves.max_height() + 0.0036 / 0.75);
+                    for z in ends {
+                        let y = origin.y + clear_rise * z;
+                        assert!(y > top, "{y} at {z}, {top}, bin {bin} from {origin}");
+                    }
+                    looked += 1;
+                }
+            }
+        }
+        assert!(looked > 40_000, "{looked}");
+    }
+
+    #[test]
+    fn rays_just_above_the_horizon_meet_nothing() {
+        let mut scene = SnowShoreMacroScene::new();
+        for (t, amplitude, origin) in horizons() {
+            scene.waves.amplitude = amplitude;
+            let (frame, horizon) = (scene.frame(t), Horizon::new(origin));
+            let mut rays = Vec::new();
+            for bin in (0..Horizon::BINS).step_by(3) {
+                let side = bin as f32 * Horizon::BIN - Horizon::SIDE;
+                let clear_rise = frame.clear_rise(origin, side);
+                for share in [0.01, 0.5, 0.99] {
+                    let ray = |rise: f32| Ray {
+                        origin,
+                        dir: Vec3::new(side + share * Horizon::BIN, rise, 1.0).normalize(),
+                    };
+                    let (below, above) = (ray(clear_rise - 1e-5), ray(clear_rise + 1e-5));
+                    assert!(!frame.clears(&horizon, &below), "{below:?}");
+                    // Other directions have no horizon, or one that is too low to be of use.
+                    if (-0.02..9.0).contains(&clear_rise) {
+                        assert!(frame.clears(&horizon, &above), "{above:?}");
+                        rays.push(above);
+                    }
+                }
+            }
+            assert!(rays.len() > 300, "{} rays from {origin}", rays.len());
+            let mut hits = vec![None; rays.len()];
+            frame.march(&rays, &mut hits);
+            for (ray, hit) in rays.iter().zip(&hits) {
+                assert!(hit.is_none(), "{ray:?} at {t}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_ground_bends_less_than_the_horizon_allows() {
+        let mut most = 0.0_f32;
+        for i in 0..40_000 {
+            let spread = |ratio: f64, size: f64| (f64::from(i) * ratio % 1.0 * size) as f32;
+            let p = Vec2::new(
+                spread(0.618_034, 170.0) - 87.0,
+                spread(0.754_878, 102.0) - 3.0,
+            );
+            let step = Vec2::from_angle(spread(0.569_840, 3.2)) * 0.05;
+            let sides = ground_height(p + step) + ground_height(p - step);
+            most = most.max((sides - 2.0 * ground_height(p)).abs() / step.length_squared());
+        }
+        assert!(most > 0.5 && most < Horizon::BEND, "{most}");
+    }
+
+    #[test]
+    fn the_horizon_leaves_out_most_rays_that_miss_and_none_that_hit() {
+        let mut scene = SnowShoreMacroScene::new();
+        for (t, amplitude) in [(0.0, 0.14), (14.0, -0.31), (29.97, 0.0), (3.0, 2.0)] {
+            scene.waves.amplitude = amplitude;
+            let camera = scene.camera(t);
+            let pixels = (0..18).flat_map(|y| (0..32).map(move |x| (x, y)));
+            let rays: Vec<_> = pixels
+                .map(|(x, y)| camera.ray(x, y, 32, 18, (0.5, 0.5)))
+                .collect();
+            let hits = assert_plain_hits(&scene, &rays, t);
+            let (frame, horizon) = (scene.frame(t), Horizon::new(rays[0].origin));
+            let left_out = rays.iter().filter(|ray| frame.clears(&horizon, ray));
+            let (left_out, missed) = (left_out.count(), hits.iter().filter(|h| h.is_none()));
+            let missed = missed.count();
+            // The highest waves reach over the camera, so no direction is safe.
+            let expected = if amplitude > 1.0 { 0 } else { missed * 9 / 10 };
+            assert!(
+                (expected..=missed).contains(&left_out),
+                "{left_out} of {missed}"
+            );
+            assert_eq!(left_out > 100, amplitude < 1.0, "{left_out} of {missed}");
+        }
+    }
+
+    #[test]
+    fn rays_that_do_not_fit_the_horizon_are_followed() {
+        let scene = SnowShoreMacroScene::new();
+        let frame = scene.frame(0.0);
+        let origin = scene.camera(0.0).position;
+        let horizon = Horizon::new(origin);
+        let clears = |origin: Vec3, dir: Vec3| frame.clears(&horizon, &Ray { origin, dir });
+        let up = Vec3::new(0.1, 0.5, 1.0).normalize();
+        assert!(clears(origin, up));
+        for axis in Vec3::AXES {
+            assert!(!clears(origin + axis * 1e-3, up));
+        }
+        for dir in [
+            up * 2.0,
+            -up,
+            Vec3::new(0.0, 1.0, 0.05).normalize(),
+            Vec3::new(2.1, 1.0, 1.0).normalize(),
+            Vec3::new(-2.1, 1.0, 1.0).normalize(),
+            Vec3::NAN,
+            Vec3::ZERO,
+        ] {
+            assert!(!clears(origin, dir), "{dir}");
+        }
+        assert!(!clears(Vec3::NAN, up));
+        // The ground table ends before these rays do.
+        for origin in [Vec3::new(0.0, 9.0, 40.0), Vec3::new(80.0, 9.0, -1.0)] {
+            let (horizon, dir) = (Horizon::new(origin), Vec3::new(0.3, 0.9, 1.0).normalize());
+            assert!(!frame.clears(&horizon, &Ray { origin, dir }), "{origin}");
+        }
+        let ray = Ray {
+            origin: between_the_boulders(),
+            dir: Vec3::new(0.45, 0.3, 1.0).normalize(),
+        };
+        let hit = assert_plain_hits(&scene, &[ray], 0.0)[0];
+        assert_eq!(hit.map(|hit| hit.surface_id), Some(SURF_ROCK));
+    }
+
+    #[test]
+    fn batches_of_every_size_put_each_hit_in_its_place() {
+        let scene = SnowShoreMacroScene::new();
+        let (frame, camera) = (scene.frame(0.0), scene.camera(0.0));
+        let ray = |i: u32| camera.ray(i * 37 % 64, i * 11 % 36, 64, 36, (0.5, 0.5));
+        let mut rays: Vec<_> = (0..130).map(ray).collect();
+        // These start elsewhere, below the horizon of the first ray.
+        for ray in rays.iter_mut().skip(5).step_by(9) {
+            ray.origin.y = 0.5;
+        }
+        let bits = |hit: Hit| (hit.t.to_bits(), hit.normal, hit.surface_id);
+        let expected: Vec<_> = rays
+            .iter()
+            .map(|ray| frame.trace_primary(ray).map(bits))
+            .collect();
+        let stale = rays.iter().find_map(|ray| frame.trace_primary(ray));
+        for n in [0, 1, 2, 63, 64, 65, 130] {
+            for start in [0, 7] {
+                let end = (start + n).min(rays.len());
+                let mut hits = vec![stale; end - start];
+                scene.frame(0.0).trace_batch(&rays[start..end], &mut hits);
+                let actual: Vec<_> = hits.into_iter().map(|hit| hit.map(bits)).collect();
+                assert_eq!(actual, expected[start..end], "{n} rays from {start}");
             }
         }
     }
