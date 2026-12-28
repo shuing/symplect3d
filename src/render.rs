@@ -9,7 +9,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use glam::{DVec3, Vec3};
 
-use crate::backend::ComputeBackend;
+use crate::backend::{try_for_each_in_order, ComputeBackend};
 use crate::camera::Camera;
 use crate::color::{BlockQuantizer, Lanes, BLOCK};
 use crate::math::Ray;
@@ -633,7 +633,7 @@ pub fn try_render_layers<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
         .zip(geometry.chunks_exact_mut(w))
         .map(|rows| (rows, behind_rows.as_mut().and_then(Iterator::next)))
         .collect();
-    backend.try_for_each_mut(&mut rows, |y, (rows, behind_row)| {
+    try_for_each_in_order(backend, &mut rows, |y, (rows, behind_row)| {
         let ((beauty_row, clay_row), geo_row) = rows;
         // Rays, ids and dither use the pixel numbers of the whole frame.
         let py = region.y + y as u32;
