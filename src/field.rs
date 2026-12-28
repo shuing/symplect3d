@@ -186,7 +186,7 @@ impl WaveFrame {
 
     /// No crest rises above this height at any point or time.
     #[inline]
-    pub(crate) fn max_height(&self) -> f32 {
+    pub fn max_height(&self) -> f32 {
         self.max_height
     }
 
