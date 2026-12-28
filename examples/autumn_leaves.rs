@@ -35,7 +35,8 @@ const PILES: [(LeafShape, Vec3, f32); 2] = [
     (LeafShape::Ginkgo, Vec3::new(0.33, 0.0, -0.16), 0.19),
 ];
 
-/// Shape, place in the picture and attitude of each falling leaf, and its size.
+/// Shape, place and attitude of each falling leaf, and its size. A leaf ends a few cm below
+/// its place, more when it starts on edge.
 const FALLING: [(LeafShape, [f32; 3], [f32; 4], f32); 12] = [
     (
         LeafShape::Maple,
@@ -57,9 +58,9 @@ const FALLING: [(LeafShape, [f32; 3], [f32; 4], f32); 12] = [
     ),
     (
         LeafShape::Bamboo,
-        [-0.030, 0.095, 0.26],
-        [0.66, 0.05, 0.48, 0.58],
-        0.8,
+        [0.128, 0.194, 0.320],
+        [0.30, -0.11, 0.14, 0.94],
+        1.05,
     ),
     (
         LeafShape::Maple,
@@ -93,14 +94,14 @@ const FALLING: [(LeafShape, [f32; 3], [f32; 4], f32); 12] = [
     ),
     (
         LeafShape::Bamboo,
-        [0.255, 0.270, -0.08],
-        [0.60, 0.30, -0.40, 0.62],
+        [0.127, 0.289, 0.053],
+        [0.44, 0.18, 0.23, 0.85],
         0.9,
     ),
     (
         LeafShape::Maple,
-        [0.050, 0.300, -0.20],
-        [0.45, 0.20, 0.30, 0.81],
+        [0.070, 0.304, -0.102],
+        [0.52, 0.40, 0.42, 0.63],
         1.0,
     ),
     (
@@ -411,7 +412,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     for (shape, place, turn, size) in FALLING {
         let mut leaf = Leaves::new(shape.leaf())?;
-        // They drop about this far while they fly.
         let start = Vec3::from_array(place) + Vec3::Y * 0.02;
         leaf.push(start, Vec3::ZERO, Quat::from_array(turn), size)?;
         for _ in 0..FALL_FRAMES.min(frames) {
