@@ -255,6 +255,8 @@ fn outer(v: DVec3) -> DMat3 {
 type Hull = (Vec<DVec3>, Vec<Face>, Vec<Edge>);
 
 /// Quickhull that always adds the point farthest outside, up to [MAX_HULL] vertices.
+/// Which faces see a point is decided on an integer grid, without rounding: the triangles
+/// stay a closed convex surface and no point is added twice.
 fn hull(points: &[DVec3], size: f64) -> io::Result<Hull> {
     let flat = || invalid("mesh is too flat for a convex hull");
     let near = 1e-6 * size;
@@ -293,46 +295,46 @@ fn hull(points: &[DVec3], size: f64) -> io::Result<Hull> {
         (t, n, n.dot(corners[t[0]]))
     };
     let mut triangles: Vec<_> = start.iter().map(|&t| plane(&corners, t)).collect();
+    // Grid of 2^-30 of the size, far finer than `near`; the products below fit in i128.
+    let snap = |p: DVec3| {
+        (p / size * f64::from(1 << 30))
+            .round()
+            .to_array()
+            .map(|x| x as i128)
+    };
+    let mut exact: Vec<[i128; 3]> = corners.iter().map(|&p| snap(p)).collect();
 
-    loop {
+    // Every pass takes another point, so the number of points bounds the loop.
+    let mut taken = vec![false; points.len()];
+    for _ in 0..points.len() {
         let mut used: Vec<usize> = triangles.iter().flat_map(|t| t.0).collect();
         used.sort_unstable();
         used.dedup();
         if used.len() >= MAX_HULL {
             break;
         }
-        let mut best = (near, DVec3::ZERO, 0);
-        for &p in points {
-            for (i, t) in triangles.iter().enumerate() {
+        let mut best = (near, usize::MAX);
+        for (at, &p) in points.iter().enumerate().filter(|&(at, _)| !taken[at]) {
+            for t in &triangles {
                 let d = t.1.dot(p) - t.2;
                 if d > best.0 {
-                    best = (d, p, i);
+                    best = (d, at);
                 }
             }
         }
-        let (distance, p, seed) = best;
-        if distance <= near {
+        let at = best.1;
+        if at == usize::MAX {
             break;
         }
-        // Remove the faces that see the point, together with coplanar neighbours, so that
-        // no new triangle has zero area.
-        let mut seen = vec![false; triangles.len()];
-        seen[seed] = true;
-        let mut queue = vec![seed];
-        while let Some(i) = queue.pop() {
-            let t = triangles[i].0;
-            for k in 0..3 {
-                let (u, v) = (t[k], t[(k + 1) % 3]);
-                for (j, other) in triangles.iter().enumerate() {
-                    if !seen[j] && has_edge(other.0, v, u) && other.1.dot(p) - other.2 > -near {
-                        seen[j] = true;
-                        queue.push(j);
-                    }
-                }
-            }
-        }
+        taken[at] = true;
+        let q = snap(points[at]);
+        let seen: Vec<bool> = triangles
+            .iter()
+            .map(|t| sees(t.0.map(|v| exact[v]), q))
+            .collect();
         let new = corners.len();
-        corners.push(p);
+        corners.push(points[at]);
+        exact.push(q);
         let mut added = Vec::new();
         for (i, t) in triangles.iter().enumerate().filter(|(i, _)| seen[*i]) {
             for k in 0..3 {
@@ -352,32 +354,69 @@ fn hull(points: &[DVec3], size: f64) -> io::Result<Hull> {
             !seen[i - 1]
         });
         triangles.extend(added);
-        if triangles.len() > 4 * MAX_HULL {
-            return Err(flat());
+    }
+
+    // Join triangles into flat polygons, the largest first since its plane is the most
+    // reliable. A triangle joins only where the polygon stays a disk with one outline.
+    let area = |t: [usize; 3]| {
+        (corners[t[1]] - corners[t[0]])
+            .cross(corners[t[2]] - corners[t[0]])
+            .length_squared()
+    };
+    let mut order: Vec<usize> = (0..triangles.len()).collect();
+    order.sort_by(|&i, &j| area(triangles[j].0).total_cmp(&area(triangles[i].0)));
+    let mut group = vec![usize::MAX; triangles.len()];
+    let mut seeds = Vec::new();
+    for &seed in &order {
+        if group[seed] != usize::MAX {
+            continue;
+        }
+        let g = seeds.len();
+        seeds.push(seed);
+        group[seed] = g;
+        let (_, normal, offset) = triangles[seed];
+        let mut grew = true;
+        while grew {
+            grew = false;
+            for (j, &(t, n, _)) in triangles.iter().enumerate() {
+                if group[j] != usize::MAX
+                    || n.dot(normal) < 0.0
+                    || t.iter()
+                        .any(|&v| (normal.dot(corners[v]) - offset).abs() > near)
+                {
+                    continue;
+                }
+                let joined = |k: usize| {
+                    triangles
+                        .iter()
+                        .enumerate()
+                        .any(|(i, o)| group[i] == g && has_edge(o.0, t[(k + 1) % 3], t[k]))
+                };
+                let shared = [joined(0), joined(1), joined(2)];
+                let fits = match shared.iter().filter(|&&s| s).count() {
+                    1 => {
+                        let across = t[(shared.iter().position(|&s| s).unwrap_or(0) + 2) % 3];
+                        !triangles
+                            .iter()
+                            .enumerate()
+                            .any(|(i, o)| group[i] == g && o.0.contains(&across))
+                    }
+                    count => count == 2,
+                };
+                if fits {
+                    group[j] = g;
+                    grew = true;
+                }
+            }
         }
     }
+    // Number the polygons in the order of their first triangles.
+    let mut firsts: Vec<usize> = (0..seeds.len()).collect();
+    firsts.sort_by_key(|&g| group.iter().position(|&x| x == g));
 
-    // Join coplanar triangles into polygons.
-    let mut group = vec![usize::MAX; triangles.len()];
-    let mut normals: Vec<(DVec3, f64)> = Vec::new();
-    for (i, t) in triangles.iter().enumerate() {
-        let same = normals
-            .iter()
-            .position(|&(n, d)| n.dot(t.1) > 1.0 - 1e-9 && (d - t.2).abs() <= near);
-        group[i] = same.unwrap_or_else(|| {
-            normals.push((t.1, t.2));
-            normals.len() - 1
-        });
-    }
-    let mut used: Vec<usize> = triangles.iter().flat_map(|t| t.0).collect();
-    used.sort_unstable();
-    used.dedup();
-    let id = |v: usize| used.binary_search(&v).unwrap_or(0);
-    let vertices: Vec<DVec3> = used.iter().map(|&v| corners[v]).collect();
-
-    let mut faces = Vec::with_capacity(normals.len());
-    let mut edges = Vec::new();
-    for (g, &(normal, _)) in normals.iter().enumerate() {
+    // Outline of each polygon.
+    let mut rings: Vec<Vec<usize>> = Vec::with_capacity(seeds.len());
+    for &g in &firsts {
         // Directed edges of the group that border another group.
         let mut border = Vec::new();
         for (i, t) in triangles.iter().enumerate().filter(|(i, _)| group[*i] == g) {
@@ -387,35 +426,97 @@ fn hull(points: &[DVec3], size: f64) -> io::Result<Hull> {
                     return Err(flat());
                 };
                 if group[j] != group[i] {
-                    border.push((id(u), id(v)));
-                    if g < group[j] {
-                        edges.push(Edge {
-                            ends: [id(u), id(v)],
-                            faces: [g, group[j]],
-                        });
-                    }
+                    border.push((u, v));
                 }
             }
         }
         let Some(&(first, mut next)) = border.first() else {
             return Err(flat());
         };
-        let mut ring = vec![first as u32];
+        let mut ring = vec![first];
         while next != first && ring.len() <= border.len() {
-            ring.push(next as u32);
+            ring.push(next);
             next = border.iter().find(|e| e.0 == next).ok_or_else(flat)?.1;
         }
+        rings.push(ring);
+    }
+
+    let mut used: Vec<usize> = triangles.iter().flat_map(|t| t.0).collect();
+    used.sort_unstable();
+    used.dedup();
+    // A vertex between only two polygons, on the straight line between its neighbours,
+    // is a point of one edge and not a corner.
+    for &w in &used {
+        let around: Vec<usize> = (0..rings.len())
+            .filter(|&f| rings[f].contains(&w))
+            .collect();
+        if around.len() != 2 || around.iter().any(|&f| rings[f].len() <= 3) {
+            continue;
+        }
+        let ring = &rings[around[0]];
+        let i = ring.iter().position(|&v| v == w).unwrap_or(0);
+        let (u, v) = (
+            ring[(i + ring.len() - 1) % ring.len()],
+            ring[(i + 1) % ring.len()],
+        );
+        let line = (corners[v] - corners[u]).normalize_or_zero();
+        let joined = rings.iter().any(|r| {
+            (0..r.len()).any(|k| {
+                let e = (r[k], r[(k + 1) % r.len()]);
+                e == (u, v) || e == (v, u)
+            })
+        });
+        if !joined && (corners[w] - corners[u]).cross(line).length() <= near {
+            for &f in &around {
+                rings[f].retain(|&x| x != w);
+            }
+        }
+    }
+
+    let mut kept: Vec<usize> = rings.iter().flatten().copied().collect();
+    kept.sort_unstable();
+    kept.dedup();
+    let id = |v: usize| kept.binary_search(&v).unwrap_or(0);
+    let mut faces = Vec::with_capacity(rings.len());
+    let mut edges = Vec::new();
+    for (f, ring) in rings.iter().enumerate() {
+        for k in 0..ring.len() {
+            let (u, v) = (ring[k], ring[(k + 1) % ring.len()]);
+            let other = rings
+                .iter()
+                .position(|r| (0..r.len()).any(|k| r[k] == v && r[(k + 1) % r.len()] == u))
+                .ok_or_else(flat)?;
+            if f < other {
+                edges.push(Edge {
+                    ends: [id(u), id(v)],
+                    faces: [f, other],
+                });
+            }
+        }
+        let normal = triangles[seeds[firsts[f]]].1;
         // The farthest corner bounds the face, so that no vertex lies outside it.
-        let offset = vertices
+        let offset = used
             .iter()
-            .fold(f64::NEG_INFINITY, |m, &v| m.max(normal.dot(v)));
+            .fold(f64::NEG_INFINITY, |m, &v| m.max(normal.dot(corners[v])));
         faces.push(Face {
             normal,
             offset,
-            corners: ring,
+            corners: ring.iter().map(|&v| id(v) as u32).collect(),
         });
     }
+    let vertices: Vec<DVec3> = kept.iter().map(|&v| corners[v]).collect();
+    // Euler's formula of a closed surface without holes.
+    debug_assert_eq!(vertices.len() + faces.len(), edges.len() + 2);
     Ok((vertices, faces, edges))
+}
+
+/// Whether `p` lies strictly on the outer side of the triangle.
+fn sees(t: [[i128; 3]; 3], p: [i128; 3]) -> bool {
+    let [a, b, c] = [t[1], t[2], p].map(|v| [v[0] - t[0][0], v[1] - t[0][1], v[2] - t[0][2]]);
+    c[0] * (a[1] * b[2] - a[2] * b[1])
+        + c[1] * (a[2] * b[0] - a[0] * b[2])
+        + c[2] * (a[0] * b[1] - a[1] * b[0])
+        > 0
 }
 
 fn has_edge(t: [usize; 3], u: usize, v: usize) -> bool {

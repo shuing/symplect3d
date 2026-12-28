@@ -3,6 +3,7 @@
 
 use symplect3d::audio::ring;
 use symplect3d::glam::{DVec3, Mat3, Quat, Vec2, Vec3};
+use symplect3d::math::hash_u32;
 use symplect3d::rigid::{ContactEvent, ContactMaterial, RigidBody, RigidShape, RigidWorld};
 
 const G: f32 = 9.81;
@@ -266,6 +267,75 @@ fn a_fine_mesh_keeps_a_hull_of_64_vertices() {
             .fold(f32::MIN, f32::max);
         assert!(out <= tolerance + 1e-6);
     }
+}
+
+/// A box of n × n quads per side with shared vertices, turned, scaled and with every vertex
+/// moved by up to `amount`.
+fn rough_box(n: i32, seed: u32, amount: f32) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+    let mut k = seed.wrapping_mul(7919);
+    let mut rnd = || {
+        k = k.wrapping_add(1);
+        (hash_u32(k) >> 8) as f32 / (1 << 24) as f32
+    };
+    let q = Quat::from_xyzw(rnd() - 0.5, rnd() - 0.5, rnd() - 0.5, rnd() + 0.1).normalize();
+    let scale = Vec3::new(0.1 + rnd(), 0.1 + rnd(), 0.1 + rnd());
+    let mut ids = std::collections::BTreeMap::new();
+    let (mut p, mut t) = (Vec::new(), Vec::new());
+    for axis in 0..3 {
+        for side in [0, n] {
+            for (i, j) in (0..n).flat_map(|i| (0..n).map(move |j| (i, j))) {
+                let corners = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)].map(|(a, b)| {
+                    let mut c = [0; 3];
+                    c[axis] = side;
+                    c[(axis + 1) % 3] = a;
+                    c[(axis + 2) % 3] = b;
+                    *ids.entry(c).or_insert_with(|| {
+                        let x = Vec3::from_array(c.map(|c| c as f32)) / n as f32 * 2.0 - 1.0;
+                        let shift = Vec3::new(rnd() - 0.5, rnd() - 0.5, rnd() - 0.5) * amount;
+                        p.push(q * ((x + shift) * scale));
+                        p.len() as u32 - 1
+                    })
+                });
+                let [a, b, c, d] = corners;
+                if side == 0 {
+                    t.extend([[a, c, b], [a, d, c]]);
+                } else {
+                    t.extend([[a, b, c], [a, c, d]]);
+                }
+            }
+        }
+    }
+    (p, t)
+}
+
+#[test]
+fn nearly_flat_sides_give_a_closed_hull() {
+    // Bumps of the order of the merging distance, 1e-6 of the size. These seeds used to
+    // include (2, 42), (3, 7) and (3, 10), which never returned, and (2, 0), refused as flat.
+    let cases = (0..60).map(|s| (2, s)).chain((0..12).map(|s| (3, s)));
+    for (n, seed) in cases {
+        let (p, t) = rough_box(n, seed * 31 + n as u32 + 2000, 1e-5);
+        let shape = RigidShape::from_mesh(&p, &t).unwrap();
+        let margin = 1e-4 * shape.radius();
+        assert!(shape.tolerance() <= margin, "{n} {seed}");
+        assert!(shape.vertices().len() < 64, "{n} {seed}");
+        for v in shape.vertices() {
+            let on = shape
+                .planes()
+                .filter(|(normal, d)| (normal.dot(v) - d).abs() <= margin)
+                .count();
+            assert!(shape
+                .planes()
+                .all(|(normal, d)| normal.dot(v) - d <= margin));
+            assert!(on >= 3, "{n} {seed}: a corner of {on} faces");
+        }
+    }
+}
+
+#[test]
+fn a_mesh_thinner_than_a_millionth_of_its_size_is_refused() {
+    let (p, t) = box_mesh(Vec3::ZERO, Vec3::new(1.0, 1.0, 4e-7));
+    assert!(RigidShape::from_mesh(&p, &t).is_err());
 }
 
 #[test]
