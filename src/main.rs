@@ -14,6 +14,7 @@ use std::time::Instant;
 
 use symplect3d::audio::{audio_frame_count, synthesize_wav};
 use symplect3d::backend::{ComputeBackend, CpuRayonBackend};
+use symplect3d::motion::{try_render_motion, MotionField};
 use symplect3d::qa::QaReport;
 use symplect3d::render::{
     try_compose_split, try_render_with, DualRenderOutput, EncodedPng, Region, RenderConfig,
@@ -59,6 +60,9 @@ RENDER OPTIONS:
   --shutter <degrees>  Motion blur, one moment per sample. A divisor of 360 (180 is half a frame)
   --out <dir>          Output directory (default ./out)
   --qa-json <path>     QA report (qa.json becomes qa_NNNN.json for multiple frames)
+  --motion <path.flo>  Exact motion of each pixel to the next frame (motion_NNNN.flo for
+                       multiple frames), plus NAME_mask.png (255 visible, 128 hidden,
+                       64 leaves the picture, 0 unknown) and NAME_ids.png (surface IDs)
 
 AUDIO OPTIONS:
   --scene <name>       Same presets and default as render
@@ -232,6 +236,14 @@ fn report_path(path: &Path, frame: u32, frames: u32) -> PathBuf {
     path.with_file_name(format!("{stem}_{frame:04}.{ext}"))
 }
 
+/// The flow, the visibility mask and the surface IDs of one frame.
+fn motion_paths(path: &Path, frame: u32, frames: u32) -> [PathBuf; 3] {
+    let flow = report_path(path, frame, frames);
+    let stem = flow.file_stem().unwrap_or_default().to_string_lossy();
+    let [mask, ids] = ["mask", "ids"].map(|kind| flow.with_file_name(format!("{stem}_{kind}.png")));
+    [flow, mask, ids]
+}
+
 /// Identifies an existing file or directory.
 #[cfg(unix)]
 type Identity = (u64, u64);
@@ -374,6 +386,7 @@ fn cmd_render(args: &[String]) -> io::Result<()> {
     let mut frames = 1;
     let mut out_dir = Path::new("out");
     let mut qa_json = None;
+    let mut motion = None;
     let mut options = RenderOptions::default();
 
     for pair in option_values(args) {
@@ -398,6 +411,7 @@ fn cmd_render(args: &[String]) -> io::Result<()> {
             "--samples" => cfg.samples = parse_uint(flag, val)?,
             "--out" => out_dir = Path::new(val),
             "--qa-json" => qa_json = Some(Path::new(val)),
+            "--motion" => motion = Some(Path::new(val)),
             "--region" => options = options.region(parse_region(val)?),
             "--shutter" => options = options.shutter(parse_shutter(val)?),
             _ => return Err(invalid(format!("unknown render option {flag:?}"))),
@@ -438,6 +452,18 @@ fn cmd_render(args: &[String]) -> io::Result<()> {
         }
         create_parent(path)?;
     }
+    if let Some(path) = motion {
+        let flo = path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("flo"));
+        if !flo || path.is_dir() {
+            return Err(invalid("--motion requires a filename that ends in .flo"));
+        }
+        if last == u32::MAX {
+            return Err(invalid("--motion needs a frame after the last one"));
+        }
+        create_parent(path)?;
+    }
     fs::create_dir_all(out_dir).map_err(|e| name_file(e, "create the directory", out_dir))?;
     let image_path = |name: &str, frame: u32| out_dir.join(format!("{name}_{frame:04}.png"));
     let image_names: &[&str] = match pass {
@@ -449,7 +475,10 @@ fn cmd_render(args: &[String]) -> io::Result<()> {
     };
     require_separate_files((cfg.frame..=last).flat_map(|frame| {
         let images = image_names.iter().map(move |name| image_path(name, frame));
-        images.chain(qa_json.map(|path| report_path(path, frame, frames)))
+        let motion = motion.map(|path| motion_paths(path, frame, frames));
+        images
+            .chain(motion.into_iter().flatten())
+            .chain(qa_json.map(|path| report_path(path, frame, frames)))
     }))?;
     let scene = scene_id.build();
     let backend = CpuRayonBackend::new();
@@ -485,6 +514,14 @@ fn cmd_render(args: &[String]) -> io::Result<()> {
             index: frame,
             out: &out,
             images,
+            motion: match motion {
+                Some(path) => Some((
+                    try_render_motion(scene.as_ref(), &backend, cfg, options.region)
+                        .map_err(|e| context(e, format_args!("frame {frame:04}: cannot render")))?,
+                    motion_paths(path, frame, frames),
+                )),
+                None => None,
+            },
             report: qa_json.map(|path| report_path(path, frame, frames)),
         };
         let qa = publish_frame(&backend, &mut written, finished)?;
@@ -520,6 +557,7 @@ struct Frame<'a> {
     index: u32,
     out: &'a DualRenderOutput,
     images: Vec<(Source, PathBuf)>,
+    motion: Option<(MotionField, [PathBuf; 3])>,
     report: Option<PathBuf>,
 }
 
@@ -567,7 +605,14 @@ fn publish_frame(
         let png = png.expect("the backend runs every job");
         write_frame_output(written, index, path, |path| png?.save(path))?;
     }
-    // A successful report must only be published after all requested PNGs flush.
+    if let Some((motion, [flow, mask, ids])) = &frame.motion {
+        write_frame_output(written, index, flow, |path| motion.save_flo(path))?;
+        write_frame_output(written, index, mask, |path| {
+            motion.save_visibility_png(path)
+        })?;
+        write_frame_output(written, index, ids, |path| motion.save_surface_id_png(path))?;
+    }
+    // A successful report must only be published after all requested files flush.
     if let Some(path) = &frame.report {
         write_frame_output(written, index, path, |path| qa.save_json(path))?;
     }
@@ -662,6 +707,7 @@ mod tests {
                     (Source::Beauty, dir.join("beauty.png")),
                     (Source::Clay, dir.join("clay.png")),
                 ],
+                motion: None,
                 report,
             };
             let backend = CpuRayonBackend::new();

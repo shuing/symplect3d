@@ -15,7 +15,7 @@
 最初の `cargo` コマンドで、エンジンがお使いのマシンでビルドでき、動くことを確かめます。最後の3つは、リポジトリの隣に自分のクレートを作って実行します。
 
 ```bash
-git clone --branch v0.1.3 https://github.com/tuzuminami/symplect3d
+git clone --branch v0.2.0 https://github.com/tuzuminami/symplect3d
 cd symplect3d
 cargo run --release --locked -- render --scene shore --pass both --width 640 --height 360 --samples 1 --out ./out/reference --qa-json ./out/reference/qa.json
 cargo new ../shoreline-work
@@ -40,7 +40,7 @@ cargo run --release --manifest-path ../shoreline-work/Cargo.toml
 
 - 水の膜の遡上と引き。`WaveField` は波の形であり、浜の上の流れではありません。
 - 水に運ばれて薄れていく泡のレース模様。
-- 水を通した屈折と、砂の濡れ具合の記憶。
+- 砂の濡れ具合の記憶。水を通した屈折には `refraction::ClearMedium` を使います。
 
 ## 見た目と動き
 
@@ -61,5 +61,5 @@ cargo run --release --manifest-path ../shoreline-work/Cargo.toml
 - Clay と Beauty が一次ヒットを共有し、`QaReport::evaluate` の `geometry_parity_mismatch_px` と `clay_max_chroma_diff` が 0 です。これは形が正しい証明ではないため、画像でも確かめます。
 - 同じフレームを `RAYON_NUM_THREADS=1` と複数スレッドで描くと、PNG がバイト単位で一致します。
 - 連続するフレームに、ちらつき、急な飛び、すり抜け、浮きがありません。
-- 広い白飛びがありません。`beauty_clipped_white_pct` は、全チャンネルが 250 以上の画素の割合です。v0.1.3 までは 255 の画素だけを数えて 0 のままになるため、自分で数えます。
+- 広い白飛びがありません。`beauty_clipped_white_pct` は、全チャンネルが 250 以上の画素の割合です。
 - 報告に、作ったもの、近似したこと、1フレームの描画時間、サンプル数、未完と未確認の項目を書きます。

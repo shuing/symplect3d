@@ -15,7 +15,7 @@
 最初の `cargo` コマンドで、エンジンがお使いのマシンでビルドでき、動くことを確かめます。最後の3つは、リポジトリの隣に自分のクレートを作って実行します。
 
 ```bash
-git clone --branch v0.1.3 https://github.com/tuzuminami/symplect3d
+git clone --branch v0.2.0 https://github.com/tuzuminami/symplect3d
 cd symplect3d
 cargo run --release --locked --example shower_film -- 30 640 360 4 ./out/film
 cargo new ../foam-work
@@ -30,13 +30,16 @@ cargo run --release --manifest-path ../foam-work/Cargo.toml
 ## エンジンで使えるもの
 
 - `film::Film` と `film::Liquid::SHAMPOO` または `WATER`。`pour`、`set_relief`、`step_with`、高さと傾きを返す `sample`。`examples/shower_film.rs` が出発点になります（肌の帯は壁に置き換えます）。
+- `foam::Lather`: 壁を滑り、押し合い、粗大化し、割れる泡です（`Froth`、`add`、`step_with`）。
+- 石けん膜の干渉色は `foam::FilmReflectance` で求めます。`examples/lather.rs` は泡の集まりと1つの石けん玉を描いていて、タイルの壁も出発点になります。
 - `render::Scene`、`sdf`、`material::LightingRig`。
 
 ## 自分で作るもの
 
 着手時に現在のソースで確認してください。使った近似はコードのコメントに書き、報告にも挙げます。
 
-- 泡、泡どうしの境の膜、干渉色。
+- 泡を描く `render::Scene`。`examples/lather.rs` の描画は作例の中にあり、ライブラリの機能ではありません。
+- 流れる水に運ばれる泡と、膜の合体。`Lather` はどちらも扱わず、割れた膜の液は `film::Film` に加わりません。
 - しずく。液膜は滴らず、玉にならず、糸も引きません。
 
 ## 見た目と動き
@@ -58,5 +61,5 @@ cargo run --release --manifest-path ../foam-work/Cargo.toml
 - Clay と Beauty が一次ヒットを共有し、`QaReport::evaluate` の `geometry_parity_mismatch_px` と `clay_max_chroma_diff` が 0 です。これは形が正しい証明ではないため、画像でも確かめます。
 - 同じフレームを `RAYON_NUM_THREADS=1` と複数スレッドで描くと、PNG がバイト単位で一致します。
 - 連続するフレームに、ちらつき、急な飛び、すり抜け、浮きがありません。
-- 広い白飛びがありません。`beauty_clipped_white_pct` は、全チャンネルが 250 以上の画素の割合です。v0.1.3 までは 255 の画素だけを数えて 0 のままになるため、自分で数えます。
+- 広い白飛びがありません。`beauty_clipped_white_pct` は、全チャンネルが 250 以上の画素の割合です。
 - 報告に、作ったもの、近似したこと、1フレームの描画時間、サンプル数、未完と未確認の項目を書きます。
