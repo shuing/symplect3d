@@ -24,6 +24,9 @@
 //! rounds exactly, and chooses its substeps from maxima over all cells. Its output bits do
 //! not depend on the thread count.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, RwLock};
+
 use glam::{Vec2, Vec3};
 
 use crate::backend::ComputeBackend;
@@ -31,8 +34,14 @@ use crate::backend::ComputeBackend;
 /// Cells beyond each side edge. They repeat the edge, so inner loops need no branches.
 const PAD: usize = 2;
 
-/// Cells per parallel task, rounded down to whole rows.
-const TASK: usize = 2048;
+/// Cells that keep one thread busy. With fewer, threads wait for each other for too long.
+const SHARE: usize = 3072;
+
+/// Blocks of rows per thread. When a thread is slow, others take over the last ones.
+const BLOCKS: usize = 3;
+
+/// Fewest rows in a block. The velocities between two blocks are computed for both.
+const FEWEST_ROWS: usize = 4;
 
 /// Highest share of a cell that a velocity may cross in one substep. A limited face holds
 /// at most 1.5 times the thickness of its cell, so four faces cannot take more than all.
@@ -198,7 +207,7 @@ pub struct Film {
 
 /// Padded rows of the thickness in the cells and of the velocities through their left and
 /// lower faces. Both velocities have one row more than there are cells. The spare row of
-/// `across` stays zero and lets both share their parallel tasks.
+/// `across` stays zero.
 #[derive(Debug, Clone)]
 struct Flow {
     thickness: Vec<f32>,
@@ -206,11 +215,49 @@ struct Flow {
     along: Vec<f32>,
 }
 
+/// Rows of the fields of a [Flow], in the order of the constants below.
+type Block<'a> = [&'a mut [f32]; 3];
+const THICKNESS: usize = 0;
+const ACROSS: usize = 1;
+const ALONG: usize = 2;
+
+impl Flow {
+    /// Splits the fields into blocks of `size` entries. The last block takes the rest and the
+    /// row that only the velocities have.
+    fn split(&mut self, size: usize) -> Vec<RwLock<Block<'_>>> {
+        let count = self.thickness.len().div_ceil(size);
+        let mut rest = [
+            &mut self.thickness[..],
+            &mut self.across[..],
+            &mut self.along[..],
+        ];
+        let mut blocks = Vec::with_capacity(count);
+        for _ in 1..count {
+            blocks.push(RwLock::new(rest.each_mut().map(|rest| {
+                let (block, above) = std::mem::take(rest).split_at_mut(size);
+                *rest = above;
+                block
+            })));
+        }
+        blocks.push(RwLock::new(rest));
+        blocks
+    }
+}
+
 /// Largest thickness and speed in a set of cells. Maxima do not depend on their order.
 #[derive(Debug, Clone, Copy, Default)]
 struct Peak {
     thickness: f32,
     speed: f32,
+}
+
+impl Peak {
+    fn max(self, other: Self) -> Self {
+        Self {
+            thickness: larger(self.thickness, other.thickness),
+            speed: larger(self.speed, other.speed),
+        }
+    }
 }
 
 impl Film {
@@ -428,9 +475,9 @@ impl Film {
         }
         let solver = Solver::new(self, step.gravity);
         let mut flow = self.flow.clone();
-        // The outer launch moves all the work onto a worker thread, where the many small
-        // launches of the substeps cost much less. Rayon runs a launch with a single item on
-        // the calling thread, so an empty second item goes along.
+        // The outer launch moves all the work onto a worker thread, where further launches
+        // cost much less. Rayon runs a launch with a single item on the calling thread, so an
+        // empty second item goes along.
         backend.try_for_each_mut(&mut [Some(&mut flow), None], |_, flow| {
             let Some(flow) = flow else { return Ok(()) };
             let mut rate = vec![0.0; self.relief.len()];
@@ -623,8 +670,16 @@ struct Solver<'a> {
     stiffness: f32,
     /// Whether shear thins the liquid.
     thins: bool,
-    /// Rows per parallel task.
-    block: usize,
+}
+
+/// Progress through the substeps of a step.
+struct Plan {
+    /// Substeps before the current one, and the time that is left from its start in s.
+    taken: u32,
+    left: f32,
+    /// Length of the current substep in s, and how many of these fill the time that is left.
+    dt: f32,
+    count: f32,
 }
 
 impl<'a> Solver<'a> {
@@ -641,17 +696,15 @@ impl<'a> Solver<'a> {
             tension,
             stiffness: gain * waves * (gravity.z.abs() + waves * tension),
             thins,
-            block: (TASK / film.stride()).max(1),
         }
     }
 
-    /// The entries of a row from the given column on, with rows clamped to the grid.
+    /// A padded row of a table with an entry for each cell. Beyond the grid the edge repeats.
     #[inline(always)]
-    fn row<'b>(&self, grid: &'b [f32], row: isize, first: isize, count: usize) -> &'b [f32] {
+    fn row<'b>(&self, table: &'b [f32], row: isize) -> &'b [f32] {
         let stride = self.film.stride();
-        let last = (grid.len() / stride) as isize - 1;
-        let start = row.clamp(0, last) as usize * stride;
-        &grid[start..start + stride][(PAD as isize + first) as usize..][..count]
+        let row = row.clamp(0, self.film.rows as isize - 1) as usize;
+        &table[row * stride..][..stride]
     }
 
     fn peak(&self, flow: &Flow) -> Peak {
@@ -669,36 +722,96 @@ impl<'a> Solver<'a> {
         rate: &[f32],
         now: &mut Flow,
     ) -> Result<(), &'static str> {
+        let Film { columns, rows, .. } = *self.film;
+        let stride = self.film.stride();
+        let threads = backend.capabilities().worker_threads;
+        let team = (columns * rows).div_ceil(SHARE).min(threads).max(1);
+        let blocks = if team == 1 { 1 } else { team * BLOCKS };
+        let size = rows.div_ceil(blocks).max(FEWEST_ROWS) * stride;
+
+        // Liquid that lands during the step makes the film thicker and its waves faster.
+        let landing = rate.iter().fold(0.0, |a, &b| larger(a, b));
+        let plan = RwLock::new(self.plan(0, duration, self.peak(now), landing)?);
         let mut next = now.clone();
-        let mut pressure = vec![0.0; rate.len()];
         // Slow films move less per substep than the last digit of their thickness. The sum
         // of the changes is small enough to keep them.
         let mut change = vec![0.0; rate.len()];
-        let mut peak = self.peak(now);
-        // Liquid that lands during the step makes the film thicker and its waves faster.
-        let landing = rate.iter().fold(0.0, |a, &b| larger(a, b));
-        let mut left = duration;
-        for taken in 0..MAX_SUBSTEPS {
-            let count = (left / self.stable_step(peak, landing)).ceil().max(1.0);
-            if count > (MAX_SUBSTEPS - taken) as f32 {
-                break;
-            }
-            let dt = left / count;
-            self.weigh(backend, now, &mut pressure)?;
-            peak.speed = self.accelerate(backend, dt, now, &pressure, &mut next)?;
-            peak.thickness = self.transport(backend, dt, now, rate, &mut change, &mut next)?;
-            std::mem::swap(now, &mut next);
-            if count == 1.0 {
-                let state = [&now.thickness, &now.across, &now.along];
-                return if state.into_iter().flatten().all(|v| v.is_finite()) {
-                    Ok(())
-                } else {
-                    Err("non-finite film update")
+        {
+            let flows = [now.split(size), next.split(size)];
+            let changes = change.chunks_mut(size);
+            let changes: Vec<_> = changes
+                .map(|change| Mutex::new((change, Peak::default())))
+                .collect();
+            let blocks = changes.len();
+            let team = team.min(blocks);
+            let rounds = Rounds::new(blocks);
+            // Rayon needs longer to wake its threads than they need for a substep. So one
+            // launch keeps a few of them for all substeps.
+            let mut lines = vec![vec![0.0; LINES * stride]; team];
+            backend.try_for_each_mut(&mut lines, |member, lines| {
+                let advance_block = |substep: usize, block: usize| {
+                    let (from, to) = (&flows[substep % 2], &flows[1 - substep % 2]);
+                    let around = [block.checked_sub(1), Some(block), Some(block + 1)]
+                        .map(|block| Some(from.get(block?)?.read().unwrap()));
+                    let near = Near {
+                        blocks: around.each_ref().map(|block| {
+                            let fields = block.as_ref().map(|block| block.each_ref());
+                            fields.map_or([&[][..]; 3], |fields| fields.map(|field| &**field))
+                        }),
+                        first: block * size,
+                        size,
+                        rows,
+                        stride,
+                    };
+                    let dt = plan.read().unwrap().dt;
+                    let mut next = to[block].write().unwrap();
+                    let mut change = changes[block].lock().unwrap();
+                    let (change, peak) = &mut *change;
+                    *peak = self.sweep(dt, &near, rate, &mut next, change, lines);
                 };
-            }
-            left -= dt;
+                let next_substep = || {
+                    let mut plan = plan.write().unwrap();
+                    let Plan {
+                        taken,
+                        left,
+                        dt,
+                        count,
+                    } = *plan;
+                    if count == 1.0 {
+                        return Ok(false);
+                    }
+                    let peaks = changes.iter().map(|change| change.lock().unwrap().1);
+                    let peak = peaks.fold(Peak::default(), Peak::max);
+                    *plan = self.plan(taken + 1, left - dt, peak, landing)?;
+                    Ok(true)
+                };
+                rounds.help(member * blocks / team, advance_block, next_substep)
+            })?;
         }
-        Err("film needs too many substeps, so use larger cells or a shorter step")
+        if plan.into_inner().unwrap().taken % 2 == 0 {
+            std::mem::swap(now, &mut next);
+        }
+        let state = [&now.thickness, &now.across, &now.along];
+        if state.into_iter().flatten().all(|v| v.is_finite()) {
+            Ok(())
+        } else {
+            Err("non-finite film update")
+        }
+    }
+
+    /// Splits the time that is left into substeps that are stable for the maxima of the flow.
+    fn plan(&self, taken: u32, left: f32, peak: Peak, landing: f32) -> Result<Plan, &'static str> {
+        let count = (left / self.stable_step(peak, landing)).ceil().max(1.0);
+        if count > (MAX_SUBSTEPS - taken) as f32 {
+            return Err("film needs too many substeps, so use larger cells or a shorter step");
+        }
+        let dt = left / count;
+        Ok(Plan {
+            taken,
+            left,
+            dt,
+            count,
+        })
     }
 
     /// Longest substep that keeps waves stable and leaves room below the Courant limit for
@@ -715,114 +828,200 @@ impl<'a> Solver<'a> {
         run.min(1.2 / (self.stiffness * thickness(run)).sqrt())
     }
 
-    /// Pressure over density from the weight and the curvature of the surface.
-    fn weigh<B: ComputeBackend + ?Sized>(
+    /// Advances a block of rows by one substep: the velocities, and then the thickness with
+    /// what they carry and what lands. `change` is the difference from the start of the step.
+    /// Returns the maxima.
+    ///
+    /// A single pass keeps the rows in the cache.
+    fn sweep(
         &self,
-        backend: &B,
-        now: &Flow,
-        pressure: &mut [f32],
-    ) -> Result<(), &'static str> {
+        dt: f32,
+        now: &Near,
+        rate: &[f32],
+        next: &mut Block,
+        change: &mut [f32],
+        lines: &mut [f32],
+    ) -> Peak {
         let stride = self.film.stride();
         let n = self.film.columns;
-        let curve = self.tension / (self.film.cell * self.film.cell);
-        let mut blocks: Vec<_> = pressure.chunks_mut(self.block * stride).collect();
-        backend.try_for_each_mut(&mut blocks, |block, rows| {
-            for (k, out) in rows.chunks_exact_mut(stride).enumerate() {
-                let j = (block * self.block + k) as isize;
-                let level = |dj, di| {
-                    let h = self.row(&now.thickness, j + dj, di, n);
-                    (h, self.row(&self.film.relief, j + dj, di, n))
-                };
-                let [c, w, e, s, m] =
-                    [(0, 0), (0, -1), (0, 1), (-1, 0), (1, 0)].map(|(dj, di)| level(dj, di));
-                let cells = &mut out[PAD..PAD + n];
-                for i in 0..n {
-                    let at = |(h, relief): (&[f32], &[f32])| h[i] + relief[i];
-                    let here = at(c);
-                    let around = (at(w) + at(e)) + (at(s) + at(m));
-                    cells[i] = -self.gravity.z * here - curve * (around - 4.0 * here);
-                }
-                extend(out);
+        let share = dt / self.film.cell;
+        let start = &self.film.flow.thickness[..];
+        let mut lines = lines.chunks_exact_mut(stride);
+        // Pressure in three rows, flux through the left, lower and upper faces of a row, and
+        // the velocity through the upper faces of the block.
+        let [mut below, mut here, mut above, side, mut low, mut high, border]: [_; LINES] =
+            std::array::from_fn(|_| lines.next().unwrap());
+        // Flux through the lower faces of row j.
+        let climb = |j: isize, along: &[f32], out: &mut [f32]| {
+            let cells = [-2, -1, 0, 1].map(|dj| part(now.row(THICKNESS, j + dj), 0, n));
+            fluxes(part(along, 0, n), cells, &mut out[..n]);
+        };
+
+        let first = (now.first / stride) as isize;
+        let [thickness, across, along] = next;
+        // The upper faces belong to the next block, if there is one.
+        let mut along = along.chunks_exact_mut(stride).chain([border]);
+        self.weigh(now, first - 1, below);
+        self.weigh(now, first, here);
+        let lower = along.next().unwrap();
+        let mut peak = Peak {
+            speed: self.push_along(dt, now, first, [below, here], lower),
+            ..Peak::default()
+        };
+        climb(first, lower, low);
+        let rows = thickness.chunks_exact_mut(stride);
+        let rows = rows.zip(change.chunks_exact_mut(stride));
+        let faces = across.chunks_exact_mut(stride).zip(along);
+        for (j, ((out, change), (across, along))) in (first..).zip(rows.zip(faces)) {
+            self.weigh(now, j + 1, above);
+            let speeds = [
+                self.push_across(dt, now, j, [below, here, above], across),
+                self.push_along(dt, now, j + 1, [here, above], along),
+            ];
+            peak.speed = speeds.into_iter().fold(peak.speed, larger);
+            climb(j + 1, along, high);
+            let cells = [-2, -1, 0, 1].map(|di| part(now.row(THICKNESS, j), di, n + 1));
+            fluxes(part(across, 0, n + 1), cells, &mut side[..=n]);
+
+            let (left, right) = (&side[..n], &side[1..][..n]);
+            let (low_side, high_side) = (&low[..n], &high[..n]);
+            let (start, rate) = (
+                part(self.row(start, j), 0, n),
+                part(self.row(rate, j), 0, n),
+            );
+            let (cells, change) = (&mut out[PAD..PAD + n], &mut change[PAD..PAD + n]);
+            for i in 0..n {
+                let gain = (left[i] - right[i]) + (low_side[i] - high_side[i]);
+                let sum = change[i] + (share * gain + dt * rate[i]);
+                // Keeps NaN, which ends the step with an error.
+                let sum = if sum < -start[i] { -start[i] } else { sum };
+                change[i] = sum;
+                cells[i] = start[i] + sum;
             }
-            Ok(())
-        })
+            peak.thickness = larger(peak.thickness, highest(cells));
+            extend(out);
+            std::mem::swap(&mut low, &mut high);
+            (below, here, above) = (here, above, below);
+        }
+        peak
     }
 
-    /// New velocities through all faces. Returns the highest one.
-    fn accelerate<B: ComputeBackend + ?Sized>(
+    /// Pressure over density in a row from the weight and the curvature of the surface.
+    fn weigh(&self, now: &Near, row: isize, out: &mut [f32]) {
+        let n = self.film.columns;
+        let curve = self.tension / (self.film.cell * self.film.cell);
+        let row = row.clamp(0, self.film.rows as isize - 1);
+        let [below, here, above] = [-1, 0, 1].map(|dj| {
+            let relief = self.row(&self.film.relief, row + dj);
+            [now.row(THICKNESS, row + dj), relief]
+        });
+        let [c, w, e, s, m] = [(here, 0), (here, -1), (here, 1), (below, 0), (above, 0)]
+            .map(|(rows, di)| rows.map(|row| part(row, di, n)));
+        let cells = &mut out[PAD..PAD + n];
+        for i in 0..n {
+            let at = |[h, relief]: [&[f32]; 2]| h[i] + relief[i];
+            let here = at(c);
+            let around = (at(w) + at(e)) + (at(s) + at(m));
+            cells[i] = -self.gravity.z * here - curve * (around - 4.0 * here);
+        }
+        extend(out);
+    }
+
+    /// New velocities through the left faces of row `j`. `pressure` holds the row below it,
+    /// the row itself and the one above. Returns the highest velocity.
+    fn push_across(
         &self,
-        backend: &B,
         dt: f32,
-        now: &Flow,
-        pressure: &[f32],
-        next: &mut Flow,
-    ) -> Result<f32, &'static str> {
-        let Film {
-            columns: n, rows, ..
-        } = *self.film;
+        now: &Near,
+        j: isize,
+        pressure: [&[f32]; 3],
+        out: &mut [f32],
+    ) -> f32 {
+        let n = self.film.columns;
         let drains = self.film.drains;
-        let stride = self.film.stride();
         let Vec3 { x: gx, y: gy, .. } = self.gravity;
-        let across = next.across.chunks_mut(self.block * stride);
-        let along = next.along.chunks_mut(self.block * stride);
-        let mut blocks: Vec<_> = across.zip(along).map(|(u, v)| (u, v, 0.0_f32)).collect();
-        let (h, p) = (&now.thickness[..], pressure);
-        let (u, v) = (&now.across[..rows * stride], &now.along[..]);
-        backend.try_for_each_mut(&mut blocks, |block, (across, along, peak)| {
-            for (k, out) in across.chunks_exact_mut(stride).enumerate() {
-                let j = (block * self.block + k) as isize;
-                if j as usize == rows {
-                    break;
-                }
-                let at = |grid, dj, di| self.row(grid, j + dj, di, n + 1);
-                let faces = Faces {
-                    thickness: [at(h, 0, -1), at(h, 0, 0)],
-                    pressure: [at(p, 0, -1), at(p, 0, 0)],
-                    beside: [at(p, -1, -1), at(p, -1, 0), at(p, 1, -1), at(p, 1, 0)],
-                    velocity: [at(u, 0, 0), at(u, 0, -1), at(u, 0, 1)],
-                    parallel: [at(u, -1, 0), at(u, 1, 0)],
-                    crossing: [at(v, 0, -1), at(v, 0, 0), at(v, 1, -1), at(v, 1, 0)],
-                    gravity: [gx, gy],
-                };
-                let through = &mut out[PAD..=PAD + n];
-                self.push(dt, &faces, through);
-                *peak = larger(*peak, highest(through));
-                let left = if drains.left { out[PAD].min(0.0) } else { 0.0 };
-                let right = if drains.right {
-                    out[PAD + n].max(0.0)
-                } else {
-                    0.0
-                };
-                out[..=PAD].fill(left);
-                out[PAD + n..].fill(right);
+        let h = now.row(THICKNESS, j);
+        let [p_below, p, p_above] = pressure;
+        let [u_below, u, u_above] = [-1, 0, 1].map(|dj| now.row(ACROSS, j + dj));
+        let [v, v_above] = [0, 1].map(|dj| now.row(ALONG, j + dj));
+        let at = |row, di| part(row, di, n + 1);
+        let faces = Faces {
+            thickness: [at(h, -1), at(h, 0)],
+            pressure: [at(p, -1), at(p, 0)],
+            beside: [
+                at(p_below, -1),
+                at(p_below, 0),
+                at(p_above, -1),
+                at(p_above, 0),
+            ],
+            velocity: [at(u, 0), at(u, -1), at(u, 1)],
+            parallel: [at(u_below, 0), at(u_above, 0)],
+            crossing: [at(v, -1), at(v, 0), at(v_above, -1), at(v_above, 0)],
+            gravity: [gx, gy],
+        };
+        let through = &mut out[PAD..=PAD + n];
+        self.push(dt, &faces, through);
+        let peak = highest(through);
+        let left = if drains.left { out[PAD].min(0.0) } else { 0.0 };
+        let right = if drains.right {
+            out[PAD + n].max(0.0)
+        } else {
+            0.0
+        };
+        out[..=PAD].fill(left);
+        out[PAD + n..].fill(right);
+        peak
+    }
+
+    /// New velocities through the lower faces of row `j`. `pressure` holds the row below them
+    /// and the one above. Returns the highest velocity.
+    fn push_along(
+        &self,
+        dt: f32,
+        now: &Near,
+        j: isize,
+        pressure: [&[f32]; 2],
+        out: &mut [f32],
+    ) -> f32 {
+        let n = self.film.columns;
+        let drains = self.film.drains;
+        let Vec3 { x: gx, y: gy, .. } = self.gravity;
+        let [p_below, p_above] = pressure;
+        let [h_below, h_above] = [-1, 0].map(|dj| now.row(THICKNESS, j + dj));
+        let [u_below, u_above] = [-1, 0].map(|dj| now.row(ACROSS, j + dj));
+        let [v_below, v, v_above] = [-1, 0, 1].map(|dj| now.row(ALONG, j + dj));
+        let at = |row, di| part(row, di, n);
+        let faces = Faces {
+            thickness: [at(h_below, 0), at(h_above, 0)],
+            pressure: [at(p_below, 0), at(p_above, 0)],
+            beside: [
+                at(p_below, -1),
+                at(p_above, -1),
+                at(p_below, 1),
+                at(p_above, 1),
+            ],
+            velocity: [at(v, 0), at(v_below, 0), at(v_above, 0)],
+            parallel: [at(v, -1), at(v, 1)],
+            crossing: [
+                at(u_below, 0),
+                at(u_below, 1),
+                at(u_above, 0),
+                at(u_above, 1),
+            ],
+            gravity: [gy, gx],
+        };
+        let through = &mut out[PAD..PAD + n];
+        self.push(dt, &faces, through);
+        let peak = highest(through);
+        for v in through {
+            if j == 0 {
+                *v = if drains.bottom { v.min(0.0) } else { 0.0 };
+            } else if j as usize == self.film.rows {
+                *v = if drains.top { v.max(0.0) } else { 0.0 };
             }
-            for (k, out) in along.chunks_exact_mut(stride).enumerate() {
-                let j = (block * self.block + k) as isize;
-                let at = |grid, dj, di| self.row(grid, j + dj, di, n);
-                let faces = Faces {
-                    thickness: [at(h, -1, 0), at(h, 0, 0)],
-                    pressure: [at(p, -1, 0), at(p, 0, 0)],
-                    beside: [at(p, -1, -1), at(p, 0, -1), at(p, -1, 1), at(p, 0, 1)],
-                    velocity: [at(v, 0, 0), at(v, -1, 0), at(v, 1, 0)],
-                    parallel: [at(v, 0, -1), at(v, 0, 1)],
-                    crossing: [at(u, -1, 0), at(u, -1, 1), at(u, 0, 0), at(u, 0, 1)],
-                    gravity: [gy, gx],
-                };
-                let through = &mut out[PAD..PAD + n];
-                self.push(dt, &faces, through);
-                *peak = larger(*peak, highest(through));
-                for v in &mut out[PAD..PAD + n] {
-                    if j == 0 {
-                        *v = if drains.bottom { v.min(0.0) } else { 0.0 };
-                    } else if j as usize == rows {
-                        *v = if drains.top { v.max(0.0) } else { 0.0 };
-                    }
-                }
-                extend(out);
-            }
-            Ok(())
-        })?;
-        Ok(blocks.iter().fold(0.0, |a, block| larger(a, block.2)))
+        }
+        extend(out);
+        peak
     }
 
     /// Advances the velocities through a row of faces. The drag of the wall is implicit, so
@@ -879,68 +1078,139 @@ impl<'a> Solver<'a> {
             out[i] = capped(v, fastest);
         }
     }
+}
 
-    /// Moves liquid through the faces with the new velocities and adds what lands. `change`
-    /// is the difference from the start of the step. Returns the largest thickness.
-    fn transport<B: ComputeBackend + ?Sized>(
-        &self,
-        backend: &B,
-        dt: f32,
-        now: &Flow,
-        rate: &[f32],
-        change: &mut [f32],
-        next: &mut Flow,
-    ) -> Result<f32, &'static str> {
-        let n = self.film.columns;
-        let stride = self.film.stride();
-        let share = dt / self.film.cell;
-        let Flow {
-            thickness,
-            across,
-            along,
-        } = next;
-        let h = &now.thickness[..];
-        // Flux through the lower faces of row j.
-        let climb = |j: isize, out: &mut [f32]| {
-            let cells = [-2, -1, 0, 1].map(|dj| self.row(h, j + dj, 0, n));
-            fluxes(self.row(along, j, 0, n), cells, out);
+/// Rows of memory that [Solver::sweep] needs besides the state.
+const LINES: usize = 7;
+
+/// The rows of a flow in and around a block.
+struct Near<'a> {
+    /// Fields of the block below, of the block itself and of the one above. Those beyond the
+    /// grid are empty.
+    blocks: [[&'a [f32]; 3]; 3],
+    /// First entry of the block, and entries in every block but the last.
+    first: usize,
+    size: usize,
+    /// Rows of cells in the grid, and entries per row.
+    rows: usize,
+    stride: usize,
+}
+
+impl Near<'_> {
+    /// A padded row of a field, with rows clamped to the grid.
+    #[inline(always)]
+    fn row(&self, field: usize, row: isize) -> &[f32] {
+        let last = self.rows - usize::from(field != ALONG);
+        // Counts from the start of the block below, which lies one size before this one.
+        let entry = row.clamp(0, last as isize) as usize * self.stride + self.size - self.first;
+        let [below, block, above] = self.blocks.each_ref().map(|fields| fields[field]);
+        let rows = if entry < self.size {
+            &below[entry..]
+        } else if entry - self.size < block.len() {
+            &block[entry - self.size..]
+        } else {
+            &above[entry - 2 * self.size..]
         };
-        let start = &self.film.flow.thickness[..];
-        let mut blocks: Vec<_> = thickness
-            .chunks_mut(self.block * stride)
-            .zip(change.chunks_mut(self.block * stride))
-            .map(|(rows, change)| (rows, change, 0.0_f32))
-            .collect();
-        backend.try_for_each_mut(&mut blocks, |block, (rows, change, peak)| {
-            let first = (block * self.block) as isize;
-            let (mut side, mut low, mut high) = (vec![0.0; n + 1], vec![0.0; n], vec![0.0; n]);
-            climb(first, &mut low);
-            let rows = rows.chunks_exact_mut(stride);
-            for (k, (out, change)) in rows.zip(change.chunks_exact_mut(stride)).enumerate() {
-                let j = first + k as isize;
-                climb(j + 1, &mut high);
-                let u = self.row(across, j, 0, n + 1);
-                let cells = [-2, -1, 0, 1].map(|di| self.row(h, j, di, n + 1));
-                fluxes(u, cells, &mut side);
-                let (left, right) = (&side[..n], &side[1..][..n]);
-                let (below, above) = (&low[..n], &high[..n]);
-                let (start, rate) = (self.row(start, j, 0, n), self.row(rate, j, 0, n));
-                let (cells, change) = (&mut out[PAD..PAD + n], &mut change[PAD..PAD + n]);
-                for i in 0..n {
-                    let gain = (left[i] - right[i]) + (below[i] - above[i]);
-                    let sum = change[i] + (share * gain + dt * rate[i]);
-                    // Keeps NaN, which ends the step with an error.
-                    let sum = if sum < -start[i] { -start[i] } else { sum };
-                    change[i] = sum;
-                    cells[i] = start[i] + sum;
-                }
-                *peak = larger(*peak, highest(cells));
-                extend(out);
-                std::mem::swap(&mut low, &mut high);
+        &rows[..self.stride]
+    }
+}
+
+/// The entries of a padded row from the given column on.
+#[inline(always)]
+fn part(row: &[f32], first: isize, count: usize) -> &[f32] {
+    &row[(PAD as isize + first) as usize..][..count]
+}
+
+/// Hands out blocks of work in rounds. A round starts when all blocks of the one before are
+/// finished.
+///
+/// Every thread begins with blocks of its own, which it knows from the last round, and then
+/// takes over those that the others have not reached. Any number of threads can help and may
+/// come late. One alone finishes all rounds.
+struct Rounds {
+    /// How many rounds have started each block.
+    started: Vec<AtomicUsize>,
+    /// Blocks finished in all rounds so far.
+    finished: AtomicUsize,
+    /// The current round, or [Rounds::OVER].
+    current: AtomicUsize,
+}
+
+impl Rounds {
+    const OVER: usize = usize::MAX;
+
+    fn new(blocks: usize) -> Self {
+        Self {
+            started: (0..blocks).map(|_| AtomicUsize::new(0)).collect(),
+            finished: AtomicUsize::new(0),
+            current: AtomicUsize::new(0),
+        }
+    }
+
+    /// Works until the rounds are over, from block `first` on in each of them. `work` takes a
+    /// round and a block. One thread calls `proceed` at the end of each round, which returns
+    /// whether another one follows.
+    fn help<E>(
+        &self,
+        first: usize,
+        mut work: impl FnMut(usize, usize),
+        proceed: impl Fn() -> Result<bool, E>,
+    ) -> Result<(), E> {
+        /// Ends the rounds when the first thread leaves, even if it panics. Otherwise the
+        /// others would wait for it forever.
+        struct Leave<'a>(&'a AtomicUsize);
+        impl Drop for Leave<'_> {
+            fn drop(&mut self) {
+                self.0.store(Rounds::OVER, Ordering::Release);
             }
-            Ok(())
-        })?;
-        Ok(blocks.iter().fold(0.0, |a, block| larger(a, block.2)))
+        }
+        let _leave = Leave(&self.current);
+        let blocks = self.started.len();
+        let mut round = 0;
+        while let Some(current) = self.wait_for(round) {
+            round = current;
+            for block in (first..blocks).chain(0..first) {
+                if !self.start(round, block) {
+                    continue;
+                }
+                work(round, block);
+                if self.finished.fetch_add(1, Ordering::AcqRel) + 1 == (round + 1) * blocks {
+                    if !proceed()? {
+                        return Ok(());
+                    }
+                    self.current.store(round + 1, Ordering::Release);
+                }
+            }
+            round += 1;
+        }
+        Ok(())
+    }
+
+    /// Claims a block of a round, unless another thread has done so.
+    fn start(&self, round: usize, block: usize) -> bool {
+        let started = &self.started[block];
+        let claim =
+            || started.compare_exchange(round, round + 1, Ordering::Relaxed, Ordering::Relaxed);
+        started.load(Ordering::Relaxed) == round && claim().is_ok()
+    }
+
+    /// Waits until the given round or a later one starts, and returns it unless all are over.
+    fn wait_for(&self, round: usize) -> Option<usize> {
+        // Rounds are much shorter than the time that the system needs to wake a thread, so
+        // threads stay awake. They let others run if there are more of them than cores.
+        let mut tries = 0;
+        loop {
+            let current = self.current.load(Ordering::Acquire);
+            if current >= round {
+                return (current != Self::OVER).then_some(current);
+            }
+            if tries < 100 {
+                tries += 1;
+                std::hint::spin_loop();
+            } else {
+                std::thread::yield_now();
+            }
+        }
     }
 }
 
@@ -1155,6 +1425,64 @@ mod tests {
                 assert_eq!(capped(v, most).to_bits(), expected, "{v} within {most}");
             }
         }
+    }
+
+    #[test]
+    fn rounds_hand_out_each_block_once_and_never_overlap() {
+        const LAST: usize = 49;
+        for (threads, blocks) in [(1, 1), (1, 7), (2, 5), (4, 3), (8, 24), (11, 1)] {
+            let rounds = Rounds::new(blocks);
+            let log = Mutex::new(Vec::new());
+            let ends = AtomicUsize::new(0);
+            std::thread::scope(|scope| {
+                for thread in 0..threads {
+                    let (rounds, log, ends) = (&rounds, &log, &ends);
+                    scope.spawn(move || {
+                        let work = |round, block| log.lock().unwrap().push((round, block));
+                        let proceed = || Ok::<_, ()>(ends.fetch_add(1, Ordering::Relaxed) < LAST);
+                        rounds.help(thread * blocks / threads, work, proceed)
+                    });
+                }
+            });
+            let mut log = log.into_inner().unwrap();
+            log.chunks_mut(blocks).for_each(<[_]>::sort);
+            let all = (0..=LAST).flat_map(|round| (0..blocks).map(move |block| (round, block)));
+            assert_eq!(log, all.collect::<Vec<_>>(), "{threads} threads");
+        }
+    }
+
+    #[test]
+    fn threads_begin_with_their_own_blocks() {
+        let mut log = Vec::new();
+        let work = |_, block| log.push(block);
+        Rounds::new(5).help(3, work, || Ok::<_, ()>(false)).unwrap();
+        assert_eq!(log, [3, 4, 0, 1, 2]);
+    }
+
+    #[test]
+    fn rounds_end_for_every_thread_if_one_fails() {
+        let end = |fail: fn(usize, usize), proceed: fn(usize) -> Result<bool, ()>| {
+            let rounds = Rounds::new(5);
+            let ends = AtomicUsize::new(0);
+            let proceed = || proceed(ends.fetch_add(1, Ordering::Relaxed));
+            let help = || rounds.help(0, fail, proceed);
+            std::thread::scope(|scope| {
+                let threads = [(); 4].map(|()| scope.spawn(help));
+                threads.map(|thread| thread.join().ok())
+            })
+        };
+        let results = end(
+            |_, _| (),
+            |round| if round < 9 { Ok(true) } else { Err(()) },
+        );
+        assert_eq!(results.iter().filter(|r| **r == Some(Err(()))).count(), 1);
+        assert_eq!(results.iter().filter(|r| **r == Some(Ok(()))).count(), 3);
+        let results = end(
+            |round, block| assert!((round, block) != (9, 2)),
+            |_| Ok(true),
+        );
+        assert_eq!(results.iter().filter(|r| r.is_none()).count(), 1);
+        assert_eq!(results.iter().filter(|r| **r == Some(Ok(()))).count(), 3);
     }
 
     #[test]

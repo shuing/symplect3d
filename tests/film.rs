@@ -17,11 +17,14 @@ impl ComputeBackend for Serial {
     }
 }
 
-/// Counts the launches that start outside the thread pool.
+/// Counts the launches, and those of them that start outside the thread pool.
 #[derive(Default)]
-struct Outside(AtomicU32);
+struct Launches {
+    all: AtomicU32,
+    outside: AtomicU32,
+}
 
-impl ComputeBackend for Outside {
+impl ComputeBackend for Launches {
     fn capabilities(&self) -> BackendCapabilities {
         CpuRayonBackend.capabilities()
     }
@@ -34,8 +37,9 @@ impl ComputeBackend for Outside {
         E: Send,
         F: Fn(usize, &mut T) -> Result<(), E> + Sync + Send,
     {
+        self.all.fetch_add(1, Ordering::Relaxed);
         if rayon::current_thread_index().is_none() {
-            self.0.fetch_add(1, Ordering::Relaxed);
+            self.outside.fetch_add(1, Ordering::Relaxed);
         }
         CpuRayonBackend.try_for_each_mut(items, kernel)
     }
@@ -156,13 +160,14 @@ fn films_of_any_shape_match_bit_for_bit_at_any_thread_count() {
 }
 
 #[test]
-fn substeps_launch_from_a_worker() {
-    // From any other thread, each of these many small launches would wake up a worker and
-    // wait for it. On a busy host that takes far longer than the work itself.
-    let backend = Outside::default();
+fn launches_do_not_grow_with_the_substeps() {
+    // Handing out work to other threads and waiting for them takes longer than a substep of
+    // a small film. From outside the pool, a launch also has to wake up a worker.
+    let backend = Launches::default();
     shower(&backend, Liquid::WATER);
-    let outside = backend.0.into_inner();
+    let (all, outside) = (backend.all.into_inner(), backend.outside.into_inner());
     assert!(outside <= 4, "{outside} launches from outside in 4 frames");
+    assert!(all <= 12, "{all} launches in 4 frames");
 }
 
 #[test]
