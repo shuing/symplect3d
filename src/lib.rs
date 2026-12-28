@@ -33,6 +33,7 @@ mod device;
 pub mod field;
 pub mod film;
 pub mod fluid;
+pub mod foam;
 #[cfg(feature = "wgpu")]
 pub mod gpu;
 pub mod heightmap;
