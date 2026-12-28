@@ -1,9 +1,10 @@
-<h1 align="center"><picture>
-  <source media="(max-width: 600px)" srcset="docs/images/cover-narrow.jpg">
-  <img src="docs/images/cover.jpg" width="100%" alt="symplect3d。Mathematics as Truth. Motion as Art. 夕焼けの積雲を背にした電柱と電線。">
-</picture></h1>
+<h1 align="center">symplect3d</h1>
 
-<p align="center"><sub>表紙：オーナーが自作の専用レンダラーで制作した作品です。このリポジトリの内蔵シーンの出力ではありません。</sub></p>
+<p align="center"><i>Mathematics as Truth. Motion as Art.</i></p>
+
+https://github.com/user-attachments/assets/f676bf66-6932-4edc-9169-6775276110dd
+
+<p align="center"><sub>表紙映像：同じ岩場の海岸を、Beauty と Clay で描いたもの。</sub></p>
 
 <h3 align="center">NVIDIA の GPU が無くても楽しめる 3D</h3>
 
