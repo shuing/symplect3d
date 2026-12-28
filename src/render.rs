@@ -506,6 +506,18 @@ pub trait Scene: Send + Sync {
             self.shade_clay(ray, hit, time_sec),
         )
     }
+
+    /// Position at the time `to` of the surface point that `hit` shows at the time `from`,
+    /// in world coordinates and seconds. [crate::motion::try_render_motion] uses it.
+    ///
+    /// `None` means that the scene cannot tell, for example for foam or ripples on water,
+    /// which have no fixed surface point. A scene that cuts to other content between the
+    /// two times returns `None` too. The default always does. The result must depend only
+    /// on the arguments and on the scene, and a result that is not finite is an error.
+    fn position_at(&self, hit: &Hit, from: f32, to: f32) -> Option<Vec3> {
+        let _ = (hit, from, to);
+        None
+    }
 }
 
 /// Position inside its pixel of camera sample `sample` of `samples`, in pixels from the upper
