@@ -462,8 +462,8 @@ where
 
 /// Length of the straight path from the surface point `p` along the unit vector `dir` to the
 /// far side of the body, at most `max_length`. It is zero if `dir` points outward.
-/// Steps are at least `min_step` long, so thinner gaps can be missed. It is also `max_length`
-/// if a step is too short to change the distance in `f32`.
+/// Steps are at least `min_step` long, so thinner gaps can be missed. The path also ends where
+/// the surface is nearer than the rounding of the distance in `f32`.
 pub fn path_inside<F>(p: Vec3, dir: Vec3, max_length: f32, min_step: f32, sdf: F) -> f32
 where
     F: Fn(Vec3) -> SdfSample,
@@ -479,7 +479,8 @@ where
         (start, depth) = (t, -dist);
         t += depth.max(min_step);
         if t <= start {
-            break;
+            // The surface is nearer than the rounding of `t`, so this is the far side.
+            return start;
         }
     }
     max_length
@@ -488,7 +489,9 @@ where
 /// Soft shadow visibility factor in [0, 1] using cone-marching against an SDF.
 ///
 /// The steps follow the distance to the scene, but never exceed 3/10 of `t_max`. The shortest
-/// step is `t_max / 250`, at most 0.02, so thinner occluders can be missed.
+/// step is `t_max / 250`, at most 0.02, so thinner occluders can be missed. Rays that skim a
+/// surface advance by it, so a range up to 5 can need 250 steps, and a longer one 50 per unit
+/// of length. Raise `max_steps` if distant occluders go missing.
 pub fn soft_shadow<F>(
     origin: Vec3,
     dir: Vec3,
@@ -763,7 +766,7 @@ mod tests {
             assert!(calls.get() < 10, "no progress");
             SdfSample::new(if p.z < 0.5 { -1.0 } else { -1e-9 }, 1)
         };
-        assert_eq!(path_inside(Vec3::ZERO, Vec3::Z, 2.0, 1e-9, body), 2.0);
+        assert_eq!(path_inside(Vec3::ZERO, Vec3::Z, 2.0, 1e-9, body), 1.0);
     }
 
     #[test]

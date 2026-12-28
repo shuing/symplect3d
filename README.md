@@ -24,7 +24,7 @@ Rust and Cargo **1.85+** (Edition 2021) build the library and CLI. Optional tool
 | Rust / Cargo | `rustc 1.85.1` / `cargo 1.85.1` |
 | FFmpeg / FFprobe | `ffmpeg 7.1.6` / `ffprobe 7.1.6` |
 | Python / OpenCV / NumPy | `Python 3.13.5` / `OpenCV 5.1.0` (`opencv-python-headless 5.1.0.95`) / `NumPy 2.5.5` |
-| `CARGO_BUILD_JOBS=2 cargo test` | **169 passed, 0 failed** · 121 library + 29 integration + 19 documentation · 0 compiler warnings |
+| `CARGO_BUILD_JOBS=2 cargo test` | **173 passed, 0 failed** · 125 library + 29 integration + 19 documentation · 0 compiler warnings |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` (Clippy, rustdoc) |
 | `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py` | **11 passed, 0 failed** |
 | `cargo test --features wgpu --test gpu` | **8 passed, 0 failed** · lavapipe and llvmpipe, no hardware GPU |
@@ -48,7 +48,7 @@ The checks ran at `508a33c` and the timings at its parent `b95e091`, which rende
 | Smoke render · `sunset_pole_clouds` | Render time `179.6 ms` · CPU time `360.0 ms` |
 | Smoke render · `snow_shore_macro` | Render time `431.7 ms` · CPU time `860.0 ms` |
 
-The smoke renders used the settings below. Every value in the QA rows of that table was the same on this Mac, including both `geometry_hash` values. The PNG files have not been compared byte for byte with those from Linux. Other jobs were running on the Mac during the measurements.
+The smoke renders used the settings below. Every value in the QA rows of that table was the same on this Mac, including both `geometry_hash` values. The four PNG files are byte-identical to those from Linux. Other jobs were running on the Mac during the measurements.
 
 Linux ARM64, Intel Macs and Windows remain untested.
 
@@ -77,6 +77,8 @@ In five runs at each of 1, 2 and 4 Rayon threads, both PNGs and the QA JSON for 
 | `geometry_hash` | `d3ae9c45d33a497d` | `a1bea83164558379` |
 | `engine_matches_images` | `true` | `true` |
 | Rust + OpenCV | **PASS** | **PASS** |
+
+After #10 and #11, `scripts/bench.py` compared this build with `main` at `b4250b9` on the same Linux x86_64 host (medians of 10 alternating runs, other jobs running). For `sunset_pole_clouds`, the render time fell from `749.2 ms` to `252.1 ms` with 1 thread, from `377.8 ms` to `128.1 ms` with 2 threads, and from `192.1 ms` to `68.2 ms` with 4 threads, and the CPU time fell from `760.0 ms` to `260.0 ms`. `snow_shore_macro` stayed within about 1% of `b4250b9`. Every PNG and QA JSON of both scenes matched `b4250b9` byte for byte, also across all 900 timeline frames at 160×90, and so did the 3-second WAV files.
 
 ## 3. Installation & Quick Start
 
@@ -265,7 +267,7 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 - `--duration` must be positive and finite, round to at least one stereo sample frame and fit a 32-bit RIFF file. Use `--help` for defaults or `--version` for the release number.
 - Exit codes are `0` for success, `1` for a rendering, QA or I/O failure and `2` for invalid arguments. Closing stdout early, for example with `| head`, does not stop a render.
 - PNGs, reports and WAVs appear under their names only when they are complete. A failed or interrupted run leaves no partial file and keeps any previous one. A killed process can leave a hidden `.symplect3d-*.tmp` file in the output directory, which you can delete.
-- A replaced file keeps its permissions, but not its access control list (ACL) or extended attributes. Links, devices, files with several hard links, files whose owner or group differs from that of a new file, and files that cannot be replaced, such as those in a read-only directory, are written in place without this protection. A directory that forbids deletion keeps an empty `.symplect3d-*.tmp` file for each output.
+- A replaced file keeps its permission bits, but not its access control list (ACL) or extended attributes. On Linux, a private file that an ACL shares with one user then becomes readable for its whole group. Set such limits as the default ACL of the directory instead, which new files inherit. Links, devices, files with several hard links, files whose owner or group differs from that of a new file, and files that cannot be replaced, such as those in a read-only directory, are written in place without this protection. A directory that forbids deletion keeps an empty `.symplect3d-*.tmp` file for each output.
 
 ### Rust library usage
 
@@ -342,13 +344,14 @@ Do not use native `f32` in a kernel whose bits matter. WGSL lets each driver flu
 | `src/yarn.rs` | Private solver for stretch and bending along eight yarns, shared by cloth and strands |
 | `src/leaf.rs` | `Leaf` presets and the rigid-body solver `Leaves` for thin plates in wind, with SDF contact and friction |
 | `src/film.rs` | `Liquid` presets and the solver `Film` for thin layers that run, drain and level on walls, floors and ceilings |
+| `src/shishi_odoshi.rs` | `Tube` shapes and the solver `ShishiOdoshi` for a bamboo tube that fills, tips, empties and knocks on a stone |
 | `src/subsurface.rs` | `Skin` pigments, the layered diffusion solver `Subsurface` and shading of translucent bodies |
 | `src/gpu.rs` | Feature `wgpu`: `Gpu` device selection with a bit check, `Kernel` launches, batched noise and particle steps |
 | `src/gpu/*.wgsl` | Exact `f32` arithmetic on `u32`, noise, the particle step and the frame around every kernel |
 | `src/material.rs` | PBR shading, procedural weathering (concrete, steel/rust, snow, wet sand), `LightingRig`, aerial perspective |
 | `src/color.rs` | Linear Rec.709 → sRGB pipeline, AgX-inspired filmic tonemap, 0-chroma Clay quantizer, triangular dither |
 | `src/render.rs` | Lockstep `try_render_dual` / `render_dual`, `TimelineSchedule` (1-frame Beauty⇔Clay hard cuts), PNG & split output |
-| `src/audio.rs` | 48 kHz 24-bit stereo procedural natural ASMR synthesizer & WAV writer |
+| `src/audio.rs` | 48 kHz 24-bit stereo procedural natural ASMR synthesizer, impact sounds (`ring`) & WAV writer |
 | `src/qa.rs` | Rust-native parity/chroma/luminance verifier & JSON report exporter |
 | `src/output.rs` | Private writer that renames each PNG, report and WAV into place when it is complete |
 | `src/scenes/` | Runnable example scenes (`sunset_pole_clouds`, `snow_shore_macro`) |
@@ -356,6 +359,7 @@ Do not use native `f32` in a kernel whose bits matter. WGSL lets each driver flu
 | `examples/thread_curtain.rs` | Blows five kinds of fiber against a ball, prints timings and state hashes, and renders Beauty and Clay |
 | `examples/typhoon_leaves.rs` | Blows three kinds of leaves past a post, prints timings and state hashes, and renders Beauty and Clay |
 | `examples/skin_fingers.rs` | Renders four fingers of different skin in side light as Beauty and Clay |
+| `examples/shishi_odoshi.rs` | Fills a bamboo tube until it tips and knocks, prints the blows, timings and hashes, writes the knocks as a WAV, and renders Beauty and Clay |
 | `examples/shower_film.rs` | Pours water, mucus and shampoo down skin, prints timings and state hashes, and renders Beauty and Clay |
 | `examples/gpu_particles.rs` | Advances particles on the CPU and the GPU, prints timings and state hashes, and fails if they differ |
 | `scripts/qa_diagnostics.py` | OpenCV (`cv2`) quantitative QA & diagnostic map generator |
@@ -385,7 +389,7 @@ Give a multimodal reviewer such as Claude Opus 5.6 the original pair, all three 
 - Inspect frames 0, 270, 450 and 780 at 640×360 or 960×540, plus both sides of each cut, before committing to 900 frames at 4K.
 - On shared hosts use `CARGO_BUILD_JOBS=2` and `RAYON_NUM_THREADS=2`. Give jobs separate output directories and serialize heavy renders with `flock` on Linux.
 - Compare `geometry_hash` under identical settings. It tracks only the first sample’s surface ID and depth rounded to 0.1 mm in these scenes. A match is a regression check with limited coverage.
-- Run `cargo test --test render serial_and_rayon` to compare renders and particle steps using 1, 2 and 4 Rayon workers against a serial reference. The tests check both RGB buffers, surface IDs and the raw bits of depth, particle position and velocity. `cargo test --test cloth`, `cargo test --test strand`, `cargo test --test subsurface`, `cargo test --test leaf` and `cargo test --test film` do the same for cloth, threads, skin, leaves and films.
+- Run `cargo test --test render serial_and_rayon` to compare renders and particle steps using 1, 2 and 4 Rayon workers against a serial reference. The tests check both RGB buffers, surface IDs and the raw bits of depth, particle position and velocity. `cargo test --test cloth`, `cargo test --test strand`, `cargo test --test subsurface`, `cargo test --test leaf`, `cargo test --test film` and `cargo test --test shishi_odoshi` do the same for cloth, threads, skin, leaves, films and the shishi-odoshi.
 - Run `cargo test --features wgpu --test gpu` to compare the GPU kernels with the CPU bit for bit on every adapter of the machine. Without an adapter these tests are skipped, or fail if `SYMPLECT3D_REQUIRE_GPU=1` is set.
 - When a review returns `NEEDS_FIX`, isolate the affected frame, add a regression test and rerender. Check the report and a 1:1 crop before marking `PASS`.
 
@@ -393,7 +397,7 @@ Give a multimodal reviewer such as Claude Opus 5.6 the original pair, all three 
 
 - **v0.1.0** ships the CPU renderer, physical fields, two scenes, audio, timeline CLI, OpenCV diagnostics and documentation in three languages.
 - **v0.2.0** focuses on CPU speed and bit-exact reproducibility ([#1](https://github.com/tuzuminami/symplect3d/issues/1)).
-- **Later releases** are planned to add rendered cloth and water balloons ([#2](https://github.com/tuzuminami/symplect3d/issues/2)), skin, mucus and fluid films ([#3](https://github.com/tuzuminami/symplect3d/issues/3)), a shishi-odoshi with coupled sound and leaves in the built-in scenes ([#4](https://github.com/tuzuminami/symplect3d/issues/4)), and more GPU kernels and GPU rendering through `wgpu`/WGSL ([#5](https://github.com/tuzuminami/symplect3d/issues/5)). Fluid grids, rigid-body contact solvers and scene graph serialization remain planned. The cloth, thread and leaf solvers, skin shading and the first GPU kernels are already available on `main`.
+- **Later releases** are planned to add rendered cloth and water balloons ([#2](https://github.com/tuzuminami/symplect3d/issues/2)), skin, mucus and fluid films ([#3](https://github.com/tuzuminami/symplect3d/issues/3)), a shishi-odoshi with coupled sound and leaves in the built-in scenes ([#4](https://github.com/tuzuminami/symplect3d/issues/4)), and more GPU kernels and GPU rendering through `wgpu`/WGSL ([#5](https://github.com/tuzuminami/symplect3d/issues/5)). Fluid grids, rigid-body contact solvers and scene graph serialization remain planned. The cloth, thread and leaf solvers, skin shading, liquid films, the shishi-odoshi simulation with its sound, and the first GPU kernels are already available on `main`.
 
 ## Contributing
 

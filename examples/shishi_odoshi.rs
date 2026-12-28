@@ -259,7 +259,7 @@ impl Scene for Garden {
         let Some(hit) = hit else {
             return (light.sample_sky(ray.dir) * 0.6, 0.34);
         };
-        // The shortest step of soft_shadow is 0.02, so measure in decimeters.
+        // In meters the shortest step of soft_shadow would be 4.8 mm. In decimeters it is 2 mm.
         let start = (hit.position + hit.normal * 1e-3) * 10.0;
         let shadow = soft_shadow(start, light.sun_dir, 0.02, 12.0, 12.0, 96, |p| {
             let near = self.sdf(p * 0.1);

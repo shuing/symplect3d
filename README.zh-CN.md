@@ -24,7 +24,7 @@
 | Rust / Cargo | `rustc 1.85.1` / `cargo 1.85.1` |
 | FFmpeg / FFprobe | `ffmpeg 7.1.6` / `ffprobe 7.1.6` |
 | Python / OpenCV / NumPy | `Python 3.13.5` / `OpenCV 5.1.0` (`opencv-python-headless 5.1.0.95`) / `NumPy 2.5.5` |
-| `CARGO_BUILD_JOBS=2 cargo test` | **169 passed, 0 failed** · 121 项库测试 + 29 项集成测试 + 19 项文档测试 · 0 编译警告 |
+| `CARGO_BUILD_JOBS=2 cargo test` | **173 passed, 0 failed** · 125 项库测试 + 29 项集成测试 + 19 项文档测试 · 0 编译警告 |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` (Clippy, rustdoc) |
 | `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py` | **11 passed, 0 failed** |
 | `cargo test --features wgpu --test gpu` | **8 passed, 0 failed** · 在 lavapipe 和 llvmpipe 上运行，未测试真实 GPU |
@@ -48,7 +48,7 @@
 | 冒烟渲染 · `sunset_pole_clouds` | 渲染耗时 `179.6 ms` · CPU 时间 `360.0 ms` |
 | 冒烟渲染 · `snow_shore_macro` | 渲染耗时 `431.7 ms` · CPU 时间 `860.0 ms` |
 
-冒烟渲染的设置与下一节相同。下一节表中的各项 QA 数值在这台 Mac 上全部相同，包括两个场景的 `geometry_hash`。尚未将 PNG 与 Linux 上生成的文件逐字节比较。测量期间，这台 Mac 上还有其他任务在运行。
+冒烟渲染的设置与下一节相同。下一节表中的各项 QA 数值在这台 Mac 上全部相同，包括两个场景的 `geometry_hash`。四个 PNG 文件与 Linux 上生成的文件逐字节一致。测量期间，这台 Mac 上还有其他任务在运行。
 
 尚未在 Linux ARM64、Intel Mac 或 Windows 上验证。
 
@@ -77,6 +77,8 @@
 | `geometry_hash` | `d3ae9c45d33a497d` | `a1bea83164558379` |
 | `engine_matches_images` | `true` | `true` |
 | Rust + OpenCV | **PASS** | **PASS** |
+
+合并 #10 和 #11 后，在同一台 Linux x86_64 主机上用 `scripts/bench.py` 与 `b4250b9` 的 `main` 进行了比较（交替渲染各 10 次的中位数，期间有其他任务运行）。`sunset_pole_clouds` 的渲染耗时在 1 个线程时从 `749.2 ms` 降至 `252.1 ms`，2 个线程时从 `377.8 ms` 降至 `128.1 ms`，4 个线程时从 `192.1 ms` 降至 `68.2 ms`；CPU 时间从 `760.0 ms` 降至 `260.0 ms`。`snow_shore_macro` 与 `b4250b9` 的差距在约 1% 以内。两个场景的所有 PNG 和 QA JSON 均与 `b4250b9` 逐字节一致，160×90 时间轴的全部 900 帧也一致，3 秒的 WAV 文件同样一致。
 
 ## 3. 安装与快速开始
 
@@ -265,7 +267,7 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 - `--duration` 必须为有限正数，四舍五入后至少有一个立体声采样帧，并符合 32 位 RIFF 的容量限制。用 `--help` 查看默认值，用 `--version` 查看版本。
 - 退出码 `0` 表示成功，`1` 表示渲染、QA 或读写失败，`2` 表示参数无效。即使 `| head` 等命令提前关闭标准输出，渲染也会继续完成。
 - PNG、报告与 WAV 只有在写入完成后才会以指定的文件名出现。运行失败或中断时不会留下不完整的文件，原有文件也会保留。强制结束进程后，输出目录中可能留下隐藏文件 `.symplect3d-*.tmp`，可以直接删除。
-- 替换已有文件时会保留权限，但不会保留访问控制列表（ACL）和扩展属性。链接、设备、有多个硬链接的文件、所有者或用户组与新建文件不同的文件，以及无法替换的文件（例如位于只读目录中），都会直接写入，因此中断时可能留下不完整的内容。在禁止删除文件的目录中，每个输出都会留下一个空的 `.symplect3d-*.tmp` 文件。
+- 替换已有文件时会保留权限位，但不会保留访问控制列表（ACL）和扩展属性。在 Linux 上，原本通过 ACL 只共享给某个用户的私有文件，替换后整个用户组都能读取。请改用目录的默认 ACL 设置这类限制，新文件会继承它。链接、设备、有多个硬链接的文件、所有者或用户组与新建文件不同的文件，以及无法替换的文件（例如位于只读目录中），都会直接写入，因此中断时可能留下不完整的内容。在禁止删除文件的目录中，每个输出都会留下一个空的 `.symplect3d-*.tmp` 文件。
 
 ### Rust 库调用示例
 
@@ -342,6 +344,7 @@ fn main() -> std::io::Result<()> {
 | `src/yarn.rs` | 每次求解 8 根纱线拉伸和弯曲的私有求解器，由布料和线绳共用 |
 | `src/leaf.rs` | 叶片预设 `Leaf` 与风中薄板的刚体求解器 `Leaves`（SDF 接触与摩擦） |
 | `src/film.rs` | 液体预设 `Liquid` 与薄层求解器 `Film`，用于在墙面、地面和天花板上流动、排液和变平的液膜 |
+| `src/shishi_odoshi.rs` | 形状预设 `Tube` 与求解器 `ShishiOdoshi`，模拟竹筒蓄水、倾倒、排空并敲击石头的过程 |
 | `src/subsurface.rs` | 皮肤色素 `Skin`、多层扩散求解器 `Subsurface` 与半透明物体着色 |
 | `src/gpu.rs` | 特性 `wgpu`：带逐位核对的 GPU 选择 `Gpu`、内核 `Kernel` 的运行、批量噪声和粒子更新 |
 | `src/gpu/*.wgsl` | 基于 `u32` 的精确 `f32` 运算、噪声、粒子更新，以及每个内核共用的框架 |
@@ -356,6 +359,7 @@ fn main() -> std::io::Result<()> {
 | `examples/thread_curtain.rs` | 把五种纤维吹向一个球，输出耗时与状态哈希，并渲染为 Beauty 和 Clay |
 | `examples/typhoon_leaves.rs` | 让三种叶子飞过柱子，输出耗时与状态哈希，并渲染为 Beauty 和 Clay |
 | `examples/skin_fingers.rs` | 在侧光下将四根不同肤色的手指渲染为 Beauty 和 Clay |
+| `examples/shishi_odoshi.rs` | 向竹筒注水直到它倾倒并敲击石头，输出敲击、耗时与哈希，把敲击声写成 WAV，并渲染为 Beauty 和 Clay |
 | `examples/shower_film.rs` | 把水、黏液和洗发水浇到皮肤上，输出耗时与状态哈希，并渲染为 Beauty 和 Clay |
 | `examples/gpu_particles.rs` | 分别在 CPU 和 GPU 上推进粒子，输出耗时与状态哈希，结果不同则失败 |
 | `scripts/qa_diagnostics.py` | OpenCV（`cv2`）定量质检与诊断图生成工具 |
@@ -385,7 +389,7 @@ fn main() -> std::io::Result<()> {
 - 在开始 900 帧 4K 渲染前，先以 640×360 或 960×540 检查第 0、270、450、780 帧以及每次切换前后的画面。
 - 在共享主机上设置 `CARGO_BUILD_JOBS=2` 与 `RAYON_NUM_THREADS=2`。每个任务使用独立输出目录，Linux 上可用 `flock` 串行执行高负载渲染。
 - 在相同设置下对比 `geometry_hash`。它只记录每个像素首次采样的表面 ID 和深度，在这两个场景中深度按 0.1 mm 取整。哈希一致只能验证这部分数据。
-- 运行 `cargo test --test render serial_and_rayon`，将 1、2、4 个 Rayon 线程的渲染和粒子更新结果与串行结果对比，检查两个通道的 RGB 缓冲区、表面 ID、取整前的深度以及粒子的位置和速度是否逐位一致。布料、线绳、皮肤、叶子和液膜分别用 `cargo test --test cloth`、`cargo test --test strand`、`cargo test --test subsurface`、`cargo test --test leaf` 和 `cargo test --test film` 做同样的检查。
+- 运行 `cargo test --test render serial_and_rayon`，将 1、2、4 个 Rayon 线程的渲染和粒子更新结果与串行结果对比，检查两个通道的 RGB 缓冲区、表面 ID、取整前的深度以及粒子的位置和速度是否逐位一致。布料、线绳、皮肤、叶子、液膜和惊鹿分别用 `cargo test --test cloth`、`cargo test --test strand`、`cargo test --test subsurface`、`cargo test --test leaf`、`cargo test --test film` 和 `cargo test --test shishi_odoshi` 做同样的检查。
 - 运行 `cargo test --features wgpu --test gpu`，在本机的每个适配器上检查 GPU 内核与 CPU 的结果是否逐位一致。没有适配器时会跳过这些测试；设置 `SYMPLECT3D_REQUIRE_GPU=1` 后则会失败。
 - 收到 `NEEDS_FIX` 时，定位具体帧，补充回归测试并重新渲染。检查报告与原尺寸裁剪图后再标记 `PASS`。
 
@@ -393,7 +397,7 @@ fn main() -> std::io::Result<()> {
 
 - **v0.1.0** 提供 CPU 渲染器、物理场、两个场景、音频、时间轴 CLI、OpenCV 诊断和三语文档。
 - **v0.2.0** 专注于提升 CPU 性能和逐位可复现性（[#1](https://github.com/tuzuminami/symplect3d/issues/1)）。
-- **后续版本** 计划加入布料渲染与水气球（[#2](https://github.com/tuzuminami/symplect3d/issues/2)），皮肤、黏液与液膜（[#3](https://github.com/tuzuminami/symplect3d/issues/3)），带联动声音的惊鹿以及内置场景中的叶子（[#4](https://github.com/tuzuminami/symplect3d/issues/4)），以及基于 `wgpu`/WGSL 的更多 GPU 内核和 GPU 渲染（[#5](https://github.com/tuzuminami/symplect3d/issues/5)）。流体网格、刚体接触求解器和场景图序列化仍在计划之中。布料、线绳和叶子的求解器、皮肤着色以及首批 GPU 内核已可在 `main` 分支使用。
+- **后续版本** 计划加入布料渲染与水气球（[#2](https://github.com/tuzuminami/symplect3d/issues/2)），皮肤、黏液与液膜（[#3](https://github.com/tuzuminami/symplect3d/issues/3)），带联动声音的惊鹿以及内置场景中的叶子（[#4](https://github.com/tuzuminami/symplect3d/issues/4)），以及基于 `wgpu`/WGSL 的更多 GPU 内核和 GPU 渲染（[#5](https://github.com/tuzuminami/symplect3d/issues/5)）。流体网格、刚体接触求解器和场景图序列化仍在计划之中。布料、线绳和叶子的求解器、皮肤着色、液膜、带声音的惊鹿模拟以及首批 GPU 内核已可在 `main` 分支使用。
 
 ## 参与贡献
 

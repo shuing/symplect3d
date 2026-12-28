@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 ///
 /// It is written in place if a rename would replace a link or a device, separate hard links
 /// or change the owner or the group, or if no rename is possible. A rename keeps the
-/// permissions but loses access control lists and extended attributes, which the standard
-/// library cannot read. Nothing is synced, so a power failure can still lose the file.
+/// permission bits but loses access control lists and extended attributes, which the standard
+/// library cannot read. On Linux the group bits of a file with a list are the mask of the list,
+/// so its group can gain access. Nothing is synced, so a power failure can still lose the file.
 pub(crate) fn replace_file<T>(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<&File>) -> io::Result<T>,
@@ -38,6 +39,8 @@ pub(crate) fn replace_file<T>(
     let result = fill(&file).and_then(|value| {
         let ready = old.map_or(Ok(()), |old| copy_permissions(&old, &file));
         match ready.and_then(|()| fs::rename(&temp, path)) {
+            // NFS can report a rename that took place as failed. A copy would empty the file.
+            Err(_) if is_at(&file, path) => {}
             // An access control list can forbid the rename but allow the writing.
             Err(e) if !out_of_space(&e) => {
                 (&file).rewind()?;
@@ -98,6 +101,21 @@ fn out_of_space(e: &io::Error) -> bool {
 #[cfg(unix)]
 fn can_replace(old: &Metadata, new: &Metadata) -> bool {
     old.nlink() < 2 && (old.uid(), old.gid()) == (new.uid(), new.gid())
+}
+
+/// Whether `path` already names the open `file`.
+#[cfg(unix)]
+fn is_at(file: &File, path: &Path) -> bool {
+    match (file.metadata(), fs::symlink_metadata(path)) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
+    }
+}
+
+/// The standard library cannot tell on this platform.
+#[cfg(not(unix))]
+fn is_at(_: &File, _: &Path) -> bool {
+    false
 }
 
 /// Like a write in place, this drops the set-user-ID and set-group-ID bits.
@@ -247,6 +265,22 @@ mod tests {
         put(&file, b"same group").unwrap();
         let group = fs::metadata(&file).unwrap().gid();
         assert_eq!(group, changed.unwrap_or(usual));
+        assert_eq!(dir.names(), ["file"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rename_reported_as_failed_keeps_the_new_file() {
+        let dir = Scratch::new("reported");
+        let file = dir.0.join("file");
+        put(&file, b"a longer old file").unwrap();
+        // The first rename takes the temporary file away, so the second one fails.
+        replace_file(&file, |w| {
+            w.write_all(b"new")?;
+            fs::rename(dir.0.join(".symplect3d-0.tmp"), &file)
+        })
+        .unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"new");
         assert_eq!(dir.names(), ["file"]);
     }
 

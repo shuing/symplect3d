@@ -24,7 +24,7 @@
 | Rust / Cargo | `rustc 1.85.1` / `cargo 1.85.1` |
 | FFmpeg / FFprobe | `ffmpeg 7.1.6` / `ffprobe 7.1.6` |
 | Python / OpenCV / NumPy | `Python 3.13.5` / `OpenCV 5.1.0` (`opencv-python-headless 5.1.0.95`) / `NumPy 2.5.5` |
-| `CARGO_BUILD_JOBS=2 cargo test` | **169 passed, 0 failed** · ライブラリテスト 121 件 + 統合テスト 29 件 + ドキュメントテスト 19 件 · コンパイル警告 0 件 |
+| `CARGO_BUILD_JOBS=2 cargo test` | **173 passed, 0 failed** · ライブラリテスト 125 件 + 統合テスト 29 件 + ドキュメントテスト 19 件 · コンパイル警告 0 件 |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` (Clippy, rustdoc) |
 | `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py` | **11 passed, 0 failed** |
 | `cargo test --features wgpu --test gpu` | **8 passed, 0 failed** · lavapipe と llvmpipe で実行、実機の GPU は未検証 |
@@ -48,7 +48,7 @@
 | スモークレンダリング · `sunset_pole_clouds` | レンダリング時間 `179.6 ms` · CPU 時間 `360.0 ms` |
 | スモークレンダリング · `snow_shore_macro` | レンダリング時間 `431.7 ms` · CPU 時間 `860.0 ms` |
 
-スモークレンダリングの条件は次の節と同じです。次の節の表にある QA の値は、両シーンの `geometry_hash` を含め、この Mac でもすべて同じでした。PNG が Linux の出力とバイト単位で一致するかは確認していません。計測中は、この Mac で他の処理も動いていました。
+スモークレンダリングの条件は次の節と同じです。次の節の表にある QA の値は、両シーンの `geometry_hash` を含め、この Mac でもすべて同じでした。4 枚の PNG は Linux の出力とバイト単位で一致しました。計測中は、この Mac で他の処理も動いていました。
 
 Linux ARM64、Intel Mac、Windows は未検証です。
 
@@ -77,6 +77,8 @@ Linux ARM64、Intel Mac、Windows は未検証です。
 | `geometry_hash` | `d3ae9c45d33a497d` | `a1bea83164558379` |
 | `engine_matches_images` | `true` | `true` |
 | Rust + OpenCV | **PASS** | **PASS** |
+
+#10 と #11 の反映後、同じ Linux x86_64 環境で `scripts/bench.py` により `b4250b9` の `main` と比較しました（交互に 10 回ずつ描画した中央値、他の処理も動作中）。`sunset_pole_clouds` のレンダリング時間は、1 スレッドで `749.2 ms` から `252.1 ms`、2 スレッドで `377.8 ms` から `128.1 ms`、4 スレッドで `192.1 ms` から `68.2 ms` に短縮し、CPU 時間は `760.0 ms` から `260.0 ms` に減りました。`snow_shore_macro` は `b4250b9` との差が約 1% 以内でした。両シーンの PNG と QA JSON はすべて `b4250b9` とバイト単位で一致し、160×90 のタイムライン全 900 フレームでも一致しました。3 秒の WAV も一致しました。
 
 ## 3. 導入手順と使い方（クイックスタート）
 
@@ -265,7 +267,7 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 - `--duration` は正の有限値で、丸めた結果がステレオ 1 サンプルフレーム以上かつ 32 ビット RIFF の容量内である必要があります。既定値は `--help`、バージョンは `--version` で確認できます。
 - 終了コードは成功が `0`、レンダリング・QA・入出力の失敗が `1`、引数の誤りが `2` です。`| head` などで標準出力が先に閉じても、レンダリングは最後まで続きます。
 - PNG、レポート、WAV は、書き込みが完了した時点で指定の名前になります。失敗や中断があっても不完全なファイルは残らず、以前のファイルがあればそのまま残ります。プロセスを強制終了すると、出力先に隠しファイル `.symplect3d-*.tmp` が残ることがあります。このファイルは削除して構いません。
-- 既存ファイルを置き換えるとき、権限は引き継がれますが、ACL（アクセス制御リスト）と拡張属性は引き継がれません。リンク、デバイス、ハードリンクが複数あるファイル、所有者やグループが新規ファイルと異なるファイル、読み取り専用ディレクトリ内など置き換えられないファイルには直接書き込みます。この場合は、中断すると不完全な内容が残ることがあります。削除を禁止したディレクトリには、出力ごとに空の `.symplect3d-*.tmp` が残ります。
+- 既存ファイルを置き換えるとき、権限ビットは引き継がれますが、ACL（アクセス制御リスト）と拡張属性は引き継がれません。Linux では、ACL で特定のユーザーだけに公開していたファイルが、グループ全体から読めるようになります。この制限は、新しいファイルに引き継がれるディレクトリのデフォルト ACL で設定してください。リンク、デバイス、ハードリンクが複数あるファイル、所有者やグループが新規ファイルと異なるファイル、読み取り専用ディレクトリ内など置き換えられないファイルには直接書き込みます。この場合は、中断すると不完全な内容が残ることがあります。削除を禁止したディレクトリには、出力ごとに空の `.symplect3d-*.tmp` が残ります。
 
 ### Rust ライブラリとしての利用例
 
@@ -342,6 +344,7 @@ fn main() -> std::io::Result<()> {
 | `src/yarn.rs` | 糸 8 本ずつの伸びと曲げを解く非公開のソルバー。布と糸で共用 |
 | `src/leaf.rs` | 葉のプリセット `Leaf` と、風の中の薄い板を扱う剛体ソルバー `Leaves`（SDF との接触と摩擦） |
 | `src/film.rs` | 液体のプリセット `Liquid` と、壁、床、天井を流れて平らになる薄い層のソルバー `Film` |
+| `src/shishi_odoshi.rs` | 形状のプリセット `Tube` と、水がたまって傾き、空になって石を打つ竹筒のソルバー `ShishiOdoshi` |
 | `src/subsurface.rs` | 皮膚の色素 `Skin`、多層の拡散ソルバー `Subsurface`、半透明の物体のシェーディング |
 | `src/gpu.rs` | feature `wgpu`：ビット照合つきの GPU 選択 `Gpu`、カーネル `Kernel` の実行、ノイズの一括計算、粒子の更新 |
 | `src/gpu/*.wgsl` | `u32` による正確な `f32` 演算、ノイズ、粒子の更新、各カーネルの共通の枠組み |
@@ -356,6 +359,7 @@ fn main() -> std::io::Result<()> {
 | `examples/thread_curtain.rs` | 5 種類の繊維を球に吹きつけ、所要時間と状態のハッシュを表示して Beauty と Clay に描画する例 |
 | `examples/typhoon_leaves.rs` | 3 種類の葉を柱のわきへ吹き飛ばし、所要時間と状態のハッシュを表示して Beauty と Clay に描画する例 |
 | `examples/skin_fingers.rs` | 肌の異なる 4 本の指を横からの光で Beauty と Clay に描画する例 |
+| `examples/shishi_odoshi.rs` | 竹筒に水をためて傾かせて石を打たせ、打撃、所要時間、ハッシュを表示し、打撃音を WAV に書き出して Beauty と Clay に描画する例 |
 | `examples/shower_film.rs` | 水、粘液、シャンプーを肌に流し、所要時間と状態のハッシュを表示して Beauty と Clay に描画する例 |
 | `examples/gpu_particles.rs` | 粒子を CPU と GPU で進め、所要時間と状態のハッシュを表示し、結果が違えば失敗する例 |
 | `scripts/qa_diagnostics.py` | OpenCV（`cv2`）定量 QA ＆診断マップ生成スクリプト |
@@ -385,7 +389,7 @@ Claude Opus 5.6 などのマルチモーダルモデルに、元の 2 枚、診�
 - 4K で 900 フレームを描画する前に、640×360 または 960×540 で 0、270、450、780 フレームと各カットの前後を確認します。
 - 共有環境では `CARGO_BUILD_JOBS=2` と `RAYON_NUM_THREADS=2` を設定します。ジョブごとに出力先を分け、Linux では `flock` で重いレンダリングを直列化します。
 - 同一条件で `geometry_hash` を比較します。対象は各画素の最初のサンプルのサーフェス ID と、この 2 シーンでは 0.1 mm 単位に丸めた深度です。一致しても、それ以外の変化は検出できません。
-- `cargo test --test render serial_and_rayon` で、Rayon の 1、2、4 スレッドによる描画と粒子の更新を逐次実行と比較します。両パスの RGB バッファ、サーフェス ID、丸め前の深度、粒子の位置と速度がビット単位で一致することを確認します。布は `cargo test --test cloth`、糸は `cargo test --test strand`、皮膚は `cargo test --test subsurface`、葉は `cargo test --test leaf`、液膜は `cargo test --test film` で同様に確認します。
+- `cargo test --test render serial_and_rayon` で、Rayon の 1、2、4 スレッドによる描画と粒子の更新を逐次実行と比較します。両パスの RGB バッファ、サーフェス ID、丸め前の深度、粒子の位置と速度がビット単位で一致することを確認します。布は `cargo test --test cloth`、糸は `cargo test --test strand`、皮膚は `cargo test --test subsurface`、葉は `cargo test --test leaf`、液膜は `cargo test --test film`、ししおどしは `cargo test --test shishi_odoshi` で同様に確認します。
 - `cargo test --features wgpu --test gpu` で、その環境のすべてのアダプタについて GPU カーネルの結果が CPU とビット単位で一致することを確認します。アダプタがなければスキップします。`SYMPLECT3D_REQUIRE_GPU=1` を設定すると、スキップせずに失敗します。
 - `NEEDS_FIX` の場合は該当フレームを特定し、回帰テストを追加して再描画します。レポートと等倍画像を確認してから `PASS` にします。
 
@@ -393,7 +397,7 @@ Claude Opus 5.6 などのマルチモーダルモデルに、元の 2 枚、診�
 
 - **v0.1.0** では CPU レンダラー、物理フィールド、2 シーン、音声、タイムライン CLI、OpenCV 診断、3 言語のドキュメントを提供します。
 - **v0.2.0** では CPU の高速化とビット単位の再現性に取り組みます（[#1](https://github.com/tuzuminami/symplect3d/issues/1)）。
-- **以降のリリース** では、布の描画・水風船（[#2](https://github.com/tuzuminami/symplect3d/issues/2)）、皮膚・粘液・液膜（[#3](https://github.com/tuzuminami/symplect3d/issues/3)）、音まで連動するししおどしと組み込みシーンでの葉の利用（[#4](https://github.com/tuzuminami/symplect3d/issues/4)）、`wgpu`/WGSL による GPU カーネルの拡充と GPU での描画（[#5](https://github.com/tuzuminami/symplect3d/issues/5)）を予定しています。流体格子、剛体の接触ソルバー、シーングラフのシリアライズも引き続き予定しています。布、糸、葉のソルバー、皮膚のシェーディング、最初の GPU カーネルはすでに `main` で利用できます。
+- **以降のリリース** では、布の描画・水風船（[#2](https://github.com/tuzuminami/symplect3d/issues/2)）、皮膚・粘液・液膜（[#3](https://github.com/tuzuminami/symplect3d/issues/3)）、音まで連動するししおどしと組み込みシーンでの葉の利用（[#4](https://github.com/tuzuminami/symplect3d/issues/4)）、`wgpu`/WGSL による GPU カーネルの拡充と GPU での描画（[#5](https://github.com/tuzuminami/symplect3d/issues/5)）を予定しています。流体格子、剛体の接触ソルバー、シーングラフのシリアライズも引き続き予定しています。布、糸、葉のソルバー、皮膚のシェーディング、液膜、音を含むししおどしのシミュレーション、最初の GPU カーネルはすでに `main` で利用できます。
 
 ## コントリビューション
 
