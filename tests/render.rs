@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use glam::Vec3;
 use symplect3d::backend::{BackendCapabilities, ComputeBackend, CpuRayonBackend};
 use symplect3d::camera::Camera;
-use symplect3d::color::clay_to_u8;
+use symplect3d::color::{beauty_to_u8, clay_to_u8};
 use symplect3d::field::{ParticleField, WindField};
 use symplect3d::math::{hash3, Ray};
 use symplect3d::render::{
@@ -110,6 +110,50 @@ fn checked_render_rejects_non_finite_hits_and_shader_results() {
         };
         assert!(try_render_dual(&scene, &CpuRayonBackend, CFG).is_err());
     }
+}
+
+/// The ray through the middle of the picture has no direction.
+struct Blind;
+
+impl Scene for Blind {
+    fn name(&self) -> &'static str {
+        "blind"
+    }
+    fn description(&self) -> &'static str {
+        "Camera without a view direction"
+    }
+    fn camera(&self, _: f32) -> Camera {
+        Camera {
+            position: Vec3::ZERO,
+            forward: Vec3::ZERO,
+            right: Vec3::X,
+            up: Vec3::Y,
+            tan_half_fov: 1.0,
+        }
+    }
+    fn trace_primary(&self, ray: &Ray, _: f32) -> Option<Hit> {
+        assert!(ray.dir.is_finite());
+        None
+    }
+    fn shade_beauty(&self, _: &Ray, _: Option<&Hit>, _: f32) -> Vec3 {
+        Vec3::ZERO
+    }
+    fn shade_clay(&self, _: &Ray, _: Option<&Hit>, _: f32) -> f32 {
+        0.0
+    }
+}
+
+#[test]
+fn one_ray_that_is_not_finite_stops_the_render_before_it_is_traced() {
+    let cfg = RenderConfig {
+        width: 3,
+        samples: 1,
+        ..CFG
+    };
+    let error = try_render_dual(&Blind, &CpuRayonBackend, cfg).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    // Without a pixel at the middle, all rays are finite.
+    assert!(try_render_dual(&Blind, &CpuRayonBackend, RenderConfig { width: 4, ..cfg }).is_ok());
 }
 
 #[test]
@@ -308,7 +352,8 @@ fn serial_and_rayon_renders_match_bit_for_bit_across_thread_counts() {
     };
     for scene in BuiltinScene::all().iter().map(BuiltinScene::build) {
         let expected = try_render_dual(scene.as_ref(), &Serial, cfg).unwrap();
-        for threads in [1, 2, 4] {
+        assert_eq!(expected.geometry_hash, hash_geometry(&expected.geometry));
+        for threads in [1, 2, 4, 8] {
             let pool = rayon::ThreadPoolBuilder::new()
                 .num_threads(threads)
                 .build()
@@ -1291,6 +1336,43 @@ fn regions_of_clay_behind_match_the_full_frame() {
         assert_eq!(image.rgb, crop_of(&full_behind, r), "{r:?}");
     }
     assert_eq!(without, 1);
+}
+
+#[test]
+fn long_rows_match_the_functions_for_single_pixels() {
+    // Longer than the 64 pixels that are converted together, with a rest at the end.
+    let cfg = RenderConfig {
+        width: 203,
+        height: 5,
+        ..PANE_CFG
+    };
+    let render =
+        |options| try_render_layers(&Pane::default(), &CpuRayonBackend, cfg, options).unwrap();
+    let full = render(behind());
+    let (expected, _) = expected_behind(cfg, |_| cfg.time_sec());
+    assert_eq!(full.clay_behind.as_ref().unwrap().rgb, expected);
+    let pixels = (0..cfg.height).flat_map(|y| (0..cfg.width).map(move |x| (x, y)));
+    let expected: Vec<u8> = pixels
+        .flat_map(|(x, y)| beauty_to_u8(Vec3::splat(0.3), x, y, cfg.frame))
+        .collect();
+    assert_eq!(full.pair.beauty.rgb, expected);
+
+    let region = Region {
+        x: 37,
+        y: 1,
+        width: 150,
+        height: 3,
+    };
+    let part = render(behind().region(region));
+    assert_same_output(&part.pair, &crop(&full.pair, region));
+    let behind = DualRenderOutput {
+        clay: full.clay_behind.unwrap(),
+        ..full.pair
+    };
+    assert_eq!(
+        part.clay_behind.unwrap().rgb,
+        crop(&behind, region).clay.rgb
+    );
 }
 
 #[test]
