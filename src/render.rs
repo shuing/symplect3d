@@ -5,6 +5,7 @@ use std::io::{self, ErrorKind, Write};
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use glam::{DVec3, Vec3};
 
@@ -623,6 +624,7 @@ pub fn try_render_layers<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
     // Whether any sample returned a value of its own.
     let any_behind = AtomicBool::new(false);
     let mut behind_rows = behind.as_mut().map(|b| b.rgb.chunks_exact_mut(w * 3));
+    let hasher = RowHasher::new(region.height as usize);
 
     let mut rows: Vec<_> = beauty
         .rgb
@@ -722,9 +724,11 @@ pub fn try_render_layers<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
                 quantizer.clay(&behind, &mut row[bytes]);
             }
         }
+        let finished: &mut [_] = std::mem::take(geo_row);
+        hasher.finish(y, finished);
         Ok(())
     })?;
-    let geometry_hash = hash_geometry(&geometry);
+    let geometry_hash = hasher.into_hash();
     Ok(RenderLayers {
         pair: DualRenderOutput {
             beauty,
@@ -764,14 +768,58 @@ pub fn try_compose_split(beauty: &ImageBuffer, clay: &ImageBuffer) -> io::Result
     Ok(out)
 }
 
+/// Hashes finished rows in image order while later rows still render. Each byte needs the
+/// hash of all bytes before it, so the rows cannot be hashed independently.
+struct RowHasher<'a> {
+    finished: Vec<OnceLock<&'a [PixelGeometry]>>,
+    /// The first row that is not hashed yet, and the hash of the rows before it.
+    state: Mutex<(usize, u64)>,
+}
+
+impl<'a> RowHasher<'a> {
+    fn new(rows: usize) -> Self {
+        Self {
+            finished: (0..rows).map(|_| OnceLock::new()).collect(),
+            state: Mutex::new((0, FNV_OFFSET)),
+        }
+    }
+
+    /// Adds a finished row and hashes the rows that are ready, unless another worker does.
+    fn finish(&self, y: usize, row: &'a [PixelGeometry]) {
+        let _ = self.finished[y].set(row);
+        if let Ok(mut state) = self.state.try_lock() {
+            self.advance(&mut state);
+        }
+    }
+
+    fn advance(&self, (next, hash): &mut (usize, u64)) {
+        while let Some(row) = self.finished.get(*next).and_then(OnceLock::get) {
+            *hash = extend_hash(*hash, row);
+            *next += 1;
+        }
+    }
+
+    /// Hashes the rows that no worker got to.
+    fn into_hash(self) -> u64 {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        self.advance(&mut state);
+        state.1
+    }
+}
+
+const FNV_OFFSET: u64 = 0xcbf29ce484222325;
+
 /// Deterministic 64-bit FNV-1a hash over the shared primary geometry buffer.
 pub fn hash_geometry(geo: &[PixelGeometry]) -> u64 {
+    extend_hash(FNV_OFFSET, geo)
+}
+
+fn extend_hash(mut h: u64, geo: &[PixelGeometry]) -> u64 {
     // A zero byte only multiplies the hash, so a byte and the zeros after it need one
     // multiplication by a power of the prime.
     const PRIME: u64 = 0x100000001b3;
     const PRIME_2: u64 = PRIME.wrapping_pow(2);
     const PRIME_6: u64 = PRIME.wrapping_pow(6);
-    let mut h: u64 = 0xcbf29ce484222325;
     let mut add = |byte: u8, factor: u64| h = (h ^ u64::from(byte)).wrapping_mul(factor);
     for g in geo {
         // Quantize depth to 0.1 mm for deterministic hash
@@ -880,6 +928,33 @@ mod tests {
         }
         assert_eq!(hash_geometry(&geometry), plain(&geometry));
         assert_eq!(hash_geometry(&[]), plain(&[]));
+    }
+
+    #[test]
+    fn rows_may_finish_in_any_order_and_while_another_worker_hashes() {
+        let geometry: Vec<_> = (0..40)
+            .map(|i| PixelGeometry {
+                surface_id: i,
+                depth: f32::from(i) * 0.37,
+            })
+            .collect();
+        let rows: Vec<_> = geometry.chunks(10).collect();
+        let orders = (0..256).map(|n| [n % 4, n / 4 % 4, n / 16 % 4, n / 64]);
+        for order in orders.filter(|order| (0..4).all(|y| order.contains(&y))) {
+            for busy_from in 0..=4 {
+                let hasher = RowHasher::new(4);
+                let mut lock = None;
+                for (i, &y) in order.iter().enumerate() {
+                    if i == busy_from {
+                        lock = Some(hasher.state.lock().unwrap());
+                    }
+                    hasher.finish(y, rows[y]);
+                }
+                drop(lock);
+                let case = format!("{order:?}, busy from {busy_from}");
+                assert_eq!(hasher.into_hash(), hash_geometry(&geometry), "{case}");
+            }
+        }
     }
 
     #[test]

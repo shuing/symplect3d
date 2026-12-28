@@ -308,7 +308,8 @@ fn serial_and_rayon_renders_match_bit_for_bit_across_thread_counts() {
     };
     for scene in BuiltinScene::all().iter().map(BuiltinScene::build) {
         let expected = try_render_dual(scene.as_ref(), &Serial, cfg).unwrap();
-        for threads in [1, 2, 4] {
+        assert_eq!(expected.geometry_hash, hash_geometry(&expected.geometry));
+        for threads in [1, 2, 4, 8] {
             let pool = rayon::ThreadPoolBuilder::new()
                 .num_threads(threads)
                 .build()
