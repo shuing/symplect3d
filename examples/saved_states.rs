@@ -13,8 +13,10 @@
 //! passes to a renderer. See docs/distributed-rendering.md.
 
 use std::error::Error;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::{env, fs, io};
+use std::{env, process};
 
 use symplect3d::backend::CpuRayonBackend;
 use symplect3d::bvh::{ray_triangle, Aabb, Bvh};
@@ -111,14 +113,18 @@ impl Fall {
         bytes
     }
 
+    /// Length of the positions and the velocities in a file.
+    fn size(&self) -> usize {
+        6 * 4 * self.side * self.side
+    }
+
     fn decode(&self, frame: u32, bytes: &[u8]) -> Result<Cloth, &'static str> {
         let mut sheet = self.start()?;
-        let size = 6 * 4 * sheet.positions.len();
         let (numbers, hash) = bytes
             .strip_prefix(self.header(frame).as_bytes())
             .ok_or("it belongs to another version, frame or simulation")?
             .split_last_chunk()
-            .filter(|(numbers, _)| numbers.len() == size)
+            .filter(|(numbers, _)| numbers.len() == self.size())
             .ok_or("it has the wrong size")?;
         let mut numbers = numbers.chunks_exact(4);
         for field in [&mut sheet.positions, &mut sheet.velocities] {
@@ -137,13 +143,25 @@ impl Fall {
     /// Gives the file its name when it is complete, so nobody reads half a state.
     fn save(&self, states: &Path, frame: u32, sheet: &Cloth) -> io::Result<()> {
         let path = state_path(states, frame);
-        let part = path.with_extension("part");
-        fs::write(&part, self.encode(frame, sheet))?;
-        fs::rename(part, path)
+        let (part, mut file) = create_part(&path)?;
+        let written = file.write_all(&self.encode(frame, sheet));
+        drop(file);
+        written
+            .and_then(|()| fs::rename(&part, path))
+            .inspect_err(|_| drop(fs::remove_file(&part)))
+    }
+
+    /// Reads a state, or one byte more of a longer file, which is enough to refuse it.
+    fn read(&self, frame: u32, file: impl Read) -> io::Result<Vec<u8>> {
+        let size = self.header(frame).len() + self.size() + size_of::<u64>();
+        let mut bytes = Vec::new();
+        file.take(size as u64 + 1).read_to_end(&mut bytes)?;
+        Ok(bytes)
     }
 
     fn load(&self, states: &Path, frame: u32) -> Result<Cloth, String> {
-        fs::read(state_path(states, frame))
+        File::open(state_path(states, frame))
+            .and_then(|file| self.read(frame, file))
             .map_err(|e| e.to_string())
             .and_then(|bytes| Ok(self.decode(frame, &bytes)?))
             .map_err(|e| format!("cannot use the state of frame {frame}: {e}"))
@@ -170,6 +188,19 @@ impl Fall {
 
 fn state_path(states: &Path, frame: u32) -> PathBuf {
     states.join(format!("state_{frame:04}.bin"))
+}
+
+/// Creates a file next to `path` under a name that nothing has yet. What is already there may
+/// belong to another run, or be a link to a file elsewhere.
+fn create_part(path: &Path) -> io::Result<(PathBuf, File)> {
+    let mut number = 0;
+    loop {
+        let part = path.with_extension(format!("{}-{number}.part", process::id()));
+        match OpenOptions::new().write(true).create_new(true).open(&part) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => number += 1,
+            file => return Ok((part, file?)),
+        }
+    }
 }
 
 /// One moment of the fall, with all that is needed to draw it.
@@ -412,7 +443,7 @@ mod tests {
     }
 
     fn with_folder(name: &str, test: impl FnOnce(&Path)) {
-        let folder = env::temp_dir().join(format!("{NAME}-{name}-{}", std::process::id()));
+        let folder = env::temp_dir().join(format!("{NAME}-{name}-{}", process::id()));
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir(&folder).unwrap();
         test(&folder);
@@ -455,6 +486,41 @@ mod tests {
     }
 
     #[test]
+    fn nothing_is_written_through_a_link() {
+        let (fall, sheet) = (small(), small().start().unwrap());
+        // Windows lets only administrators make symbolic links.
+        let links: &[fn(&Path, &Path) -> io::Result<()>] = &[
+            |file, link| fs::hard_link(file, link),
+            #[cfg(unix)]
+            |file, link| std::os::unix::fs::symlink(file, link),
+        ];
+        for link in links {
+            with_folder("links", |folder| {
+                let (states, outside) = (folder.join("states"), folder.join("outside"));
+                fs::create_dir(&states).unwrap();
+                fs::write(&outside, "keep").unwrap();
+                // One name that anybody can guess, and the first one that this process tries.
+                let path = state_path(&states, 7);
+                let first = format!("{}-0.part", process::id());
+                let taken = ["part", &first].map(|name| path.with_extension(name));
+                for name in taken.iter().chain([&path]) {
+                    link(&outside, name).unwrap();
+                }
+                fall.save(&states, 7, &sheet).unwrap();
+                assert!(fs::read(&path).unwrap() == fall.encode(7, &sheet));
+                for file in taken.iter().chain([&outside]) {
+                    assert_eq!(fs::read_to_string(file).unwrap(), "keep", "{file:?}");
+                }
+
+                // A state that cannot get its name does not stay under the other one.
+                fs::create_dir_all(state_path(&states, 8).join("in the way")).unwrap();
+                fall.save(&states, 8, &sheet).unwrap_err();
+                assert_eq!(fs::read_dir(&states).unwrap().count(), 4);
+            });
+        }
+    }
+
+    #[test]
     fn a_state_that_does_not_fit_is_refused() {
         let fall = small();
         let state = fall.encode(7, &straight()[7]);
@@ -479,6 +545,11 @@ mod tests {
             assert_eq!(refusal(fall, 7, &state[..end]), size, "{end} bytes");
         }
         assert_eq!(refusal(fall, 7, &[&state[..], &[0; 4]].concat()), size);
+        // Nobody needs memory for a longer file to find that out.
+        let mut more = io::repeat(0).take(1 << 20);
+        let read = fall.read(7, state.chain(&mut more)).unwrap();
+        assert_eq!(refusal(fall, 7, &read), size);
+        assert_eq!(more.limit(), (1 << 20) - 1);
 
         for i in (0..state.len()).step_by(97).chain([state.len() - 1]) {
             let mut damaged = state.clone();
