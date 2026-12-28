@@ -1,5 +1,6 @@
 //! CLI binary for symplect3d.
 
+use std::collections::HashMap;
 use std::env;
 use std::fmt;
 use std::fs;
@@ -178,6 +179,60 @@ fn report_path(path: &Path, frame: u32, frames: u32) -> PathBuf {
     path.with_file_name(format!("{stem}_{frame:04}.{ext}"))
 }
 
+/// Identifies an existing file or directory.
+#[cfg(unix)]
+fn identity(path: &Path) -> io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(path).map(|found| (found.dev(), found.ino()))
+}
+
+/// The standard library cannot tell hard links apart on this platform.
+#[cfg(not(unix))]
+fn identity(path: &Path) -> io::Result<PathBuf> {
+    fs::canonicalize(path)
+}
+
+/// What a write to `path` changes: a file, or a name in a directory if there is none yet.
+/// `None` for devices and other paths that do not keep what is written.
+fn write_target(path: &Path) -> Option<(impl Eq + std::hash::Hash, Option<String>)> {
+    let mut path = path.to_owned();
+    // Follow links by hand, because the last one may name a file that does not exist yet.
+    for _ in 0..40 {
+        let Ok(link) = fs::read_link(&path) else {
+            break;
+        };
+        path = path.parent()?.join(link);
+    }
+    match fs::metadata(&path) {
+        Ok(found) if found.is_file() => Some((identity(&path).ok()?, None)),
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+            // Some file systems ignore case.
+            let name = path.file_name()?.to_string_lossy().to_lowercase();
+            Some((identity(parent.unwrap_or(Path::new("."))).ok()?, Some(name)))
+        }
+        _ => None,
+    }
+}
+
+/// Links can make two outputs one file, so that a report would overwrite an image.
+fn require_separate_files(outputs: impl Iterator<Item = PathBuf>) -> io::Result<()> {
+    let mut targets = HashMap::new();
+    for output in outputs {
+        let Some(target) = write_target(&output) else {
+            continue;
+        };
+        if let Some(other) = targets.insert(target, output.clone()) {
+            return Err(invalid(format!(
+                "outputs {} and {} are the same file",
+                other.display(),
+                output.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn cmd_render(args: &[String]) -> io::Result<()> {
     let mut scene_id = BuiltinScene::SunsetPoleClouds;
     let mut pass = RenderPass::Both;
@@ -252,6 +307,18 @@ fn cmd_render(args: &[String]) -> io::Result<()> {
         create_parent(path)?;
     }
     fs::create_dir_all(out_dir)?;
+    let image_path = |name: &str, frame: u32| out_dir.join(format!("{name}_{frame:04}.png"));
+    let image_names: &[&str] = match pass {
+        RenderPass::Beauty => &["beauty"],
+        RenderPass::Clay => &["clay"],
+        RenderPass::Both => &["beauty", "clay"],
+        RenderPass::Split => &["split"],
+        RenderPass::Timeline => &["timeline"],
+    };
+    require_separate_files((cfg.frame..=last).flat_map(|frame| {
+        let images = image_names.iter().map(move |name| image_path(name, frame));
+        images.chain(qa_json.map(|path| report_path(path, frame, frames)))
+    }))?;
     let scene = scene_id.build();
     let backend = CpuRayonBackend::new();
 
@@ -272,7 +339,7 @@ fn cmd_render(args: &[String]) -> io::Result<()> {
             )));
         }
 
-        let path = |name: &str| out_dir.join(format!("{name}_{frame:04}.png"));
+        let path = |name: &str| image_path(name, frame);
         match pass {
             RenderPass::Beauty => out.beauty.save_png(path("beauty"))?,
             RenderPass::Clay => out.clay.save_png(path("clay"))?,

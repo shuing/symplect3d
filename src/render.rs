@@ -106,8 +106,14 @@ impl ImageBuffer {
         Ok(())
     }
 
-    /// Writes the RGB8 buffer as a lossless PNG file, which appears at `path` only when it is
-    /// complete. Links and devices are written in place.
+    /// Writes the RGB8 buffer as a lossless PNG file.
+    ///
+    /// A new or regular file appears at `path` only when it is complete. Links, devices, files
+    /// with several hard links or with another owner or group, and files beside which no
+    /// temporary file can be created are written in place, so a failure can leave a partial
+    /// file. A replaced file keeps its permission bits, but not its access control list or
+    /// extended attributes. If the rename fails, the error names the `.symplect3d-*.tmp` file
+    /// that may hold the new contents.
     pub fn save_png<P: AsRef<Path>>(&self, path: P) -> std::io::Result<()> {
         self.validate()?;
         replace_file(path.as_ref(), |writer| {

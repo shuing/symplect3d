@@ -130,8 +130,9 @@ fn stereo_samples(preset: AmbiencePreset, total_frames: usize) -> impl Iterator<
     })
 }
 
-/// Synthesizes a stereo PCM WAV, reporting levels of the quantized samples. The file appears
-/// at `out_path` only when it is complete. Links and devices are written in place.
+/// Synthesizes a stereo PCM WAV, reporting levels of the quantized samples. The file is written
+/// with the guarantees and exceptions of
+/// [ImageBuffer::save_png](crate::render::ImageBuffer::save_png).
 pub fn synthesize_wav<P: AsRef<Path>>(
     preset: AmbiencePreset,
     duration_sec: f32,
@@ -146,7 +147,8 @@ pub fn synthesize_wav<P: AsRef<Path>>(
 }
 
 /// Writes finite stereo samples as a WAV at the levels of [synthesize_wav]: -17 dBFS RMS, or
-/// less if the peak would exceed -3 dBFS. Sparse knocks therefore end at -3 dBFS peak.
+/// less if the peak would exceed -3 dBFS. Sparse knocks therefore end at -3 dBFS peak. The
+/// file is written like that of [synthesize_wav].
 pub fn save_wav<P: AsRef<Path>>(samples: &[[f32; 2]], out_path: P) -> io::Result<AudioMetrics> {
     if samples.is_empty() || samples.len() > MAX_FRAMES as usize {
         return Err(invalid("stereo frame count outside the WAV size limit"));

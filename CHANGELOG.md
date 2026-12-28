@@ -4,6 +4,19 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+### Changed
+
+- When a complete output cannot be renamed over its destination, for example because a directory or another program forbids it, the write fails instead of copying into the old file. The old file stays, and the error names the `.symplect3d-*.tmp` file that may hold the new contents.
+- `render` stops before rendering, with exit code 2, when two of its PNGs and reports are the same file, through symbolic links or, on Linux and macOS, hard links.
+
+### Fixed
+
+- An output whose attributes could not be read was emptied before the new contents were written. It is now left as it is and an error is returned. A copy into the old file after a failed rename could lose it in the same way.
+- Cleaning up after a failed write could empty a file that had already been published, or, on Linux and macOS, remove another file that had taken the temporary name.
+- A report that was a link to a PNG replaced the image with JSON, and `render` reported success.
+- A file whose permissions were narrowed while it was being written got its old, wider permissions back.
+- An output named like a temporary file, such as `.symplect3d-0.tmp`, was visible before it was complete.
+
 ## [0.1.3] - 2026-12-28
 
 ### Added

@@ -284,3 +284,71 @@ fn stopped_writes_leave_no_partial_file() {
             .all(|name| !dir.0.join("new").join(name).exists()));
     }
 }
+
+/// Runs a small render whose report would end up in one of its images, and expects nothing
+/// to be written.
+#[cfg(unix)]
+fn assert_shared_outputs_are_rejected(dir: &Scratch, frames: &str) {
+    let snapshot = || {
+        let mut files: Vec<_> = fs::read_dir(&dir.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .map(|path| (path.clone(), fs::read(path).ok()))
+            .collect();
+        files.sort();
+        files
+    };
+    let before = snapshot();
+    let line = "render --pass beauty --width 8 --height 4 --out . --qa-json qa.json --frames";
+    let mut args: Vec<_> = line.split(' ').collect();
+    args.push(frames);
+    let output = dir.run(&args, 2);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("same file"), "{stderr}");
+    assert!(snapshot() == before);
+}
+
+#[cfg(unix)]
+#[test]
+fn outputs_that_share_a_file_are_rejected_before_rendering() {
+    use std::os::unix::fs::symlink;
+    // A symbolic link to an image, whether it exists yet or not.
+    for (link, target, existing) in [
+        ("qa.json", "beauty_0000.png", true),
+        ("qa.json", "beauty_0000.png", false),
+        ("qa.json", "BEAUTY_0000.png", false),
+        ("beauty_0000.png", "qa.json", false),
+    ] {
+        let dir = Scratch::new();
+        if existing {
+            fs::write(dir.0.join(target), b"old").unwrap();
+        }
+        symlink(target, dir.0.join(link)).unwrap();
+        assert_shared_outputs_are_rejected(&dir, "1");
+    }
+    // Hard links, between an image and a report and between two images of a sequence.
+    for (first, second, frames) in [
+        ("beauty_0000.png", "qa.json", "1"),
+        ("beauty_0002.png", "qa_0001.json", "3"),
+        ("beauty_0000.png", "beauty_0002.png", "3"),
+    ] {
+        let dir = Scratch::new();
+        fs::write(dir.0.join(first), b"old").unwrap();
+        fs::hard_link(dir.0.join(first), dir.0.join(second)).unwrap();
+        assert_shared_outputs_are_rejected(&dir, frames);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn links_to_separate_files_and_devices_are_still_written() {
+    use std::os::unix::fs::symlink;
+    let dir = Scratch::new();
+    symlink("image.png", dir.0.join("beauty_0000.png")).unwrap();
+    for name in ["qa_0000.json", "qa_0001.json", "beauty_0001.png"] {
+        symlink("/dev/null", dir.0.join(name)).unwrap();
+    }
+    let line = "render --pass beauty --width 8 --height 4 --frames 2 --out . --qa-json qa.json";
+    dir.run(&line.split(' ').collect::<Vec<_>>(), 0);
+    assert_eq!(&dir.read("image.png")[..4], b"\x89PNG");
+}

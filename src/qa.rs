@@ -138,8 +138,8 @@ impl QaReport {
         )
     }
 
-    /// Writes [Self::to_json] to a file, which appears at `path` only when it is complete.
-    /// Links and devices are written in place.
+    /// Writes [Self::to_json] to a file, with the guarantees and exceptions of
+    /// [ImageBuffer::save_png](crate::render::ImageBuffer::save_png).
     pub fn save_json<P: AsRef<Path>>(&self, path: P) -> std::io::Result<()> {
         replace_file(path.as_ref(), |w| w.write_all(self.to_json().as_bytes()))
     }
