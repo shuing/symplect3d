@@ -4,6 +4,7 @@
 use std::io::{self, ErrorKind, Write};
 use std::num::NonZeroU32;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use glam::{DVec3, Vec3};
 
@@ -166,6 +167,20 @@ pub struct DualRenderOutput {
     pub geometry_hash: u64,
 }
 
+/// What [try_render_layers] renders: the pair and the images that [RenderOptions] asks for.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct RenderLayers {
+    /// The output of [try_render_with] without the extra images.
+    pub pair: DualRenderOutput,
+    /// Clay of what lies behind transparent first surfaces, asked for with
+    /// [RenderOptions::clay_behind]. Every sample without a value of
+    /// [SceneFrame::shade_clay_behind] counts with its normal Clay. `None` if it was not
+    /// asked for, or if no sample of the rendered region returned a value. The image would
+    /// then have the bytes of [DualRenderOutput::clay].
+    pub clay_behind: Option<ImageBuffer>,
+}
+
 /// Rendering configuration.
 #[derive(Debug, Clone, Copy)]
 pub struct RenderConfig {
@@ -218,6 +233,9 @@ pub struct RenderOptions {
     /// - The camera stands still at the time of the frame.
     /// - The moments have the precision of [RenderConfig::time_sec], an `f32`.
     pub shutter: Option<NonZeroU32>,
+    /// Also render [RenderLayers::clay_behind]. Only [try_render_layers] can return it, so
+    /// [try_render_with] returns [ErrorKind::InvalidInput] if this is set.
+    pub clay_behind: bool,
 }
 
 impl RenderOptions {
@@ -233,7 +251,13 @@ impl RenderOptions {
         self
     }
 
-    /// Checks `cfg` and the options that depend on it, without a scene. [try_render_with]
+    /// Sets [Self::clay_behind].
+    pub fn clay_behind(mut self) -> Self {
+        self.clay_behind = true;
+        self
+    }
+
+    /// Checks `cfg` and the options that depend on it, without a scene. [try_render_layers]
     /// does the same before it does anything else.
     pub fn validate(&self, cfg: &RenderConfig) -> io::Result<()> {
         cfg.validate()?;
@@ -348,6 +372,19 @@ pub trait SceneFrame: Sync {
         let _ = id;
         self.shade_pair(ray, hit)
     }
+
+    /// Clay of what lies behind a transparent first surface, as linear luminance like the
+    /// Clay of [Self::shade_pair]. Return `None` where the first surface is opaque.
+    ///
+    /// The renderer calls this only with [RenderOptions::clay_behind], once for every sample
+    /// with a hit, right after [Self::shade_sample] of that sample on the same thread. It
+    /// does not trace again: a frame follows its own ray beyond `hit`. The value changes
+    /// [RenderLayers::clay_behind] only, not the pair, the geometry or its hash. A value
+    /// that is not finite stops the render.
+    fn shade_clay_behind(&self, ray: &Ray, hit: &Hit, id: SampleId) -> Option<f32> {
+        let _ = (ray, hit, id);
+        None
+    }
 }
 
 struct DirectFrame<'a, S: ?Sized> {
@@ -423,6 +460,10 @@ impl SceneFrame for Exposure<'_> {
 
     fn shade_sample(&self, ray: &Ray, hit: Option<&Hit>, id: SampleId) -> (Vec3, f32) {
         self.moments[id.sample as usize].shade_sample(ray, hit, id)
+    }
+
+    fn shade_clay_behind(&self, ray: &Ray, hit: &Hit, id: SampleId) -> Option<f32> {
+        self.moments[id.sample as usize].shade_clay_behind(ray, hit, id)
     }
 }
 
@@ -522,14 +563,29 @@ pub fn try_render_dual<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
     try_render_with(scene, backend, cfg, RenderOptions::default())
 }
 
-/// Like [try_render_dual], with [RenderOptions]. Invalid options return
-/// [ErrorKind::InvalidInput] before the scene is called.
+/// Like [try_render_dual], with [RenderOptions]. Invalid options, and those that only
+/// [try_render_layers] can serve, return [ErrorKind::InvalidInput] before the scene is called.
 pub fn try_render_with<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
     scene: &S,
     backend: &B,
     cfg: RenderConfig,
     options: RenderOptions,
 ) -> io::Result<DualRenderOutput> {
+    if options.clay_behind {
+        return Err(invalid("clay_behind needs try_render_layers"));
+    }
+    Ok(try_render_layers(scene, backend, cfg, options)?.pair)
+}
+
+/// Like [try_render_with], and also returns the images that [RenderOptions] asks for. Each
+/// primary ray is still traced once. Invalid options return [ErrorKind::InvalidInput]
+/// before the scene is called.
+pub fn try_render_layers<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
+    scene: &S,
+    backend: &B,
+    cfg: RenderConfig,
+    options: RenderOptions,
+) -> io::Result<RenderLayers> {
     options.validate(&cfg)?;
     let region = options.region.unwrap_or(Region {
         x: 0,
@@ -548,14 +604,23 @@ pub fn try_render_with<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
     let mut beauty = ImageBuffer::try_new(region.width, region.height)?;
     let mut clay = ImageBuffer::try_new(region.width, region.height)?;
     let mut geometry = vec![PixelGeometry::default(); w * region.height as usize];
+    let mut behind = match options.clay_behind {
+        true => Some(ImageBuffer::try_new(region.width, region.height)?),
+        false => None,
+    };
+    // Whether any sample returned a value of its own.
+    let any_behind = AtomicBool::new(false);
+    let mut behind_rows = behind.as_mut().map(|b| b.rgb.chunks_exact_mut(w * 3));
 
     let mut rows: Vec<_> = beauty
         .rgb
         .chunks_exact_mut(w * 3)
         .zip(clay.rgb.chunks_exact_mut(w * 3))
         .zip(geometry.chunks_exact_mut(w))
+        .map(|rows| (rows, behind_rows.as_mut().and_then(Iterator::next)))
         .collect();
-    backend.try_for_each_mut(&mut rows, |y, ((beauty_row, clay_row), geo_row)| {
+    backend.try_for_each_mut(&mut rows, |y, (rows, behind_row)| {
+        let ((beauty_row, clay_row), geo_row) = rows;
         // Rays, ids and dither use the pixel numbers of the whole frame.
         let py = region.y + y as u32;
         let mut samples = (region.x..region.x + region.width)
@@ -569,6 +634,7 @@ pub fn try_render_with<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
             // A long run of bright, finite f32 samples must not overflow the average.
             let mut beauty_acc = DVec3::ZERO;
             let mut clay_acc = 0.0f64;
+            let mut behind_acc = 0.0f64;
             for s in 0..offsets.len() {
                 if next == rays.len() {
                     rays.clear();
@@ -614,8 +680,15 @@ pub fn try_render_with<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
                 let (rgb, luma) = frame.shade_sample(&ray, hit.as_ref(), id);
                 beauty_acc += rgb.as_dvec3();
                 clay_acc += f64::from(luma);
+                if behind_row.is_some() {
+                    let own = hit.and_then(|h| frame.shade_clay_behind(&ray, &h, id));
+                    if own.is_some() {
+                        any_behind.store(true, Ordering::Relaxed);
+                    }
+                    behind_acc += f64::from(own.unwrap_or(luma));
+                }
             }
-            if !beauty_acc.is_finite() || !clay_acc.is_finite() {
+            if !beauty_acc.is_finite() || !clay_acc.is_finite() || !behind_acc.is_finite() {
                 return Err(io::Error::new(
                     ErrorKind::InvalidData,
                     "non-finite shading result",
@@ -634,15 +707,26 @@ pub fn try_render_with<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
                 py,
                 cfg.frame,
             ));
+            if let Some(row) = behind_row {
+                row[i..i + 3].copy_from_slice(&clay_to_u8(
+                    (behind_acc * inv_spp) as f32,
+                    px,
+                    py,
+                    cfg.frame,
+                ));
+            }
         }
         Ok(())
     })?;
     let geometry_hash = hash_geometry(&geometry);
-    Ok(DualRenderOutput {
-        beauty,
-        clay,
-        geometry,
-        geometry_hash,
+    Ok(RenderLayers {
+        pair: DualRenderOutput {
+            beauty,
+            clay,
+            geometry,
+            geometry_hash,
+        },
+        clay_behind: behind.filter(|_| any_behind.into_inner()),
     })
 }
 
