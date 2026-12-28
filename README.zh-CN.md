@@ -60,6 +60,77 @@
 
 画面与运动由项目所有者和 AI 智能体想象并构建而成。据所有者说明，最初的请求交给了 GrokBot，由 Codex 的 GPT-6.3-Astra 负责实现；随后 Astra 与 Claude Opus 很快把它改写成适合 GrokBot 虚拟机环境的内容，实现工作由此推进。详情见[最初的请求文](prompts/origin/README.zh-CN.md)。
 
+## 用本仓库就能画出的图
+
+与上面的 8 件作例不同，**这里的每一张图都可以用本仓库里的示例画出来**。请在[绘制第一张图](#绘制第一张图)中取得的文件夹里运行命令，图片会生成在指定的 `out/` 目录下。
+
+### 延伸到地平线的海
+
+<p><img src="docs/images/examples/open-sea.jpg" width="100%" alt="一直延伸到地平线的蓝色大海。右侧远处天空明亮，波浪反射着这片光。"></p>
+
+大小不同的波叠加成海面。远处的像素里看不出的细小波纹会被省去，画面因此不会闪烁。
+
+```bash
+cargo run --release --example open_sea -- 1 1280 720 8 out/open_sea
+```
+
+### 清澈的浅滩
+
+<p align="center">
+  <img src="docs/images/examples/clear-water.jpg" width="100%" alt="从上方看到的清澈浅滩。红白相间的木桩在水面处看起来弯折，沙底上晃动着网状的光，还有岩石和沙岸。">
+  <img src="docs/images/examples/clear-water-clay.jpg" width="49%" alt="同一片浅滩的 Clay。水面是不透明的灰色，只能看到波浪的起伏。">
+  <img src="docs/images/examples/clear-water-below.jpg" width="49%" alt="水下的 Clay：用灰色画出水中的木桩、岩石和底部的光纹。">
+</p>
+
+光线和视线进入水中时会弯折，水底因此出现网状的光。左下是水面本身的 Clay，右下是透过水面所见之物的 Clay。
+
+```bash
+cargo run --release --example clear_water -- 1280 720 16 out/clear_water
+```
+
+### 贴地的云
+
+<p><img src="docs/images/examples/ground-cloud.jpg" width="100%" alt="低低的白云中立着橙色圆环、灰色柱子和蓝色圆球。"></p>
+
+云用细密网格中存放的浓度来表示。物体在云上投下影子，云又在地面上投下影子。
+
+```bash
+cargo run --release --example ground_cloud -- 1280 720 8 out/ground_cloud
+```
+
+### 滚下斜坡的岩石
+
+<p><picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/examples/rolling-rocks.jpg">
+  <img src="docs/images/examples/rolling-rocks.webp" width="100%" alt="大小不一的岩石沿土坡滚落的短动画。">
+</picture></p>
+
+大小不同的岩石一边碰撞一边滚动，最后停下来。上面的命令画出其中一帧。
+
+```bash
+cargo run --release --example rolling_rocks -- 120 120 1 1280 720 out/rolling_rocks
+```
+
+### 运动模糊
+
+<p><img src="docs/images/examples/motion-blur.jpg" width="100%" alt="四格对比图。左上没有模糊，右上是颗粒状模糊，左下的圆点分成几个重影，右下是平滑的模糊。"></p>
+
+从左上起依次是：没有模糊、每条光线取随机时刻、按采样决定时刻（4 次采样和 16 次采样）。引擎的 `--shutter` 采用下排的方法：没有颗粒感，但高速物体会分成与采样数相同的重影。
+
+```bash
+cargo run --release --example motion_blur -- out/motion_blur
+```
+
+### 惊鹿
+
+<p><img src="docs/images/examples/shishi-odoshi.jpg" width="100%" alt="草地上的惊鹿：水注入竹筒，旁边有石钵和石头。"></p>
+
+命令画出出水最急的一帧，同时把敲击声写成 WAV 文件。
+
+```bash
+cargo run --release --example shishi_odoshi -- 20 1280 720 4 out/shishi_odoshi
+```
+
 ## 画面背后的思路
 
 这里没有公式。图中的曲线和形状都来自引擎实际计算的结果。公式与代码在各自的链接中。
@@ -186,12 +257,13 @@ cargo run --release -- render --scene pole --samples 4 --out out/pole
 
 ## 目前还做不到的事
 
-- **破碎的浪** — 海面是用公式驱动的一个曲面。没有三维流体计算、破碎的浪，也没有一颗颗独立的泡沫。
-- **弯折的光** — 透过玻璃或清水时，后面的景物不会发生折射变形。
+- **破碎的浪** — 海面是用公式驱动的一个曲面。画不出破碎的浪、飞溅的水花和泡沫。
+- **水的流动** — 流体计算只涉及箱内空气的流动，以及被它带动的颗粒。不求解水本身的流动。
+- **碎裂的岩石** — 刚体计算只做到岩石滚动和碰撞。岩石不会开裂或崩塌，让堆叠保持纹丝不动也不在目标之内。
 - **使用现成的模型** — 不能读取 3D 模型文件或照片纹理。形状用 Rust 编写。
 - **用 GPU 绘制** — 画面由 CPU 绘制。可选的 GPU 功能只负责粒子移动和噪声计算。
 
-布料、线绳、树叶、皮肤、液膜和惊鹿是供你自己的场景使用的部件。它们各有示例程序，但两个内置场景并未使用。
+水的折射、海、云和烟、空气流动、岩石、布料、线绳、树叶、皮肤、液膜和惊鹿，都是供你自己的场景使用的部件。它们各有示例程序，但两个内置场景并未使用。
 
 ## 参与和许可
 

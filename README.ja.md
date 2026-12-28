@@ -60,6 +60,77 @@ symplect3d を土台にして作った 8 点の作例です。描画、見える
 
 絵と動きは、オーナーと AI エージェントが想像して組み立てたものです。オーナーの説明によると、最初の依頼は GrokBot に渡し、Codex の GPT-6.3-Astra に実装させる形でした。すぐに Astra と Claude Opus が GrokBot 側の仮想マシンに合う内容へ書き直し、実装が進みました。詳しくは[出発点になった依頼文](prompts/origin/README.ja.md)をご覧ください。
 
+## このリポジトリで描ける絵
+
+上の 8 点の作例と違い、**ここにある絵は、全部このリポジトリの例で描けます**。コマンドは、[最初の 1 枚を描く](#最初の-1-枚を描く)で取得したフォルダーで実行します。画像は指定した `out/` の下にできます。
+
+### 水平線まで続く海
+
+<p><img src="docs/images/examples/open-sea.jpg" width="100%" alt="水平線まで続く青い海。右奥の空が明るく、波がその光を反射している。"></p>
+
+大きさの違う波を足して海面を作り、遠くでは画素に写らないほど細かい波を省いて、ちらつきを抑えます。
+
+```bash
+cargo run --release --example open_sea -- 1 1280 720 8 out/open_sea
+```
+
+### 澄んだ浅瀬
+
+<p align="center">
+  <img src="docs/images/examples/clear-water.jpg" width="100%" alt="澄んだ浅瀬を上から見た絵。赤と白の杭が水面で折れ曲がって見え、砂の底に網目の光が揺れる。岩と砂の岸もある。">
+  <img src="docs/images/examples/clear-water-clay.jpg" width="49%" alt="同じ浅瀬の Clay。水面が灰色の不透明な面になり、波の起伏だけが見える。">
+  <img src="docs/images/examples/clear-water-below.jpg" width="49%" alt="水の奥の Clay。水中の杭と岩と底の光の模様を灰色で描いたもの。">
+</p>
+
+水に入った光と視線は曲がり、底には網目の光ができます。左下は水面の形を見る Clay、右下は水の向こうに見えるものの Clay です。
+
+```bash
+cargo run --release --example clear_water -- 1280 720 16 out/clear_water
+```
+
+### 地面を這う雲
+
+<p><img src="docs/images/examples/ground-cloud.jpg" width="100%" alt="地面を這う白い雲の中に、橙の輪、灰色の柱、青い球が立っている。"></p>
+
+雲は細かなマス目に入れた濃さで表します。物は雲に影を落とし、雲は地面に影を落とします。
+
+```bash
+cargo run --release --example ground_cloud -- 1280 720 8 out/ground_cloud
+```
+
+### 斜面を転がる岩
+
+<p><picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/examples/rolling-rocks.jpg">
+  <img src="docs/images/examples/rolling-rocks.webp" width="100%" alt="大小の岩が、土の斜面を転がり落ちていく短いアニメーション。">
+</picture></p>
+
+大きさの違う岩がぶつかりながら転がり、やがて止まります。コマンドは、そのうちの 1 コマを描きます。
+
+```bash
+cargo run --release --example rolling_rocks -- 120 120 1 1280 720 out/rolling_rocks
+```
+
+### 動きのぶれ
+
+<p><img src="docs/images/examples/motion-blur.jpg" width="100%" alt="4 分割の比較図。左上はぶれなし、右上はざらついたぶれ、左下は円が数個に分かれて見えるぶれ、右下は滑らかなぶれ。"></p>
+
+左上から順に、ぶれなし、光線ごとにばらばらの時刻、サンプルごとに時刻を決める方法の 4 サンプルと 16 サンプルです。エンジンの `--shutter` は下の段の方法で、ざらつきが出ない代わりに、速い物はサンプル数だけの像に分かれます。
+
+```bash
+cargo run --release --example motion_blur -- out/motion_blur
+```
+
+### ししおどし
+
+<p><img src="docs/images/examples/shishi-odoshi.jpg" width="100%" alt="水が竹筒に注ぎ、石の鉢と石が草地に置かれたししおどし。"></p>
+
+水の流れ込みが最も強いコマを描き、打音の WAV ファイルも書き出します。
+
+```bash
+cargo run --release --example shishi_odoshi -- 20 1280 720 4 out/shishi_odoshi
+```
+
 ## 絵の裏側にある考え方
 
 ここに数式は出てきません。図の曲線や形は、エンジンが実際に計算した結果から描いています。数式とコードは、それぞれのリンク先にあります。
@@ -186,12 +257,13 @@ cargo run --release -- render --scene pole --samples 4 --out out/pole
 
 ## まだできないこと
 
-- **砕ける波** — 海は、数式で動かす 1 枚の面です。3 次元の流体計算、砕ける波、一粒ずつの泡はありません。
-- **曲がる光** — ガラスや澄んだ水を通して、向こう側がゆがんで見える効果はありません。
+- **砕ける波** — 海は、数式で動かす 1 枚の面です。砕ける波、水しぶき、泡は描けません。
+- **水の流れ** — 流体の計算は、箱の中の空気の流れと、それに運ばれる粒までです。水そのものの流れは解きません。
+- **壊れる岩** — 剛体の計算は、岩が転がり、ぶつかるところまでです。割れたり崩れたりはせず、積み上げた状態を静かに保つことも対象外です。
 - **既存のモデルの利用** — 3D モデルのファイルや写真の質感は読み込めません。形は Rust で書きます。
 - **GPU での描画** — 絵を描くのは CPU です。任意で使える GPU 機能は、粒子の移動とノイズの計算だけです。
 
-布、糸、葉、肌、液体の膜、ししおどしは、自分の場面に組み込むための部品です。それぞれに見本のプログラムがありますが、2 つの内蔵シーンでは使っていません。
+水の屈折、海、雲や煙、空気の流れ、岩、布、糸、葉、肌、液体の膜、ししおどしは、自分の場面に組み込むための部品です。それぞれに見本のプログラムがありますが、2 つの内蔵シーンでは使っていません。
 
 ## 参加とライセンス
 

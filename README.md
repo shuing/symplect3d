@@ -60,6 +60,77 @@ A ring of stone standing in water, cut into the seven stages of its making. Ever
 
 The pictures and their motion were imagined and put together by the owner and AI agents. By the owner's account, the first request went to GrokBot, to be implemented by GPT-6.3-Astra in Codex. Astra and Claude Opus soon rewrote it to suit GrokBot's virtual machine, and the work went on from there. [How it started](prompts/origin/README.md) has the longer story.
 
+## Pictures you can draw from this repository
+
+Unlike the eight samples above, **every picture here can be drawn with an example in this repository**. Run the commands in the folder you got in [Draw your first picture](#draw-your-first-picture). The images appear under the given `out/` folder.
+
+### A sea to the horizon
+
+<p><img src="docs/images/examples/open-sea.jpg" width="100%" alt="A blue sea reaching the horizon. The sky is bright on the far right, and the waves reflect that light."></p>
+
+Waves of different sizes add up to the surface. Waves too small to show in a far pixel are left out, which keeps the distance from flickering.
+
+```bash
+cargo run --release --example open_sea -- 1 1280 720 8 out/open_sea
+```
+
+### A clear shallow pool
+
+<p align="center">
+  <img src="docs/images/examples/clear-water.jpg" width="100%" alt="A clear shallow pool seen from above. Red-and-white posts look bent at the surface, a net of light moves over the sand floor, and there are rocks and a sand bank.">
+  <img src="docs/images/examples/clear-water-clay.jpg" width="49%" alt="The Clay of the same pool. The surface is opaque grey, so only the shape of the waves shows.">
+  <img src="docs/images/examples/clear-water-below.jpg" width="49%" alt="Clay below the water: the posts, rocks and the pattern of light on the floor, drawn in grey.">
+</p>
+
+Light and sight bend where they enter the water, and the floor gets a net of light. Bottom left is the Clay of the surface itself; bottom right is the Clay of what you see through it.
+
+```bash
+cargo run --release --example clear_water -- 1280 720 16 out/clear_water
+```
+
+### A cloud on the ground
+
+<p><img src="docs/images/examples/ground-cloud.jpg" width="100%" alt="An orange ring, a grey pillar and a blue ball standing in a low white cloud."></p>
+
+The cloud is a density stored in a fine grid. The objects cast shadows on the cloud, and the cloud casts shadows on the ground.
+
+```bash
+cargo run --release --example ground_cloud -- 1280 720 8 out/ground_cloud
+```
+
+### Rocks rolling down a slope
+
+<p><picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/examples/rolling-rocks.jpg">
+  <img src="docs/images/examples/rolling-rocks.webp" width="100%" alt="A short animation of large and small rocks rolling down an earth slope.">
+</picture></p>
+
+Rocks of different sizes collide as they roll and finally come to rest. The command draws one frame of the sequence.
+
+```bash
+cargo run --release --example rolling_rocks -- 120 120 1 1280 720 out/rolling_rocks
+```
+
+### Motion blur
+
+<p><img src="docs/images/examples/motion-blur.jpg" width="100%" alt="A comparison in four panels. Top left has no blur, top right a grainy blur, bottom left discs split into a few copies, bottom right a smooth blur."></p>
+
+From the top left: no blur, a random time for every ray, then one moment per sample with 4 and with 16 samples. The engine’s `--shutter` works like the bottom row: there is no grain, but a fast object splits into as many copies as there are samples.
+
+```bash
+cargo run --release --example motion_blur -- out/motion_blur
+```
+
+### A shishi-odoshi
+
+<p><img src="docs/images/examples/shishi-odoshi.jpg" width="100%" alt="A shishi-odoshi on grass: water pours into a bamboo tube beside a stone basin and a rock."></p>
+
+The command draws the frame with the strongest outflow and also writes the knocks as a WAV file.
+
+```bash
+cargo run --release --example shishi_odoshi -- 20 1280 720 4 out/shishi_odoshi
+```
+
 ## The ideas behind the pictures
 
 No formulas here, only the pictures. The curves and shapes are drawn from what the engine really computes. Each link leads to the math and to the lines of code.
@@ -186,12 +257,13 @@ Waves on rocks, one frame in Beauty and Clay. A work by the owner, made with Gro
 
 ## What it cannot do yet
 
-- **Water that breaks.** The sea is a moving surface made of formulas. There is no 3D fluid simulation, no breaking wave and no foam made of separate bubbles.
-- **Bent light.** Glass and clear water do not bend what lies behind them.
+- **Water that breaks.** The sea is a moving surface made of formulas. It draws no breaking wave, no spray and no foam.
+- **Flowing water.** The fluid simulation covers air moving in a box and the grains it carries. It does not solve the flow of water.
+- **Breaking rock.** The rigid bodies roll and collide. Rocks do not crack or crumble, and holding a stack perfectly still is not a goal.
 - **Other people's models.** It does not load 3D model files or photo textures. Shapes are written in Rust.
 - **Drawing on a GPU.** Pictures are drawn by the processor. The optional GPU part only moves particles and computes noise.
 
-Cloth, threads, leaves, skin, soap films and the bamboo fountain are parts for your own scenes. Each has an example program, but the two built-in scenes do not use them.
+Refraction in water, the sea, clouds and smoke, air flow, rocks, cloth, threads, leaves, skin, soap films and the bamboo fountain are parts for your own scenes. Each has an example program, but the two built-in scenes do not use them.
 
 ## Take part
 
