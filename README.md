@@ -24,7 +24,7 @@ Rust and Cargo **1.85+** (Edition 2021) build the library and CLI. Optional tool
 | Rust / Cargo | `rustc 1.85.1` / `cargo 1.85.1` |
 | FFmpeg / FFprobe | `ffmpeg 7.1.6` / `ffprobe 7.1.6` |
 | Python / OpenCV / NumPy | `Python 3.13.5` / `OpenCV 5.1.0` (`opencv-python-headless 5.1.0.95`) / `NumPy 2.5.5` |
-| `CARGO_BUILD_JOBS=2 cargo test` | **187 passed, 0 failed** · 136 library + 30 integration + 1 example + 20 documentation · 0 compiler warnings |
+| `CARGO_BUILD_JOBS=2 cargo test` | **188 passed, 0 failed** · 136 library + 31 integration + 1 example + 20 documentation · 0 compiler warnings |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` (Clippy, rustdoc) |
 | `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py` | **11 passed, 0 failed** |
 | `cargo test --features wgpu --test gpu` | **11 passed, 0 failed** · lavapipe and llvmpipe, no hardware GPU |
@@ -52,7 +52,7 @@ The smoke renders used the settings below. Every value in the QA rows of that ta
 
 Later changes made both scenes faster. With v0.1.2 and the four-ray march of the shore, the same smoke renders took `78.7 ms` of render time and `160.0 ms` of CPU time for `sunset_pole_clouds`, and `150.8 ms` and `270.0 ms` for `snow_shore_macro` (medians of 10 runs with 2 threads, other jobs running).
 
-Linux ARM64, Intel Macs and Windows remain untested.
+Windows (x86-64) has only run the automated tests on GitHub Actions. Linux ARM64 and Intel Macs remain untested.
 
 On any platform, `cargo test --lib portable` checks that sines, exponentials and powers return the bits of this host.
 

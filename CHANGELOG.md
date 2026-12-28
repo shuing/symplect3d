@@ -8,6 +8,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 - GitHub Actions checks every pull request and `main`: tests on Linux, macOS and Windows, formatting, Clippy and rustdoc with Rust 1.85.0 and stable, and the Python script tests. GPU code is compiled but not run.
 - `SceneFrame::trace_batch` traces consecutive samples of a row together. The default traces them one by one.
+- A test pins the rendered bits of both built-in scenes. The values come from v0.1.2, and GitHub Actions checks them on Linux, macOS and Windows.
 
 ### Changed
 

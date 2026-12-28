@@ -24,7 +24,7 @@
 | Rust / Cargo | `rustc 1.85.1` / `cargo 1.85.1` |
 | FFmpeg / FFprobe | `ffmpeg 7.1.6` / `ffprobe 7.1.6` |
 | Python / OpenCV / NumPy | `Python 3.13.5` / `OpenCV 5.1.0` (`opencv-python-headless 5.1.0.95`) / `NumPy 2.5.5` |
-| `CARGO_BUILD_JOBS=2 cargo test` | **187 passed, 0 failed** · 136 项库测试 + 30 项集成测试 + 1 项示例测试 + 20 项文档测试 · 编译警告 0 项 |
+| `CARGO_BUILD_JOBS=2 cargo test` | **188 passed, 0 failed** · 136 项库测试 + 31 项集成测试 + 1 项示例测试 + 20 项文档测试 · 编译警告 0 项 |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` (Clippy, rustdoc) |
 | `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py` | **11 passed, 0 failed** |
 | `cargo test --features wgpu --test gpu` | **11 passed, 0 failed** · 在 lavapipe 和 llvmpipe 上运行，未测试真实 GPU |
@@ -52,7 +52,7 @@
 
 此后的改动让两个场景都变快了。在 v0.1.2 的基础上加入海岸场景每次同时追踪四条光线的改动后，同样的冒烟渲染中，`sunset_pole_clouds` 的渲染耗时为 `78.7 ms`、CPU 时间为 `160.0 ms`，`snow_shore_macro` 的渲染耗时为 `150.8 ms`、CPU 时间为 `270.0 ms`（2 个线程，10 次的中位数，期间有其他任务运行）。
 
-尚未在 Linux ARM64、Intel Mac 或 Windows 上验证。
+Windows（x86-64）仅在 GitHub Actions 上运行过自动测试。尚未在 Linux ARM64 或 Intel Mac 上验证。
 
 在任一平台运行 `cargo test --lib portable`，即可检查正弦、指数和幂函数返回的比特是否与本机相同。
 

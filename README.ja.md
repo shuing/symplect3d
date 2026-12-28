@@ -24,7 +24,7 @@
 | Rust / Cargo | `rustc 1.85.1` / `cargo 1.85.1` |
 | FFmpeg / FFprobe | `ffmpeg 7.1.6` / `ffprobe 7.1.6` |
 | Python / OpenCV / NumPy | `Python 3.13.5` / `OpenCV 5.1.0` (`opencv-python-headless 5.1.0.95`) / `NumPy 2.5.5` |
-| `CARGO_BUILD_JOBS=2 cargo test` | **187 passed, 0 failed** · ライブラリテスト 136 件 + 統合テスト 30 件 + サンプルのテスト 1 件 + ドキュメントテスト 20 件 · コンパイル警告 0 件 |
+| `CARGO_BUILD_JOBS=2 cargo test` | **188 passed, 0 failed** · ライブラリテスト 136 件 + 統合テスト 31 件 + サンプルのテスト 1 件 + ドキュメントテスト 20 件 · コンパイル警告 0 件 |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` (Clippy, rustdoc) |
 | `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py` | **11 passed, 0 failed** |
 | `cargo test --features wgpu --test gpu` | **11 passed, 0 failed** · lavapipe と llvmpipe で実行、実機の GPU は未検証 |
@@ -52,7 +52,7 @@
 
 その後の変更で、両シーンとも速くなりました。v0.1.2 に、海岸のシーンで 4 本ずつレイを追跡する変更を加えた版では、同じスモークレンダリングが `sunset_pole_clouds` でレンダリング時間 `78.7 ms`、CPU 時間 `160.0 ms`、`snow_shore_macro` でレンダリング時間 `150.8 ms`、CPU 時間 `270.0 ms` でした（2 スレッド、10 回の中央値、他の処理も動作中）。
 
-Linux ARM64、Intel Mac、Windows は未検証です。
+Windows（x86-64）では、GitHub Actions の自動テストだけを実行しています。Linux ARM64 と Intel Mac は未検証です。
 
 どの環境でも `cargo test --lib portable` を実行すると、正弦、指数関数、べき乗がこのホストと同じビットを返すか確認できます。
 
