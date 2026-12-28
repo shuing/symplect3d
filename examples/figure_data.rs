@@ -12,15 +12,20 @@ use std::path::PathBuf;
 
 use symplect3d::audio::ring;
 use symplect3d::backend::CpuRayonBackend;
+use symplect3d::caustics::{caustics, FloorGrid};
 use symplect3d::cloth::{Cloth, ClothStep, Fabric};
 use symplect3d::color::{linear_to_srgb, linear_to_srgb_channel, tonemap_agx, triangular_dither};
 use symplect3d::field::{CloudField, ParticleField, WaveField, WindField};
 use symplect3d::glam::{Vec2, Vec3};
-use symplect3d::math::portable::{powf, sin};
+use symplect3d::material::LightingRig;
+use symplect3d::math::portable::{cos, exp, powf, sin};
 use symplect3d::math::{fbm2, fbm3, smoothstep, Ray};
+use symplect3d::medium::{optical_depth, DensityGrid, Medium};
+use symplect3d::refraction::ClearMedium;
 use symplect3d::sdf::{
     op_smooth_union, sd_capsule, sd_sphere, soft_shadow, sphere_trace, SdfSample,
 };
+use symplect3d::sea::{Sea, SeaTile, WaveBand};
 use symplect3d::shishi_odoshi::{ShishiOdoshi, Tube, TubeStep};
 use symplect3d::subsurface::Skin;
 
@@ -392,6 +397,156 @@ fn cloth() -> Result<Json, Error> {
     Ok(out)
 }
 
+/// Sun rays through a wavy water surface, and the light that [caustics] puts on the floor.
+fn refraction() -> Result<Json, Error> {
+    const DEPTH: f32 = 0.55;
+    const WIDTH: f32 = 1.2;
+    let k = [TAU / 0.3, TAU / 0.17];
+    let amplitude = [0.007, 0.002];
+    let height = move |x: f32| amplitude[0] * cos(k[0] * x) + amplitude[1] * cos(k[1] * x + 1.0);
+    let slope = move |x: f32| {
+        -amplitude[0] * k[0] * sin(k[0] * x) - amplitude[1] * k[1] * sin(k[1] * x + 1.0)
+    };
+    let sun = Vec3::new(0.2, 1.0, 0.0).normalize();
+    let water = ClearMedium::WATER;
+    let mut rays = Vec::new();
+    for x in span(-0.02, WIDTH + 0.14, 37) {
+        let surface = Vec3::new(x, height(x), 0.0);
+        let normal = Vec3::new(-slope(x), 1.0, 0.0).normalize();
+        let down = water
+            .split(-sun, normal)
+            .refracted
+            .ok_or("sunlight from above is not reflected totally")?;
+        let above = surface + sun * ((0.14 - surface.y) / sun.y);
+        let floor = surface + down * ((-DEPTH - surface.y) / down.y);
+        rays.extend([above.x, above.y, surface.x, surface.y, floor.x, floor.y]);
+    }
+    let grid = FloorGrid {
+        origin: Vec2::new(0.0, -0.01),
+        cell: 0.004,
+        nx: 300,
+        nz: 5,
+    };
+    let light = caustics(
+        grid,
+        sun,
+        water.ior,
+        |p| (height(p.x), Vec2::new(slope(p.x), 0.0)),
+        |_| -DEPTH,
+        &CpuRayonBackend,
+    )?;
+    let mut out = Json::default();
+    out.list("surface", span(0.0, WIDTH, 241).map(height));
+    out.list("rays", rays);
+    out.list("light", light[2 * grid.nx..3 * grid.nx].iter().copied());
+    out.list("size", [WIDTH, DEPTH]);
+    Ok(out)
+}
+
+/// Phase speed of a wave of one length, read from how far a [Sea] moves in a short time.
+fn wave_speed(length: f32, depth: f32) -> Result<f32, Error> {
+    const N: usize = 16;
+    let band = WaveBand {
+        wavelength: length,
+        rms: 0.001 * length,
+        width: 0.01,
+        direction: Vec2::X,
+        spread: 200.0,
+    };
+    let tile = SeaTile {
+        texels: N,
+        edge: length,
+    };
+    let sea = Sea::new(&[tile], &[band], depth, 1)?;
+    // The wave of one period along x, as a complex amplitude.
+    let wave = |t: f32| -> Result<Vec2, Error> {
+        let frame = sea.at_time(t)?;
+        Ok((0..N).fold(Vec2::ZERO, |sum, i| {
+            let turn = TAU * i as f32 / N as f32;
+            let h = frame.height(Vec2::new(length * i as f32 / N as f32, 0.0));
+            sum + Vec2::new(cos(turn), -sin(turn)) * h
+        }))
+    };
+    let dt = 0.002 * length.sqrt();
+    let (a, b) = (wave(0.0)?, wave(dt)?);
+    // The angle from `a` to `b`. It is small, so its sine stands for it.
+    let turned = (a.x * b.y - a.y * b.x) / (a.length() * b.length());
+    Ok(turned.abs() / dt * length / TAU)
+}
+
+fn sea() -> Result<Json, Error> {
+    // From 5 mm to 200 m, evenly on a logarithmic axis.
+    // 5 mm to 200 m, as powers of ten.
+    let lengths: Vec<f32> = span(-2.30103, 2.30103, 93).map(|e| powf(10.0, e)).collect();
+    let mut out = Json::default();
+    out.list("length", lengths.iter().copied());
+    for (name, depth) in [("deep", f32::INFINITY), ("shallow", 1.0)] {
+        let speeds: Result<Vec<_>, _> = lengths.iter().map(|&l| wave_speed(l, depth)).collect();
+        out.list(name, speeds?);
+    }
+    Ok(out)
+}
+
+/// A lumpy ball of smoke lit from the upper left, and one ray that looks through it.
+fn smoke() -> Result<Json, Error> {
+    const N: usize = 64;
+    let cell = 2.0 / N as f32;
+    let origin = Vec3::splat(-1.0);
+    let data = (0..N * N * N)
+        .map(|i| {
+            let index = Vec3::new((i % N) as f32, (i / N % N) as f32, (i / N / N) as f32);
+            let p = origin + (index + 0.5) * cell;
+            let r = p.length() * (0.75 + 0.55 * fbm3(p * 2.2 + Vec3::splat(3.0), 4));
+            4.0 * smoothstep(0.95, 0.6, r)
+        })
+        .collect();
+    let density = DensityGrid::new(origin, cell, [N; 3], data)?;
+    let sun = Vec3::new(-0.6, 0.8, 0.0);
+    let to_sun = optical_depth(&density, sun, |_| 0.0, &CpuRayonBackend)?;
+    let medium = Medium {
+        density: &density,
+        to_sun: &to_sun,
+        to_sky: None,
+        albedo: Vec3::splat(0.9),
+        phase: 0.0,
+    };
+    let rig = LightingRig {
+        sun_dir: sun,
+        sun_color: Vec3::splat(5.0),
+        sky_zenith: Vec3::splat(0.3),
+        sky_horizon: Vec3::splat(0.5),
+        ground_bounce: Vec3::splat(0.2),
+        fog_density: 0.0,
+    };
+    let ray = Ray {
+        origin: Vec3::new(-1.0, -0.1, 0.0),
+        dir: Vec3::X,
+    };
+    let mut light = Vec::new();
+    let mut through = Vec::new();
+    for t in span(0.0, 2.0, 101) {
+        let (l, share) = medium
+            .march(&ray, t, 0.01, 0.0, &rig, |_, extinction| extinction)
+            .ok_or("the march refused its input")?;
+        light.push(l.x);
+        through.push(share);
+    }
+    let all = light.last().copied().filter(|&l| l > 0.0).ok_or("dark")?;
+    let section = |g: &DensityGrid| {
+        grid((-1.0, 1.0), (-1.0, 1.0), 129, 129, |x, y| {
+            g.sample(Vec3::new(x, y, 0.0))
+        })
+    };
+    let mut out = Json::default();
+    out.list("density", section(&density));
+    out.list("lit", section(&to_sun).into_iter().map(|d| exp(-d)));
+    out.list("light", light.into_iter().map(|l| l / all));
+    out.list("through", through);
+    out.list("ray", [ray.origin.y]);
+    out.list("sun", [sun.x, sun.y]);
+    Ok(out)
+}
+
 fn main() -> Result<(), Error> {
     let file = std::env::args().nth(1);
     let file = PathBuf::from(file.unwrap_or("out/figure_data.json".into()));
@@ -407,6 +562,9 @@ fn main() -> Result<(), Error> {
     all.object("skin", skin()?);
     all.object("shishi", shishi()?);
     all.object("cloth", cloth()?);
+    all.object("refraction", refraction()?);
+    all.object("sea", sea()?);
+    all.object("smoke", smoke()?);
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }

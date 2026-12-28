@@ -15,7 +15,7 @@ Silk, linen, wool and wet cotton squares fall onto balls in a light wind. The fa
 The first `cargo` command checks that the engine builds and runs on your machine. The last three create your own crate next to the repository and run it.
 
 ```bash
-git clone --branch v0.1.3 https://github.com/tuzuminami/symplect3d
+git clone --branch v0.2.0 https://github.com/tuzuminami/symplect3d
 cd symplect3d
 cargo run --release --locked --example cloth_drape -- 41 90 ./out/cloth
 cargo new ../cloth-work
@@ -32,12 +32,13 @@ Read `docs/guide.md` and the source of the modules below before you write code.
 - `cloth::Cloth::new(columns, rows, size, fabric, place)`, `step_with(&backend, ClothStep { .. }, air, collider)`, `positions`, `normal`, `index`.
 - `cloth::Fabric::{SILK, LINEN, COTTON, WOOL}` and `.wet(1.5)`.
 - `field::WindField::at_time` as the air closure and an `sdf` function as the collider. `examples/cloth_drape.rs` does this and writes OBJ files.
+- `Cloth::refined_mesh(factor)` for a finer, smooth mesh, and `bvh::Bvh` with `bvh::ray_triangle` to intersect it. `examples/smooth_cloth.rs` draws a sheet this way and is a starting point.
 
 ## What you must build yourself
 
 Check this against the current source first. Comment every approximation and list it in the report.
 
-- A renderer for the mesh. The engine simulates cloth but does not draw it: intersect the triangles yourself and smooth the surface by subdivision.
+- The `render::Scene` that draws the mesh: camera, materials and lighting of each fabric. The refined mesh does not keep the sheet out of colliders.
 - Self-collision, if the shot needs it. The cloth does not collide with itself.
 
 ## Look and motion
@@ -59,5 +60,5 @@ Check this against the current source first. Comment every approximation and lis
 - Clay and Beauty share the primary hit: `QaReport::evaluate` reports `geometry_parity_mismatch_px == 0` and `clay_max_chroma_diff == 0`. This does not prove that the shape is right, so also look at the images.
 - One frame rendered with `RAYON_NUM_THREADS=1` and with more threads gives identical PNG bytes.
 - No flicker, jumps, objects passing through each other or floating objects in consecutive frames.
-- No large clipped areas. `beauty_clipped_white_pct` counts pixels with all channels at 250 or more. Up to v0.1.3 it counted only 255 and stayed at zero, so count them yourself there.
+- No large clipped areas. `beauty_clipped_white_pct` counts pixels with all channels at 250 or more.
 - A report lists what was built, what was approximated, render time per frame, samples, and everything that is unfinished or unverified.

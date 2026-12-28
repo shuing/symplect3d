@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="430" viewBox="0 0 1000 430" role="img" stroke-linecap="round" stroke-linejoin="round"><title>Speed of a water wave against its length, in deep water and 1 m deep</title><clipPath id="s"><rect width="1000" height="430"/></clipPath><rect width="1000" height="430" fill="#14161D"/><g clip-path="url(#s)"><path d="M136.2 362L136.2 44" fill="none" stroke="#393C49" stroke-width="1"/>
+<text x="136.2" y="384" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#A3A0A3" text-anchor="middle">1 cm</text>
+<path d="M329.6 362L329.6 44" fill="none" stroke="#393C49" stroke-width="1"/>
+<text x="329.6" y="384" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#A3A0A3" text-anchor="middle">10 cm</text>
+<path d="M523 362L523 44" fill="none" stroke="#393C49" stroke-width="1"/>
+<text x="523" y="384" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#A3A0A3" text-anchor="middle">1 m</text>
+<path d="M716.4 362L716.4 44" fill="none" stroke="#393C49" stroke-width="1"/>
+<text x="716.4" y="384" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#A3A0A3" text-anchor="middle">10 m</text>
+<path d="M909.8 362L909.8 44" fill="none" stroke="#393C49" stroke-width="1"/>
+<text x="909.8" y="384" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#A3A0A3" text-anchor="middle">100 m</text>
+<path d="M78 320.4L968 320.4" fill="none" stroke="#393C49" stroke-width="1"/>
+<text x="70" y="325.4" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#A3A0A3" text-anchor="end">0.3</text>
+<path d="M78 248.1L968 248.1" fill="none" stroke="#393C49" stroke-width="1"/>
+<text x="70" y="253.1" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#A3A0A3" text-anchor="end">1</text>
+<path d="M78 182.2L968 182.2" fill="none" stroke="#393C49" stroke-width="1"/>
+<text x="70" y="187.2" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#A3A0A3" text-anchor="end">3</text>
+<path d="M78 109.9L968 109.9" fill="none" stroke="#393C49" stroke-width="1"/>
+<text x="70" y="114.9" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#A3A0A3" text-anchor="end">10</text>
+<text x="28" y="28" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#A3A0A3" text-anchor="start">speed in m/s</text>
+<text x="968" y="406" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="15" font-weight="400" fill="#A3A0A3" text-anchor="end">wavelength</text>
+<path d="M78 317.8L87.7 320.6L107 325.9L126.3 330.3L136 332.1L155.4 334.9L165.1 335.7L174.7 336.1L184.4 336.2L194.1 335.9L203.8 335.1L213.4 334L232.8 330.8L242.5 328.8L261.8 324L281.1 318.5L310.2 309.5L339.2 299.8L387.6 282.9L494 245.1L968 75.8" fill="none" stroke="#DB7A35" stroke-width="2.8"/>
+<path d="M78 317.8L87.7 320.6L107 325.9L126.3 330.3L136 332.1L155.4 334.9L165.1 335.7L174.7 336.1L184.4 336.2L194.1 335.9L203.8 335.1L213.4 334L223.1 332.5L232.8 330.8L242.5 328.8L261.8 324L281.1 318.5L310.2 309.5L339.2 299.8L387.6 282.9L561.7 221L590.7 210.8L610.1 204.4L629.4 198.5L648.8 193.4L658.4 191.3L668.1 189.4L677.8 187.7L697.1 185.1L706.8 184.1L726.2 182.5L755.2 181.1L784.2 180.4L822.9 179.9L968 179.6" fill="none" stroke="#4A8CC9" stroke-width="2.8"/>
+<text x="800.7" y="124.7" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#EDE8DF" text-anchor="end" stroke="#14161D" stroke-width="4" stroke-linejoin="round" paint-order="stroke">deep water</text>
+<text x="968" y="203.6" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="16" font-weight="400" fill="#EDE8DF" text-anchor="end" stroke="#14161D" stroke-width="4" stroke-linejoin="round" paint-order="stroke">1 m deep</text>
+<circle cx="184.4" cy="336.2" r="4.5" fill="#EDE8DF"/>
+<text x="184.4" y="358.2" font-family="'Helvetica Neue',Helvetica,Arial,sans-serif" font-size="14" font-weight="400" fill="#EDE8DF" text-anchor="middle" stroke="#14161D" stroke-width="4" stroke-linejoin="round" paint-order="stroke">slowest: 0.23 m/s at 1.8 cm</text></g></svg>
