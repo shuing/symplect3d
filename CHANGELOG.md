@@ -4,6 +4,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+### Changed
+
+- `hash_geometry` multiplies once for a byte and the zeros after it. On an Apple M3 Pro, the two hashes of a 3840×2160 frame take 18 ms instead of 116 ms in `sunset_pole_clouds`, and 58 ms instead of 116 ms in `snow_shore_macro`. The hash values do not change.
+
 ## [0.1.2] - 2026-12-28
 
 Syncs the verified local sprint commits 560bfee, 4eb3ca2, a4df976, df98e10, 1f55880, 395f854 and a9afe8b onto v0.1.1, which merged pull requests #6, #7, #9, #10, #11, #12, #15, #17 and #18. Both built-in scenes still match v0.1.1 byte for byte.
