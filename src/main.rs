@@ -203,6 +203,8 @@ fn identity(path: &Path) -> io::Result<Identity> {
     fs::canonicalize(path).or_else(|e| match e.raw_os_error() {
         // RAM disks and virtual drives without a system-managed letter fail with 1 or 1005.
         Some(1 | 1005) => std::path::absolute(path),
+        // Others fail with 3, which also means that a directory is missing.
+        Some(3) if path.exists() => std::path::absolute(path),
         _ => Err(e),
     })
 }
