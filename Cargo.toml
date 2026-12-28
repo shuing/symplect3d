@@ -6,7 +6,6 @@ rust-version = "1.85"
 license = "MIT"
 description = "CUDA-independent procedural 3D physics and photoreal CGI rendering engine in Rust (portable CPU + optional vendor-neutral wgpu)"
 repository = "https://github.com/tuzuminami/symplect3d"
-homepage = "https://github.com/tuzuminami/symplect3d"
 readme = "README.md"
 keywords = ["3d", "renderer", "procedural", "physics", "cgi"]
 categories = ["graphics", "rendering", "simulation"]
