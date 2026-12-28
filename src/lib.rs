@@ -25,18 +25,22 @@ pub use glam;
 pub mod audio;
 pub mod backend;
 pub mod camera;
+pub mod caustics;
 pub mod cloth;
 pub mod color;
+mod device;
 pub mod field;
 pub mod film;
 pub mod fluid;
 #[cfg(feature = "wgpu")]
 pub mod gpu;
+pub mod heightmap;
 pub mod leaf;
 pub mod material;
 pub mod math;
 mod output;
 pub mod qa;
+pub mod refraction;
 pub mod render;
 pub mod scenes;
 pub mod sdf;
@@ -45,7 +49,7 @@ pub mod strand;
 pub mod subsurface;
 mod yarn;
 
-/// Compiles the library example in every README, so the documentation cannot go stale.
+/// Compiles the Rust examples in every README and guide, so the documentation cannot go stale.
 #[cfg(doctest)]
 mod readme_examples {
     #[doc = include_str!("../README.md")]
@@ -54,6 +58,12 @@ mod readme_examples {
     struct Japanese;
     #[doc = include_str!("../README.zh-CN.md")]
     struct SimplifiedChinese;
+    #[doc = include_str!("../docs/guide.md")]
+    struct EnglishGuide;
+    #[doc = include_str!("../docs/guide.ja.md")]
+    struct JapaneseGuide;
+    #[doc = include_str!("../docs/guide.zh-CN.md")]
+    struct SimplifiedChineseGuide;
 }
 
 #[cfg(test)]

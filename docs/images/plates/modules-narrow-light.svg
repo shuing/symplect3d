@@ -1,0 +1,187 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="618" viewBox="0 0 400 618" role="img" stroke-linecap="round" stroke-linejoin="round"><title>Which module uses which: a dot marks a use</title><clipPath id="s"><rect width="400" height="618"/></clipPath><rect width="400" height="618" fill="#F5F2EC"/><g clip-path="url(#s)"><rect x="130" y="118" width="58" height="110" fill="#B9C6D4" opacity="0.75"/>
+<rect x="193" y="236" width="46.4" height="88" fill="#B9C6D4" opacity="0.75"/>
+<rect x="244.4" y="332" width="69.6" height="132" fill="#B9C6D4" opacity="0.75"/>
+<rect x="319" y="472" width="23.2" height="44" fill="#B9C6D4" opacity="0.75"/>
+<rect x="347.2" y="524" width="34.8" height="66" fill="#B9C6D4" opacity="0.75"/>
+<path d="M130 129L382 129" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<path d="M135.8 118L135.8 590" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<text x="120" y="134" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" font-weight="400" fill="#22242C" text-anchor="end">math</text>
+<g transform="translate(140.3 109) rotate(-90)">
+<text x="0" y="0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#65646A" text-anchor="start">math</text>
+</g>
+<circle cx="135.8" cy="129" r="1.8" fill="#65646A"/>
+<path d="M130 151L382 151" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<path d="M147.4 118L147.4 590" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<text x="120" y="156" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" font-weight="400" fill="#22242C" text-anchor="end">color</text>
+<g transform="translate(151.9 109) rotate(-90)">
+<text x="0" y="0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#65646A" text-anchor="start">color</text>
+</g>
+<circle cx="147.4" cy="151" r="1.8" fill="#65646A"/>
+<path d="M130 173L382 173" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<path d="M159 118L159 590" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<text x="120" y="178" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" font-weight="400" fill="#22242C" text-anchor="end">camera</text>
+<g transform="translate(163.5 109) rotate(-90)">
+<text x="0" y="0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#65646A" text-anchor="start">camera</text>
+</g>
+<circle cx="159" cy="173" r="1.8" fill="#65646A"/>
+<path d="M130 195L382 195" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<path d="M170.6 118L170.6 590" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<text x="120" y="200" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" font-weight="400" fill="#22242C" text-anchor="end">output</text>
+<g transform="translate(175.1 109) rotate(-90)">
+<text x="0" y="0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#65646A" text-anchor="start">output</text>
+</g>
+<circle cx="170.6" cy="195" r="1.8" fill="#65646A"/>
+<path d="M130 217L382 217" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<path d="M182.2 118L182.2 590" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<text x="120" y="222" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" font-weight="400" fill="#22242C" text-anchor="end">backend</text>
+<g transform="translate(186.7 109) rotate(-90)">
+<text x="0" y="0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#65646A" text-anchor="start">backend</text>
+</g>
+<circle cx="182.2" cy="217" r="1.8" fill="#65646A"/>
+<path d="M130 247L382 247" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<path d="M198.8 118L198.8 590" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<text x="120" y="252" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" font-weight="400" fill="#22242C" text-anchor="end">sdf</text>
+<g transform="translate(203.3 109) rotate(-90)">
+<text x="0" y="0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#65646A" text-anchor="start">sdf</text>
+</g>
+<circle cx="198.8" cy="247" r="1.8" fill="#65646A"/>
+<path d="M130 269L382 269" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<path d="M210.4 118L210.4 590" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<text x="120" y="274" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" font-weight="400" fill="#22242C" text-anchor="end">material</text>
+<g transform="translate(214.9 109) rotate(-90)">
+<text x="0" y="0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#65646A" text-anchor="start">material</text>
+</g>
+<circle cx="210.4" cy="269" r="1.8" fill="#65646A"/>
+<path d="M130 291L382 291" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<path d="M222 118L222 590" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<text x="120" y="296" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" font-weight="400" fill="#22242C" text-anchor="end">subsurface</text>
+<g transform="translate(226.5 109) rotate(-90)">
+<text x="0" y="0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#65646A" text-anchor="start">subsurface</text>
+</g>
+<circle cx="222" cy="291" r="1.8" fill="#65646A"/>
+<path d="M130 313L382 313" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<path d="M233.6 118L233.6 590" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<text x="120" y="318" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" font-weight="400" fill="#22242C" text-anchor="end">yarn</text>
+<g transform="translate(238.1 109) rotate(-90)">
+<text x="0" y="0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#65646A" text-anchor="start">yarn</text>
+</g>
+<circle cx="233.6" cy="313" r="1.8" fill="#65646A"/>
+<path d="M130 343L382 343" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<path d="M250.2 118L250.2 590" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<text x="120" y="348" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" font-weight="400" fill="#22242C" text-anchor="end">field</text>
+<g transform="translate(254.7 109) rotate(-90)">
+<text x="0" y="0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#65646A" text-anchor="start">field</text>
+</g>
+<circle cx="250.2" cy="343" r="1.8" fill="#65646A"/>
+<path d="M130 365L382 365" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<path d="M261.8 118L261.8 590" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<text x="120" y="370" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" font-weight="400" fill="#22242C" text-anchor="end">cloth</text>
+<g transform="translate(266.3 109) rotate(-90)">
+<text x="0" y="0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#65646A" text-anchor="start">cloth</text>
+</g>
+<circle cx="261.8" cy="365" r="1.8" fill="#65646A"/>
+<path d="M130 387L382 387" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<path d="M273.4 118L273.4 590" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<text x="120" y="392" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" font-weight="400" fill="#22242C" text-anchor="end">strand</text>
+<g transform="translate(277.9 109) rotate(-90)">
+<text x="0" y="0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#65646A" text-anchor="start">strand</text>
+</g>
+<circle cx="273.4" cy="387" r="1.8" fill="#65646A"/>
+<path d="M130 409L382 409" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<path d="M285 118L285 590" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<text x="120" y="414" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" font-weight="400" fill="#22242C" text-anchor="end">leaf</text>
+<g transform="translate(289.5 109) rotate(-90)">
+<text x="0" y="0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#65646A" text-anchor="start">leaf</text>
+</g>
+<circle cx="285" cy="409" r="1.8" fill="#65646A"/>
+<path d="M130 431L382 431" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<path d="M296.6 118L296.6 590" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<text x="120" y="436" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" font-weight="400" fill="#22242C" text-anchor="end">film</text>
+<g transform="translate(301.1 109) rotate(-90)">
+<text x="0" y="0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#65646A" text-anchor="start">film</text>
+</g>
+<circle cx="296.6" cy="431" r="1.8" fill="#65646A"/>
+<path d="M130 453L382 453" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<path d="M308.2 118L308.2 590" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<text x="120" y="458" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" font-weight="400" fill="#22242C" text-anchor="end">gpu</text>
+<g transform="translate(312.7 109) rotate(-90)">
+<text x="0" y="0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#65646A" text-anchor="start">gpu</text>
+</g>
+<circle cx="308.2" cy="453" r="1.8" fill="#65646A"/>
+<path d="M130 483L382 483" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<path d="M324.8 118L324.8 590" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<text x="120" y="488" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" font-weight="400" fill="#22242C" text-anchor="end">audio</text>
+<g transform="translate(329.3 109) rotate(-90)">
+<text x="0" y="0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#65646A" text-anchor="start">audio</text>
+</g>
+<circle cx="324.8" cy="483" r="1.8" fill="#65646A"/>
+<path d="M130 505L382 505" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<path d="M336.4 118L336.4 590" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<text x="120" y="510" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" font-weight="400" fill="#22242C" text-anchor="end">shishi_odoshi</text>
+<g transform="translate(340.9 109) rotate(-90)">
+<text x="0" y="0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#65646A" text-anchor="start">shishi_odoshi</text>
+</g>
+<circle cx="336.4" cy="505" r="1.8" fill="#65646A"/>
+<path d="M130 535L382 535" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<path d="M353 118L353 590" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<text x="120" y="540" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" font-weight="400" fill="#22242C" text-anchor="end">render</text>
+<g transform="translate(357.5 109) rotate(-90)">
+<text x="0" y="0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#65646A" text-anchor="start">render</text>
+</g>
+<circle cx="353" cy="535" r="1.8" fill="#65646A"/>
+<path d="M130 557L382 557" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<path d="M364.6 118L364.6 590" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<text x="120" y="562" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" font-weight="400" fill="#22242C" text-anchor="end">qa</text>
+<g transform="translate(369.1 109) rotate(-90)">
+<text x="0" y="0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#65646A" text-anchor="start">qa</text>
+</g>
+<circle cx="364.6" cy="557" r="1.8" fill="#65646A"/>
+<path d="M130 579L382 579" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<path d="M376.2 118L376.2 590" fill="none" stroke="#CFC8BB" stroke-width="0.8"/>
+<text x="120" y="584" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" font-weight="400" fill="#22242C" text-anchor="end">scenes</text>
+<g transform="translate(380.7 109) rotate(-90)">
+<text x="0" y="0" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="11.5" font-weight="400" fill="#65646A" text-anchor="start">scenes</text>
+</g>
+<circle cx="376.2" cy="579" r="1.8" fill="#65646A"/>
+<circle cx="135.8" cy="151" r="4.4" fill="#C2571F"/>
+<circle cx="135.8" cy="173" r="4.4" fill="#C2571F"/>
+<circle cx="135.8" cy="247" r="4.4" fill="#C2571F"/>
+<circle cx="135.8" cy="269" r="4.4" fill="#C2571F"/>
+<circle cx="135.8" cy="291" r="4.4" fill="#C2571F"/>
+<circle cx="210.4" cy="291" r="4.4" fill="#C2571F"/>
+<circle cx="198.8" cy="313" r="4.4" fill="#C2571F"/>
+<circle cx="135.8" cy="343" r="4.4" fill="#C2571F"/>
+<circle cx="182.2" cy="343" r="4.4" fill="#C2571F"/>
+<circle cx="135.8" cy="365" r="4.4" fill="#C2571F"/>
+<circle cx="182.2" cy="365" r="4.4" fill="#C2571F"/>
+<circle cx="198.8" cy="365" r="4.4" fill="#C2571F"/>
+<circle cx="233.6" cy="365" r="4.4" fill="#C2571F"/>
+<circle cx="135.8" cy="387" r="4.4" fill="#C2571F"/>
+<circle cx="182.2" cy="387" r="4.4" fill="#C2571F"/>
+<circle cx="198.8" cy="387" r="4.4" fill="#C2571F"/>
+<circle cx="233.6" cy="387" r="4.4" fill="#C2571F"/>
+<circle cx="135.8" cy="409" r="4.4" fill="#C2571F"/>
+<circle cx="182.2" cy="409" r="4.4" fill="#C2571F"/>
+<circle cx="198.8" cy="409" r="4.4" fill="#C2571F"/>
+<circle cx="182.2" cy="431" r="4.4" fill="#C2571F"/>
+<circle cx="135.8" cy="453" r="4.4" fill="#C2571F"/>
+<circle cx="250.2" cy="453" r="4.4" fill="#C2571F"/>
+<circle cx="135.8" cy="483" r="4.4" fill="#C2571F"/>
+<circle cx="170.6" cy="483" r="4.4" fill="#C2571F"/>
+<circle cx="135.8" cy="505" r="4.4" fill="#C2571F"/>
+<circle cx="324.8" cy="505" r="4.4" fill="#C2571F"/>
+<circle cx="135.8" cy="535" r="4.4" fill="#C2571F"/>
+<circle cx="147.4" cy="535" r="4.4" fill="#C2571F"/>
+<circle cx="159" cy="535" r="4.4" fill="#C2571F"/>
+<circle cx="170.6" cy="535" r="4.4" fill="#C2571F"/>
+<circle cx="182.2" cy="535" r="4.4" fill="#C2571F"/>
+<circle cx="198.8" cy="535" r="4.4" fill="#C2571F"/>
+<circle cx="170.6" cy="557" r="4.4" fill="#C2571F"/>
+<circle cx="353" cy="557" r="4.4" fill="#C2571F"/>
+<circle cx="135.8" cy="579" r="4.4" fill="#C2571F"/>
+<circle cx="159" cy="579" r="4.4" fill="#C2571F"/>
+<circle cx="198.8" cy="579" r="4.4" fill="#C2571F"/>
+<circle cx="210.4" cy="579" r="4.4" fill="#C2571F"/>
+<circle cx="250.2" cy="579" r="4.4" fill="#C2571F"/>
+<circle cx="324.8" cy="579" r="4.4" fill="#C2571F"/>
+<circle cx="353" cy="579" r="4.4" fill="#C2571F"/></g></svg>

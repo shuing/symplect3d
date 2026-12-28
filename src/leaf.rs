@@ -259,6 +259,24 @@ impl Leaves {
         Quat::from_array(self.orientations[i])
     }
 
+    /// Turns a leaf. Unlike [Leaves::push], which divides by the length, this keeps every bit
+    /// of `orientation`, so that a swarm saved with [Leaves::orientation] resumes exactly.
+    /// Its length must lie within 0.0001 of 1.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the orientation is valid and there is no leaf `i`.
+    pub fn set_orientation(&mut self, i: usize, orientation: Quat) -> Result<(), &'static str> {
+        let turn = orientation.to_array();
+        let length = turn.iter().map(|v| v * v).sum::<f32>().sqrt();
+        // False for NaN and infinity.
+        if !(0.9999..=1.0001).contains(&length) {
+            return Err("leaf orientation must have unit length");
+        }
+        self.orientations[i] = turn;
+        Ok(())
+    }
+
     /// Unit normal of the upper side of the blade.
     pub fn normal(&self, i: usize) -> Vec3 {
         rotate(self.orientations[i], [0.0, 1.0, 0.0]).into()

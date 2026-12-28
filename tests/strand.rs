@@ -80,3 +80,47 @@ fn strand_bits_never_change() {
     let strands = curtain(&CpuRayonBackend, gust);
     assert_eq!(strands.state_hash(), 0xdfa7_6ac9_3bdb_c528);
 }
+
+#[test]
+fn saved_strands_resume_from_their_public_fields() {
+    let new = || {
+        let length = |strand| 0.3 + 0.1 * hash2(strand as i32, 0);
+        let place = |strand, s| Vec3::new(0.01 * strand as f32 - 0.05, 0.6 - s, -0.1);
+        let mut strands = Strands::new(11, 14, Fiber::COTTON, length, place).unwrap();
+        for strand in 0..strands.count() {
+            strands.pin(strand, 0);
+        }
+        strands
+    };
+    let run = |strands: &mut Strands, frames: u32| {
+        let step = StrandStep {
+            substeps: 4,
+            ..StrandStep::default()
+        };
+        let ball = |p: Vec3| SdfSample::new(sd_sphere(p - Vec3::Y * 0.3, 0.1), 1);
+        for _ in 0..frames {
+            let wind = |_: Vec3| Vec3::new(0.0, 0.0, 3.0);
+            strands
+                .step_with(&CpuRayonBackend, step, wind, ball)
+                .unwrap();
+        }
+    };
+    let mut running = new();
+    // A moving pin, so that its velocity is part of what must come back.
+    let pinned = running.index(3, 0);
+    running.velocities.set(pinned, Vec3::new(0.0, 0.0, 0.01));
+    run(&mut running, 30);
+    // Pin first, because pinning stops a vertex.
+    let mut loaded = new();
+    loaded.positions = running.positions.clone();
+    loaded.velocities = running.velocities.clone();
+    assert_eq!(loaded.state_hash(), running.state_hash());
+    run(&mut running, 300);
+    // The running one uses the global pool; the loaded one a single thread.
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap()
+        .install(|| run(&mut loaded, 300));
+    assert_eq!(loaded.state_hash(), running.state_hash());
+}

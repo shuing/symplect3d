@@ -1,19 +1,29 @@
-//! File output that never leaves partial contents at the requested path.
+//! File output that replaces a file only when the new one is complete, where it can.
 
 use std::fs::{self, File, Metadata, OpenOptions};
-use std::io::{self, BufWriter, ErrorKind, Seek, Write};
+use std::io::{self, BufWriter, ErrorKind, Write};
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
 
-/// Writes a temporary file beside `path` and renames it when it is complete. After an error
-/// or an interruption, `path` keeps its previous contents or stays absent.
+use crate::device::is_windows_device;
+
+/// Writes a temporary file beside `path` and renames it when it is complete. Then an error
+/// or an interruption leaves `path` with its previous contents or absent. If the rename fails,
+/// the temporary file stays with the new contents and the error names it, except after a full
+/// disk. An error or a kill can also leave a temporary file behind.
 ///
-/// It is written in place if a rename would replace a link or a device, separate hard links
-/// or change the owner or the group, or if no rename is possible. A rename keeps the
-/// permission bits but loses access control lists and extended attributes, which the standard
-/// library cannot read. On Linux the group bits of a file with a list are the mask of the list,
-/// so its group can gain access. Nothing is synced, so a power failure can still lose the file.
+/// It is written in place, without this protection, if a rename would replace a link or a
+/// device, separate hard links or change the owner or the group, or if no temporary file can
+/// be created. A rename keeps the permission bits, but loses access control lists and extended
+/// attributes, which the standard library cannot read. So a list that the temporary file
+/// inherits can give access that the old file did not. On Linux the group bits of a file with
+/// a list are the mask of the list, so its group can gain access. These are the permissions
+/// just before the rename, so a change at that very moment can be lost. Another file that has
+/// taken the name by then can narrow them, but not widen them. Nothing is synced, so a power
+/// failure can still lose the file.
 pub(crate) fn replace_file<T>(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<&File>) -> io::Result<T>,
@@ -30,31 +40,47 @@ pub(crate) fn replace_file<T>(
             OpenOptions::new().write(true).open(path)?;
             Some(old)
         }
+        Ok(_) => return fill(&File::create(path)?),
         Err(e) if e.kind() == ErrorKind::NotFound => None,
-        _ => return fill(&File::create(path)?),
+        Err(_) if is_windows_device(path) => return fill(&File::create(path)?),
+        // It may be a regular file, which creating it would empty.
+        Err(e) => return Err(e),
     };
     let Some((temp, file)) = create_beside(path, old.as_ref())? else {
         return fill(&File::create(path)?);
     };
-    let result = fill(&file).and_then(|value| {
-        let ready = old.map_or(Ok(()), |old| copy_permissions(&old, &file));
-        match ready.and_then(|()| fs::rename(&temp, path)) {
-            // NFS can report a rename that took place as failed. A copy would empty the file.
-            Err(_) if is_at(&file, path) => {}
-            // An access control list can forbid the rename but allow the writing.
-            Err(e) if !out_of_space(&e) => {
-                (&file).rewind()?;
-                io::copy(&mut &file, &mut File::create(path)?)?;
-                discard(&temp, &file);
-            }
-            renamed => renamed?,
+    let value = fill(&file).inspect_err(|_| discard(&temp, &file))?;
+    let ready = old.map_or(Ok(()), |old| copy_permissions(&old, path, &file));
+    match ready.and_then(|()| rename(&temp, path)) {
+        // NFS can report a rename that took place as failed.
+        Err(_) if is_at(&file, path) => {}
+        // Writing in place instead could fail halfway and lose the old contents.
+        Err(e) if !out_of_space(&e) => {
+            let message = format!(
+                "cannot replace {} ({e}), the new contents may be in {}",
+                path.display(),
+                temp.display()
+            );
+            return Err(io::Error::new(e.kind(), message));
         }
-        Ok(value)
-    });
-    if result.is_err() {
-        discard(&temp, &file);
+        renamed => renamed.inspect_err(|_| discard(&temp, &file))?,
     }
-    result
+    Ok(value)
+}
+
+/// On Windows, another process such as a virus scanner can hold a file for a moment.
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    let mut wait = 1;
+    loop {
+        match fs::rename(from, to) {
+            // Access denied and sharing violation.
+            Err(e) if cfg!(windows) && wait < 512 && matches!(e.raw_os_error(), Some(5 | 32)) => {
+                thread::sleep(Duration::from_millis(wait));
+                wait *= 2;
+            }
+            renamed => return renamed,
+        }
+    }
 }
 
 /// Opens a file that no other thread or process is writing. Returns `None` if `old` has to be
@@ -69,7 +95,16 @@ fn create_beside(path: &Path, old: Option<&Metadata>) -> io::Result<Option<(Path
     }
     let mut id = 0u32;
     let (temp, file) = loop {
-        let temp = path.with_file_name(format!(".symplect3d-{id}.tmp"));
+        let name = format!(".symplect3d-{id}.tmp");
+        // Under its own name, the output would be visible before it is complete.
+        if path
+            .file_name()
+            .is_some_and(|own| own.eq_ignore_ascii_case(&name))
+        {
+            id += 1;
+            continue;
+        }
+        let temp = path.with_file_name(name);
         match options.open(&temp) {
             Ok(file) => break (temp, file),
             Err(e) if e.kind() == ErrorKind::AlreadyExists => id += 1,
@@ -86,8 +121,15 @@ fn create_beside(path: &Path, old: Option<&Metadata>) -> io::Result<Option<(Path
     Ok(None)
 }
 
-/// An access control list can forbid the removal as well, so this frees the space first.
+/// Removes a temporary file that was not published. An access control list can forbid the
+/// removal, so this frees the space first.
 fn discard(temp: &Path, file: &File) {
+    // Another file may have the name by now, or the rename may have taken place. Only Unix
+    // can tell. Elsewhere, no caller gets here after a rename that may have succeeded.
+    #[cfg(unix)]
+    if !is_at(file, temp) {
+        return;
+    }
     let _ = file.set_len(0);
     let _ = fs::remove_file(temp);
 }
@@ -120,8 +162,16 @@ fn is_at(_: &File, _: &Path) -> bool {
 
 /// Like a write in place, this drops the set-user-ID and set-group-ID bits.
 #[cfg(unix)]
-fn copy_permissions(old: &Metadata, file: &File) -> io::Result<()> {
-    let mode = old.mode() & 0o777;
+fn copy_permissions(old: &Metadata, path: &Path, file: &File) -> io::Result<()> {
+    // They may have been narrowed while the file was written. Another file that has taken the
+    // name may narrow them too, but never widens them.
+    let now = match fs::symlink_metadata(path) {
+        Ok(now) if (now.dev(), now.ino()) == (old.dev(), old.ino()) => now.mode(),
+        Ok(now) if now.is_file() => old.mode() & now.mode(),
+        Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+        _ => old.mode(),
+    };
+    let mode = now & 0o777;
     if file.metadata()?.mode() & 0o777 == mode {
         return Ok(());
     }
@@ -136,7 +186,7 @@ fn can_replace(_: &Metadata, _: &Metadata) -> bool {
 
 /// Both files are writable, and there are no other permissions here.
 #[cfg(not(unix))]
-fn copy_permissions(_: &Metadata, _: &File) -> io::Result<()> {
+fn copy_permissions(_: &Metadata, _: &Path, _: &File) -> io::Result<()> {
     Ok(())
 }
 
@@ -268,39 +318,165 @@ mod tests {
         assert_eq!(dir.names(), ["file"]);
     }
 
-    #[cfg(unix)]
     #[test]
-    fn a_rename_reported_as_failed_keeps_the_new_file() {
-        let dir = Scratch::new("reported");
+    fn a_published_file_is_never_emptied() {
+        let dir = Scratch::new("published");
         let file = dir.0.join("file");
         put(&file, b"a longer old file").unwrap();
         // The first rename takes the temporary file away, so the second one fails.
-        replace_file(&file, |w| {
+        let result = replace_file(&file, |w| {
             w.write_all(b"new")?;
+            w.flush()?;
             fs::rename(dir.0.join(".symplect3d-0.tmp"), &file)
-        })
-        .unwrap();
+        });
+        // Only Unix can tell that the file is in place.
+        assert_eq!(result.is_ok(), cfg!(unix));
         assert_eq!(fs::read(&file).unwrap(), b"new");
         assert_eq!(dir.names(), ["file"]);
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_refused_rename_still_updates_the_old_file() {
+    fn a_published_file_survives_an_unreadable_directory() {
+        let dir = Scratch::new("hidden");
+        let file = dir.0.join("file");
+        put(&file, b"a longer old file").unwrap();
+        // Neither the rename nor the attributes tell where the file went. The superuser can.
+        let result = replace_file(&file, |w| {
+            w.write_all(b"new")?;
+            w.flush()?;
+            fs::rename(dir.0.join(".symplect3d-0.tmp"), &file)?;
+            set_mode(&dir.0, 0o000);
+            Ok(())
+        });
+        set_mode(&dir.0, 0o755);
+        drop(result);
+        assert_eq!(fs::read(&file).unwrap(), b"new");
+    }
+
+    #[test]
+    fn a_refused_rename_keeps_the_old_file_and_the_new_contents() {
         let dir = Scratch::new("refused");
         let [file, moved] = ["file", "moved"].map(|name| dir.0.join(name));
         put(&file, b"a longer old file").unwrap();
-        set_mode(&file, 0o640);
         // Access control lists differ between systems. Without its source, the rename fails too.
-        replace_file(&file, |w| {
+        let error = replace_file(&file, |w| {
             w.write_all(b"new")?;
             fs::rename(dir.0.join(".symplect3d-0.tmp"), &moved)
         })
-        .unwrap();
-        assert_eq!(fs::read(&file).unwrap(), b"new");
-        assert_eq!(mode(&file), 0o640);
-        assert!(fs::read(&moved).unwrap().is_empty());
+        .unwrap_err();
+        assert!(error.to_string().contains(".symplect3d-0.tmp"), "{error}");
+        assert_eq!(fs::read(&file).unwrap(), b"a longer old file");
+        assert_eq!(fs::read(&moved).unwrap(), b"new");
         assert_eq!(dir.names(), ["file", "moved"]);
+    }
+
+    #[test]
+    fn a_rename_that_fails_leaves_the_temporary_file() {
+        let dir = Scratch::new("kept");
+        let file = dir.0.join("file");
+        // No file can be renamed over a directory.
+        replace_file(&file, |w| {
+            w.write_all(b"new")?;
+            fs::create_dir_all(file.join("child"))
+        })
+        .unwrap_err();
+        assert_eq!(fs::read(dir.0.join(".symplect3d-0.tmp")).unwrap(), b"new");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_leaves_other_files_under_the_temporary_name() {
+        let dir = Scratch::new("reused");
+        let [file, moved, temp] = ["file", "moved", ".symplect3d-0.tmp"].map(|n| dir.0.join(n));
+        put(&file, b"old").unwrap();
+        replace_file(&file, |w| {
+            w.write_all(b"new")?;
+            w.flush()?;
+            fs::rename(&temp, &moved)?;
+            fs::write(&temp, b"other")?;
+            Err::<(), _>(io::Error::other("stopped"))
+        })
+        .unwrap_err();
+        assert_eq!(fs::read(&file).unwrap(), b"old");
+        assert_eq!(fs::read(&moved).unwrap(), b"new");
+        assert_eq!(fs::read(&temp).unwrap(), b"other");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn permissions_narrowed_while_writing_stay_narrow() {
+        let dir = Scratch::new("narrowed");
+        let file = dir.0.join("file");
+        put(&file, b"old").unwrap();
+        set_mode(&file, 0o644);
+        replace_file(&file, |w| {
+            w.write_all(b"new")?;
+            set_mode(&file, 0o600);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(mode(&file), 0o600);
+        assert_eq!(fs::read(&file).unwrap(), b"new");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn another_file_at_the_destination_does_not_widen_the_permissions() {
+        let dir = Scratch::new("swapped");
+        let [file, other] = ["file", "other"].map(|name| dir.0.join(name));
+        for (path, mode) in [(&file, 0o600), (&other, 0o640)] {
+            put(path, b"old").unwrap();
+            set_mode(path, mode);
+        }
+        replace_file(&file, |w| {
+            w.write_all(b"new")?;
+            fs::rename(&other, &file)
+        })
+        .unwrap();
+        assert_eq!(mode(&file), 0o600);
+        assert_eq!(fs::read(&file).unwrap(), b"new");
+    }
+
+    #[test]
+    fn an_output_named_like_a_temporary_file_appears_only_when_complete() {
+        let dir = Scratch::new("reserved");
+        for name in [".symplect3d-0.tmp", ".SYMPLECT3D-1.TMP"] {
+            let file = dir.0.join(name);
+            replace_file(&file, |w| {
+                w.write_all(b"contents")?;
+                w.flush()?;
+                assert!(!file.exists(), "{name}");
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(fs::read(&file).unwrap(), b"contents");
+            fs::remove_file(&file).unwrap();
+        }
+    }
+
+    /// An access control list can hide the attributes of a file that is still writable.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn unreadable_attributes_do_not_truncate_the_file() {
+        let dir = Scratch::new("attributes");
+        let file = dir.0.join("file");
+        put(&file, b"old").unwrap();
+        let chmod = |args: &[&str]| {
+            let mut command = std::process::Command::new("/bin/chmod");
+            assert!(command.args(args).arg(&file).status().unwrap().success());
+        };
+        chmod(&["+a", "everyone deny readattr"]);
+        let result = replace_file(&file, |_| Err::<(), _>(io::Error::other("stopped")));
+        chmod(&["-N"]);
+        assert_eq!(result.unwrap_err().kind(), ErrorKind::PermissionDenied);
+        assert_eq!(fs::read(&file).unwrap(), b"old");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn devices_without_attributes_are_written() {
+        put(Path::new("NUL"), b"discarded").unwrap();
     }
 
     #[cfg(unix)]
