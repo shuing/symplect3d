@@ -2,6 +2,15 @@
 
 <p align="center"><i>Mathematics as Truth. Motion as Art.</i></p>
 
+<p align="center"><a href="#cover-film"><picture>
+  <source type="image/webp" srcset="docs/images/cover-film.webp">
+  <img src="docs/images/cover-film.jpg" width="100%" alt="黒く光る岩場に砕ける波。">
+</picture></a></p>
+
+<h3 align="center"><a href="#cover-film">▶ 表紙映像を見る（15秒・音あり）</a></h3>
+
+<a id="cover-film"></a>
+
 https://github.com/user-attachments/assets/f676bf66-6932-4edc-9169-6775276110dd
 
 <p align="center"><sub>表紙映像：同じ岩場の海岸を、Beauty と Clay で描いたもの。</sub></p>

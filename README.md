@@ -2,6 +2,15 @@
 
 <p align="center"><i>Mathematics as Truth. Motion as Art.</i></p>
 
+<p align="center"><a href="#cover-film"><picture>
+  <source type="image/webp" srcset="docs/images/cover-film.webp">
+  <img src="docs/images/cover-film.jpg" width="100%" alt="A wave breaking over black, sparkling rocks on a rocky coast.">
+</picture></a></p>
+
+<h3 align="center"><a href="#cover-film">▶ Watch the cover film — 15 seconds, with sound</a></h3>
+
+<a id="cover-film"></a>
+
 https://github.com/user-attachments/assets/f676bf66-6932-4edc-9169-6775276110dd
 
 <p align="center"><sub>Cover film: the same rocky coast, painted as Beauty and as Clay.</sub></p>
