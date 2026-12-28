@@ -25,6 +25,30 @@ impl Material {
     }
 }
 
+/// Exponential haze between the viewer and a surface, fading towards the sky behind it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AerialPerspective {
+    /// Optical depth per metre. Finite and not negative.
+    pub density: f32,
+    /// Factor on the sky colour that the haze fades to. Finite and not negative.
+    /// [LightingRig::apply_aerial_perspective] uses 0.85.
+    pub tint: f32,
+    /// Largest share of haze, from 0 to 1. [LightingRig::apply_aerial_perspective]
+    /// uses 0.92, which keeps distant silhouettes apart from the sky.
+    pub limit: f32,
+}
+
+impl AerialPerspective {
+    /// Haze that ends in the sky colour itself, for ground or water running to the horizon.
+    pub const fn horizon(density: f32) -> Self {
+        Self {
+            density,
+            tint: 1.0,
+            limit: 1.0,
+        }
+    }
+}
+
 /// Directional sun + hemispherical sky + atmospheric fog lighting rig.
 #[derive(Debug, Clone, Copy)]
 pub struct LightingRig {
@@ -51,6 +75,8 @@ impl LightingRig {
     }
 
     /// Evaluates physically-based direct + hemispherical + rim shading for Beauty pass.
+    /// The sky reflection uses Schlick's term of `n·v`, which rises to `max(1 - roughness, f0)`
+    /// at grazing angles instead of 1. A normal that faces away counts as grazing.
     #[inline]
     pub fn shade_beauty(
         &self,
@@ -91,7 +117,11 @@ impl LightingRig {
         // Subtle grazing specular sky reflection (crucial for wet sand & porcelain insulators)
         let r_dir = (-v).reflect(n);
         let gloss = 1.0 - mat.roughness;
-        let sky_refl = self.sample_sky(r_dir) * fresnel * (gloss * gloss) * 0.55;
+        // The sky is mirrored about the normal, so its Fresnel term must not know the sun.
+        // Capping it by the gloss keeps the silhouettes of rough surfaces from lighting up.
+        let grazing = Vec3::splat(1.0 - mat.roughness).max(f0);
+        let sky_fresnel = f0 + (grazing - f0) * pow5(1.0 - ndv.min(1.0));
+        let sky_refl = self.sample_sky(r_dir) * sky_fresnel * (gloss * gloss) * 0.55;
 
         direct + ambient + sky_refl
     }
@@ -122,11 +152,58 @@ impl LightingRig {
     }
 
     /// Applies exponential atmospheric aerial perspective to Beauty radiance.
+    /// The haze has `fog_density`, tint 0.85 and limit 0.92, so it never quite reaches the
+    /// sky. See [LightingRig::apply_aerial_perspective_with].
     #[inline]
     pub fn apply_aerial_perspective(&self, color: Vec3, ray_dir: Vec3, distance: f32) -> Vec3 {
-        let t = 1.0 - exp(-distance * self.fog_density);
-        let fog_col = self.sample_sky(ray_dir) * 0.85;
-        color.lerp(fog_col, t.clamp(0.0, 0.92))
+        let haze = AerialPerspective {
+            density: self.fog_density,
+            tint: 0.85,
+            limit: 0.92,
+        };
+        self.blend_haze(&haze, color, ray_dir, distance)
+    }
+
+    /// Fades `color`, seen `distance` metres away along the unit `ray_dir`, towards
+    /// `sample_sky(ray_dir) * haze.tint`. The share of haze is
+    /// `1 - exp(-density * distance)`, at most `haze.limit`. `fog_density` is not used.
+    /// Clouds or other things that a scene draws over [LightingRig::sample_sky] are not
+    /// part of the haze colour.
+    ///
+    /// An infinite distance is allowed and gives the full haze, or none at density 0.
+    /// Returns `None` for a negative or NaN distance, for a `color` or `ray_dir` that is
+    /// not finite and for a `haze` outside the ranges of its fields.
+    #[inline]
+    pub fn apply_aerial_perspective_with(
+        &self,
+        haze: &AerialPerspective,
+        color: Vec3,
+        ray_dir: Vec3,
+        distance: f32,
+    ) -> Option<Vec3> {
+        let factor = |x: f32| x.is_finite() && x >= 0.0;
+        let valid = factor(haze.density)
+            && factor(haze.tint)
+            && (0.0..=1.0).contains(&haze.limit)
+            && distance >= 0.0
+            && color.is_finite()
+            && ray_dir.is_finite();
+        // A finite distance keeps infinity times a density of 0 from becoming NaN.
+        valid.then(|| self.blend_haze(haze, color, ray_dir, distance.min(f32::MAX)))
+    }
+
+    /// The blend without checks. `haze.limit` must not be negative or NaN.
+    #[inline]
+    fn blend_haze(
+        &self,
+        haze: &AerialPerspective,
+        color: Vec3,
+        ray_dir: Vec3,
+        distance: f32,
+    ) -> Vec3 {
+        let t = 1.0 - exp(-distance * haze.density);
+        let fog_col = self.sample_sky(ray_dir) * haze.tint;
+        color.lerp(fog_col, t.clamp(0.0, haze.limit))
     }
 }
 
