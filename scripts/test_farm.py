@@ -578,11 +578,32 @@ class FarmTest(unittest.TestCase):
         third = self.worker(every=0.05)
         with mock.patch.object(farm.Claim, "beat", return_value=False):
             self.assertEqual(third.attempt(job, 3, claim), farm.SUPERSEDED)
-        slow = self.worker(every=60, timeout=0.1)  # Does not wait for the next beat.
+        # The time limit does not wait for the next beat.
+        slow = self.worker(farm.Renderer(self.binary, timeout=0.1), every=60)
         with self.assertRaisesRegex(farm.Failed, "no result after 0.1 s"):
             slow.attempt(job, 3, mock.Mock())
         self.assertLess(time.monotonic() - began, 10)
         self.assertEqual(self.files("results/*"), [])
+
+    def test_the_time_limit_holds_for_the_reference_region_and_a_second_render(self):
+        self.plan()
+        slow = self.fake("slow", "if width == full[0]:", "time.sleep(20)\nif width == full[0]:")
+        began = time.monotonic()
+        with self.assertRaisesRegex(farm.Failed, "no result after 0.1 s for region 8,0,8,11"):
+            farm.Renderer(slow, timeout=0.1).prove(self.folder().manifest)
+        self.assertLess(time.monotonic() - began, 10)
+        limits = []
+
+        def hashes(renderer, *args):
+            limits.append(renderer.timeout)
+            return HASHES(renderer, *args)
+
+        with mock.patch.object(farm.Renderer, "hashes", hashes):
+            self.assertEqual(self.work("--timeout", 7)[0], 0)
+            code, printed = self.queue("check", "--again", 1, "--binary", self.binary,
+                                       "--timeout", 8)
+        self.assertEqual(code, 0, printed)
+        self.assertEqual(limits, [7, 8, 8])
 
     @unittest.skipIf(os.name == "nt", "Windows ends a process without a signal")
     def test_a_stopped_worker_gives_its_job_back(self):

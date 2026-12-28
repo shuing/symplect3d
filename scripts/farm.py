@@ -50,6 +50,7 @@ MAX_MARK = 64 * 2**10  # bytes
 BEAT = 30.0
 MAX_BEAT = 600.0
 PATIENCE = 6  # beats without a sign of life after which a job is taken over
+MAX_TIMEOUT = 1e6  # seconds. Windows cannot wait longer than 49 days
 RETRIES = (1, 5, 15)  # seconds to wait for a shared folder that does not answer
 BAD_JOBS = 5  # different jobs that may fail in a row before the machine is suspected
 SUPERSEDED = "another worker has it"
@@ -252,7 +253,7 @@ def file_hash(path):
 class Renderer:
     """The program of this machine. Its path comes from the command line, never from a manifest."""
 
-    def __init__(self, binary, threads=None):
+    def __init__(self, binary, threads=None, timeout=None):
         self.binary = os.path.abspath(binary)
         if not os.path.isfile(self.binary):
             raise Refused(f"--binary {binary} is not a file")
@@ -260,7 +261,7 @@ class Renderer:
         self.environment = dict(os.environ)
         if threads:
             self.environment["RAYON_NUM_THREADS"] = str(threads)
-        self.proven = None
+        self.timeout, self.proven = timeout, None
 
     def identity(self):
         try:
@@ -307,7 +308,10 @@ class Renderer:
         with tempfile.TemporaryDirectory(prefix="farm-") as out:
             process = self.start(render, frame, region, out)
             try:
-                code = process.wait()
+                code = process.wait(self.timeout)
+            except subprocess.TimeoutExpired:
+                raise Failed(f"no result after {self.timeout:g} s for region "
+                             f"{','.join(map(str, region))} of frame {frame}") from None
             finally:
                 stop(process)
             files = self.results(code, render, frame, out)
@@ -604,10 +608,9 @@ class Watch:
 # The worker.
 
 class Worker:
-    def __init__(self, manifest, folder, renderer, name=None, every=BEAT, timeout=None,
-                 clock=time.monotonic):
+    def __init__(self, manifest, folder, renderer, name=None, every=BEAT, clock=time.monotonic):
         self.manifest, self.folder, self.renderer = manifest, folder, renderer
-        self.every, self.timeout, self.clock = every, timeout, clock
+        self.every, self.clock = every, clock
         # No host or user name, because the folder and its marks may be passed on.
         system = f"{platform.system()}-{platform.machine()}".lower()
         self.name = f"{name or re.sub('[^a-z0-9]+', '-', system)}-{secrets.token_hex(4)}"
@@ -730,10 +733,11 @@ class Worker:
 
     def keep_alive(self, claim, process, ended, reasons):
         """Renew the claim until the job ends, and stop a render that is no longer needed."""
-        end = self.clock() + (self.timeout or math.inf)
+        limit = self.renderer.timeout or math.inf
+        end = self.clock() + limit
         while not ended.wait(min(self.every, end - self.clock())):
             if self.clock() >= end:
-                reasons.append(f"no result after {self.timeout:g} s")
+                reasons.append(f"no result after {limit:g} s")
             elif not claim.beat():
                 reasons.append(SUPERSEDED)
             if reasons:
@@ -846,8 +850,8 @@ def plan(args):
 def work(args):
     manifest = Manifest.load(args.manifest)
     folder = Folder(args.folder, manifest)
-    worker = Worker(manifest, folder, Renderer(args.binary, args.threads), args.name, args.beat,
-                    args.timeout)
+    worker = Worker(manifest, folder, Renderer(args.binary, args.threads, args.timeout),
+                    args.name, args.beat)
 
     def interrupt(*_):
         raise KeyboardInterrupt
@@ -933,7 +937,7 @@ def check(args):
     total = sum(len(jobs) for jobs in intact.values())
     print(f"{total} of {len(manifest.jobs)} jobs are finished and match their hashes")
     if args.again and total:
-        renderer = Renderer(args.binary, args.threads)
+        renderer = Renderer(args.binary, args.threads, args.timeout)
         renderer.prove(manifest)
         compared = 0
         # At least one job of every worker, because one bad machine is what this looks for.
@@ -1038,8 +1042,8 @@ def main(argv=None):
     sub.add_argument("--beat", type=number_in(0.1, MAX_BEAT), default=BEAT,
                      help=f"seconds between two signs of life (default {BEAT:g}). Others take a "
                           f"job over after {PATIENCE} of them")
-    sub.add_argument("--timeout", type=number_in(1, 1e9), help="seconds after which a render has "
-                     "failed (default: none)")
+    sub.add_argument("--timeout", type=number_in(1, MAX_TIMEOUT),
+                     help="seconds after which a render has failed (default: none)")
 
     sub = queue_command("status", status, "show the progress")
     sub.add_argument("--json", action="store_true")
@@ -1049,6 +1053,8 @@ def main(argv=None):
                      help="also render this share of each worker's jobs a second time, 0 to 1")
     sub.add_argument("--binary", help="the renderer of this machine, for --again")
     sub.add_argument("--threads", type=number_in(1, 4096, int), help="threads for --again")
+    sub.add_argument("--timeout", type=number_in(1, MAX_TIMEOUT),
+                     help="seconds after which a render for --again has failed (default: none)")
     sub.add_argument("--retry", action="store_true", help="also return failed jobs to the queue")
 
     sub = queue_command("join", join, "write the finished frames")

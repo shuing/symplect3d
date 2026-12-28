@@ -36,7 +36,7 @@ python3 scripts/farm.py join /Volumes/farm/shot.json --folder /Volumes/farm --ou
 | `plan --bands N` | Split every frame into N jobs, each a band of the full width. `join` puts them together. |
 | `plan --attempts N` | How often a job may fail before it is skipped, 3 by default. |
 | `work --threads N` | Threads of the renderer, all by default. Leave some free on a machine that you use. |
-| `work --timeout S` | Stop a render after S seconds and count it as failed. |
+| `work --timeout S` | Stop a render after S seconds and count it as failed. This includes the reference region. `check --again` has the same option. |
 | `work --beat S` | Seconds between two signs of life, 30 by default. A worker that misses six of them loses its job to another one. |
 | `check --again SHARE` | Render a share of every worker's jobs a second time and compare. |
 | `check --retry` | Also return the jobs that failed for good. |
