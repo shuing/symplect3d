@@ -1,7 +1,7 @@
 //! The sky of [SunsetPoleCloudsScene] along many neighboring rays.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 use glam::{Mat4, Vec3, Vec4, Vec4Swizzles};
 
@@ -24,7 +24,7 @@ const NO_RAY: Ray = Ray {
 /// A sky computed ahead, with the frame and the ray that it belongs to.
 #[derive(Clone, Copy)]
 struct Ahead {
-    frame: usize,
+    frame: u64,
     ray: Ray,
     /// Beauty and Clay.
     sky: Vec4,
@@ -34,6 +34,14 @@ thread_local! {
     static AHEAD: RefCell<[Ahead; BATCH]> = const {
         RefCell::new([Ahead { frame: 0, ray: NO_RAY, sky: Vec4::ZERO }; BATCH])
     };
+}
+
+/// Counts the frames. An old sky can stay in [AHEAD] for any time, so no number comes again:
+/// None follows the last one.
+fn next_frame(last: &Mutex<u64>) -> Option<u64> {
+    let mut last = last.lock().ok()?;
+    *last = last.checked_add(1)?;
+    Some(*last)
 }
 
 /// Four rays to the sky.
@@ -156,7 +164,7 @@ pub(super) struct Skies<'a> {
     time_sec: f32,
     samples: u32,
     /// Tells this frame from every other one in [AHEAD].
-    frame: usize,
+    frame: u64,
     /// How far the wind has moved the clouds.
     advect: Vec3,
     /// From a step to the point that shades it.
@@ -164,9 +172,19 @@ pub(super) struct Skies<'a> {
 }
 
 impl<'a> Skies<'a> {
-    /// None if the scene has extreme values.
+    /// None if the scene has extreme values or the frames have no number left.
     pub(super) fn new(scene: &'a SunsetPoleCloudsScene, cfg: &RenderConfig) -> Option<Self> {
-        static FRAMES: AtomicUsize = AtomicUsize::new(1);
+        // Not every target has 64-bit atomics.
+        static LAST: Mutex<u64> = Mutex::new(0);
+        Self::numbered(&LAST, scene, cfg)
+    }
+
+    fn numbered(
+        last: &Mutex<u64>,
+        scene: &'a SunsetPoleCloudsScene,
+        cfg: &RenderConfig,
+    ) -> Option<Self> {
+        let frame = next_frame(last)?;
         let time_sec = cfg.time_sec();
         let advect = scene.wind.base_velocity * (time_sec * 0.65);
         let sunward = scene.lighting.sun_dir * 4.5;
@@ -181,7 +199,7 @@ impl<'a> Skies<'a> {
             scene,
             time_sec,
             samples: cfg.samples,
-            frame: FRAMES.fetch_add(1, Ordering::Relaxed),
+            frame,
             advect,
             sunward,
         })
@@ -711,5 +729,31 @@ mod tests {
                 assert_eq!(bits(skies.shade(&ray, *id)), expected, "{ray:?}");
             }
         }
+    }
+
+    #[test]
+    fn no_two_frames_share_a_number() {
+        let scene = SunsetPoleCloudsScene::new();
+        let mut other = SunsetPoleCloudsScene::new();
+        other.clouds.coverage = 0.8;
+        let cfg = frame(90, 3);
+        let (rays, ids) = (rays(1, 64), ids(0, 64));
+        // More frames later than 32 bits can count, old skies still wait on this thread.
+        let last = Mutex::new(1 << 40);
+        let skies = Skies::numbered(&last, &scene, &cfg).unwrap();
+        skies.prepare(&rays, &ids, &[None; 64]);
+        *last.lock().unwrap() += u64::from(u32::MAX);
+        let later = Skies::numbered(&last, &other, &cfg).unwrap();
+        assert_eq!(later.frame - skies.frame, 1 << 32);
+        assert_eq!((kept(&skies), kept(&later)), (64, 0));
+        for (ray, id) in rays.iter().zip(ids) {
+            let expected = other.shade_sky(ray, cfg.time_sec());
+            assert_eq!(bits(later.shade(ray, id)), bits(expected), "{ray:?}");
+        }
+        // After the last number, each sky is computed by itself.
+        let last = Mutex::new(u64::MAX - 2);
+        let frames = [0; 5].map(|_| Skies::numbered(&last, &scene, &cfg).map(|s| s.frame));
+        let [a, b] = [u64::MAX - 1, u64::MAX].map(Some);
+        assert_eq!(frames, [a, b, None, None, None]);
     }
 }
