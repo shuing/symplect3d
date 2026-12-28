@@ -10,7 +10,7 @@ use glam::{DVec3, Vec3};
 
 use crate::backend::ComputeBackend;
 use crate::camera::Camera;
-use crate::color::{beauty_to_u8, clay_to_u8};
+use crate::color::{BlockQuantizer, Lanes, BLOCK};
 use crate::math::Ray;
 use crate::output::replace_file;
 use crate::sdf::Hit;
@@ -641,91 +641,85 @@ pub fn try_render_layers<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
         let mut ids = Vec::with_capacity(BATCH);
         let mut hits = [None; BATCH];
         let mut next = 0;
-        for (x, geo) in geo_row.iter_mut().enumerate() {
-            let px = region.x + x as u32;
-            // A long run of bright, finite f32 samples must not overflow the average.
-            let mut beauty_acc = DVec3::ZERO;
-            let mut clay_acc = 0.0f64;
-            let mut behind_acc = 0.0f64;
-            for s in 0..offsets.len() {
-                if next == rays.len() {
-                    rays.clear();
-                    ids.clear();
-                    for (px, sample, offset) in samples.by_ref().take(BATCH) {
-                        rays.push(cam.ray(px, py, cfg.width, cfg.height, offset));
-                        ids.push(SampleId {
-                            x: px,
-                            y: py,
-                            sample,
-                        });
+        for (start, geo_block) in (0..).step_by(BLOCK).zip(geo_row.chunks_mut(BLOCK)) {
+            let mut beauty = [[0.0; BLOCK]; 3];
+            let mut clay: Lanes = [0.0; BLOCK];
+            let mut behind: Lanes = [0.0; BLOCK];
+            for (i, geo) in geo_block.iter_mut().enumerate() {
+                // A long run of bright, finite f32 samples must not overflow the average.
+                let mut beauty_acc = DVec3::ZERO;
+                let mut clay_acc = 0.0f64;
+                let mut behind_acc = 0.0f64;
+                for s in 0..offsets.len() {
+                    if next == rays.len() {
+                        rays.clear();
+                        ids.clear();
+                        for (px, sample, offset) in samples.by_ref().take(BATCH) {
+                            rays.push(cam.ray(px, py, cfg.width, cfg.height, offset));
+                            ids.push(SampleId {
+                                x: px,
+                                y: py,
+                                sample,
+                            });
+                        }
+                        if !rays.iter().all(Ray::is_finite) {
+                            return Err(io::Error::new(
+                                ErrorKind::InvalidData,
+                                "non-finite camera ray",
+                            ));
+                        }
+                        hits.fill(None);
+                        frame.trace_samples(&rays, &ids, &mut hits[..rays.len()]);
+                        next = 0;
                     }
-                    if !rays.iter().all(Ray::is_finite) {
-                        return Err(io::Error::new(
-                            ErrorKind::InvalidData,
-                            "non-finite camera ray",
-                        ));
+                    let (ray, id, hit) = (rays[next], ids[next], hits[next]);
+                    next += 1;
+                    if let Some(h) = hit {
+                        if !h.t.is_finite()
+                            || h.t < 0.0
+                            || !h.position.is_finite()
+                            || !h.normal.is_finite()
+                        {
+                            return Err(io::Error::new(
+                                ErrorKind::InvalidData,
+                                "invalid primary hit",
+                            ));
+                        }
+                        if s == 0 {
+                            *geo = PixelGeometry {
+                                surface_id: h.surface_id,
+                                depth: h.t,
+                            };
+                        }
                     }
-                    hits.fill(None);
-                    frame.trace_samples(&rays, &ids, &mut hits[..rays.len()]);
-                    next = 0;
+                    let (rgb, luma) = frame.shade_sample(&ray, hit.as_ref(), id);
+                    beauty_acc += rgb.as_dvec3();
+                    clay_acc += f64::from(luma);
+                    if behind_row.is_some() {
+                        let own = hit.and_then(|h| frame.shade_clay_behind(&ray, &h, id));
+                        if own.is_some() {
+                            any_behind.store(true, Ordering::Relaxed);
+                        }
+                        behind_acc += f64::from(own.unwrap_or(luma));
+                    }
                 }
-                let (ray, id, hit) = (rays[next], ids[next], hits[next]);
-                next += 1;
-                if let Some(h) = hit {
-                    if !h.t.is_finite()
-                        || h.t < 0.0
-                        || !h.position.is_finite()
-                        || !h.normal.is_finite()
-                    {
-                        return Err(io::Error::new(
-                            ErrorKind::InvalidData,
-                            "invalid primary hit",
-                        ));
-                    }
-                    if s == 0 {
-                        *geo = PixelGeometry {
-                            surface_id: h.surface_id,
-                            depth: h.t,
-                        };
-                    }
+                if !beauty_acc.is_finite() || !clay_acc.is_finite() || !behind_acc.is_finite() {
+                    return Err(io::Error::new(
+                        ErrorKind::InvalidData,
+                        "non-finite shading result",
+                    ));
                 }
-                let (rgb, luma) = frame.shade_sample(&ray, hit.as_ref(), id);
-                beauty_acc += rgb.as_dvec3();
-                clay_acc += f64::from(luma);
-                if behind_row.is_some() {
-                    let own = hit.and_then(|h| frame.shade_clay_behind(&ray, &h, id));
-                    if own.is_some() {
-                        any_behind.store(true, Ordering::Relaxed);
-                    }
-                    behind_acc += f64::from(own.unwrap_or(luma));
-                }
+                let rgb = (beauty_acc * inv_spp).as_vec3();
+                [beauty[0][i], beauty[1][i], beauty[2][i]] = rgb.to_array();
+                clay[i] = (clay_acc * inv_spp) as f32;
+                behind[i] = (behind_acc * inv_spp) as f32;
             }
-            if !beauty_acc.is_finite() || !clay_acc.is_finite() || !behind_acc.is_finite() {
-                return Err(io::Error::new(
-                    ErrorKind::InvalidData,
-                    "non-finite shading result",
-                ));
-            }
-            let i = x * 3;
-            beauty_row[i..i + 3].copy_from_slice(&beauty_to_u8(
-                (beauty_acc * inv_spp).as_vec3(),
-                px,
-                py,
-                cfg.frame,
-            ));
-            clay_row[i..i + 3].copy_from_slice(&clay_to_u8(
-                (clay_acc * inv_spp) as f32,
-                px,
-                py,
-                cfg.frame,
-            ));
+            let bytes = start * 3..(start + geo_block.len()) * 3;
+            let quantizer = BlockQuantizer::new(region.x + start as u32, py, cfg.frame);
+            quantizer.beauty(&beauty, &mut beauty_row[bytes.clone()]);
+            quantizer.clay(&clay, &mut clay_row[bytes.clone()]);
             if let Some(row) = behind_row {
-                row[i..i + 3].copy_from_slice(&clay_to_u8(
-                    (behind_acc * inv_spp) as f32,
-                    px,
-                    py,
-                    cfg.frame,
-                ));
+                quantizer.clay(&behind, &mut row[bytes]);
             }
         }
         Ok(())
