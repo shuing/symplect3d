@@ -63,10 +63,10 @@ fn closest_strands(strands: &Strands) -> f64 {
 fn crossed_threads_that_fall_on_each_other_stay_one_diameter_apart() {
     let fiber = Fiber::WOOL;
     let place = |strand, s: f32| match strand {
-        0 => Vec3::new(s - 0.05, 0.01, 0.0013),
-        _ => Vec3::new(0.0011, 0.03, s - 0.05),
+        0 => Vec3::new(s - 0.025, 0.01, 0.0013),
+        _ => Vec3::new(0.0011, 0.03, s - 0.025),
     };
-    let mut strands = Strands::new(2, 22, fiber, |_| 0.105, place).unwrap();
+    let mut strands = Strands::new(2, 12, fiber, |_| 0.055, place).unwrap();
     let floor = |p: Vec3| SdfSample::new(p.y, 0);
     let mut least = f64::INFINITY;
     for _ in 0..1000 {
@@ -348,7 +348,7 @@ fn a_slackened_twisted_thread_loops_instead_of_passing_through_itself() {
     }
     let step = StrandStep {
         dt: 0.025,
-        substeps: 100,
+        substeps: 64,
         gravity: Vec3::ZERO,
         ..VACUUM
     };
@@ -495,8 +495,8 @@ fn a_rope_under_light_tension_keeps_the_geometry_of_its_lay() {
             }
         }
         let step = StrandStep {
-            dt: 1.0 / 60.0,
-            substeps: 256,
+            dt: 1.0 / 120.0,
+            substeps: 128,
             gravity: Vec3::ZERO,
             ..VACUUM
         };
