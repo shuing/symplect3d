@@ -30,6 +30,21 @@ Without a driver, omit `SYMPLECT3D_REQUIRE_GPU=1`. The dispatch and buffer limit
 
 On a shared machine, limit the load with `CARGO_BUILD_JOBS=2` and `RAYON_NUM_THREADS=2`.
 
+### What runs automatically
+
+GitHub Actions runs `.github/workflows/checks.yml` on every pull request and on `main`.
+
+| Check | Automated on | Still needed locally |
+| --- | --- | --- |
+| Tests with default features | Linux with Rust 1.85.0 and stable, macOS and Windows with stable | |
+| Formatting, Clippy and rustdoc, with and without `wgpu` | Linux with Rust 1.85.0 and stable | |
+| Python script tests | Linux with Python 3.10 | |
+| GPU kernels | Compiled on Linux, never run | `SYMPLECT3D_REQUIRE_GPU=1 cargo test --features wgpu` if you change GPU code or the CPU code it repeats |
+| Smoke renders | No | If a change can affect an image |
+| Performance | No | If a change is meant to affect speed |
+
+A green run says nothing about real GPUs, image quality or speed. Report those results in the pull request.
+
 ## Smoke renders
 
 Render both scenes and check each pair. Output goes to `out/`, which Git ignores.
@@ -56,6 +71,25 @@ python3 scripts/bench.py --baseline /path/to/older/target/release/symplect3d
 ```
 
 Keep an optimization only if it lowers the CPU time. If a change alters the output on purpose, say so in the changelog.
+
+## Releasing
+
+1. On a branch, set the new version in `Cargo.toml` and the headings of all three READMEs, run `cargo build` to update `Cargo.lock`, and move the entries under `[Unreleased]` in `CHANGELOG.md` to `## [X.Y.Z] - YYYY-MM-DD`.
+2. Merge it into `main`, then put an annotated tag on the merge commit and push it:
+
+   ```bash
+   git fetch origin
+   git tag -a vX.Y.Z <merge commit> -m "symplect3d vX.Y.Z"
+   git push origin vX.Y.Z
+   ```
+
+3. Write the notes in a file, including the known issues and the environment you checked (operating system, processor and Rust version). Say what you did not check. Then create the release from the tag:
+
+   ```bash
+   gh release create vX.Y.Z --verify-tag --title vX.Y.Z --notes-file path/to/notes.md
+   ```
+
+A release is finished only when `gh release view vX.Y.Z` shows it.
 
 ## Invariants to preserve
 

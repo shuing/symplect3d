@@ -1,6 +1,6 @@
 [English](README.md) | [日本語](README.ja.md) | [简体中文](README.zh-CN.md)
 
-# symplect3d (v0.1.2)
+# symplect3d (v0.1.3)
 
 > **Mathematics as Truth. Motion as Art.**
 > **symplect3d** is a CUDA-independent Rust library and CLI for procedural 3D scenes, paired Beauty and Clay renders, and synthesized natural ambience.
@@ -24,7 +24,7 @@ Rust and Cargo **1.85+** (Edition 2021) build the library and CLI. Optional tool
 | Rust / Cargo | `rustc 1.85.1` / `cargo 1.85.1` |
 | FFmpeg / FFprobe | `ffmpeg 7.1.6` / `ffprobe 7.1.6` |
 | Python / OpenCV / NumPy | `Python 3.13.5` / `OpenCV 5.1.0` (`opencv-python-headless 5.1.0.95`) / `NumPy 2.5.5` |
-| `CARGO_BUILD_JOBS=2 cargo test` | **186 passed, 0 failed** · 136 library + 29 integration + 1 example + 20 documentation · 0 compiler warnings |
+| `CARGO_BUILD_JOBS=2 cargo test` | **189 passed, 0 failed** · 137 library + 31 integration + 1 example + 20 documentation · 0 compiler warnings |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` (Clippy, rustdoc) |
 | `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py` | **11 passed, 0 failed** |
 | `cargo test --features wgpu --test gpu` | **11 passed, 0 failed** · lavapipe and llvmpipe, no hardware GPU |
@@ -50,7 +50,9 @@ The checks ran at `508a33c` and the timings at its parent `b95e091`, which rende
 
 The smoke renders used the settings below. Every value in the QA rows of that table was the same on this Mac, including both `geometry_hash` values. The four PNG files are byte-identical to those from Linux. Other jobs were running on the Mac during the measurements.
 
-Linux ARM64, Intel Macs and Windows remain untested.
+Later changes made both scenes faster. With v0.1.2, the four-ray march of the shore and clouds evaluated four steps at a time, the same smoke renders took `67.0 ms` of render time and `120.0 ms` of CPU time for `sunset_pole_clouds`, and `153.1 ms` and `270.0 ms` for `snow_shore_macro` (medians of 10 runs with 2 threads, other jobs running).
+
+Windows (x86-64) has only run the automated tests on GitHub Actions. Linux ARM64 and Intel Macs remain untested.
 
 On any platform, `cargo test --lib portable` checks that sines, exponentials and powers return the bits of this host.
 
@@ -247,7 +249,15 @@ With 20,000 particles and 20 steps, the CPU and both Mesa 25.0.7 software driver
 | lavapipe (Vulkan) | 3.79 ms | 13.43 ms |
 | llvmpipe (OpenGL) | 3.51 ms | 13.53 ms |
 
-Both drivers use the CPU. Neither fuses or reorders operations on its own, so the safeguard against that is untested. Hardware GPU performance remains unverified. An Apple M3 Pro returned the same hash through Metal with the earlier exact kernels. There the median time per step was 0.49 ms on the GPU, including transfers, and 3.35 ms on one CPU thread (10 runs each, with other jobs running).
+Both drivers use the CPU, and neither fuses or reorders operations on its own. The GPU of an Apple M3 Pro does both through Metal. There, `a * b + c` written with the WGSL operators differed from the CPU for 8,703 of 50,000 inputs, each time with the result of a fused multiply-add. With the operations of `gpu::NATIVE`, none differed. The example returned the bits of the CPU with both kinds of arithmetic. It took this long per step, including transfers (median / minimum of 10 runs, with other jobs running):
+
+| Particles × steps | CPU | Native `f32` | Integers only |
+| --- | --- | --- | --- |
+| 20,000 × 20 | 2.37 / 1.41 ms (1 thread) | 0.27 / 0.26 ms | 0.42 / 0.41 ms |
+| 100,000 × 30 | 4.90 / 3.55 ms (2 threads) | 0.47 / 0.45 ms | 1.25 / 1.25 ms |
+| 1,000,000 × 30 | 21.42 / 17.07 ms (11 threads) | 3.76 / 3.71 ms | 11.40 / 11.37 ms |
+
+GPUs from other vendors remain untested.
 
 `ParticleField::step` computes the time-dependent gust once per step and shares it across particles. For 20,000 particles over 40 steps, median CPU time fell 7.5–8.9% at 1, 2 and 4 threads compared with computing the gust per particle (7 alternating runs per build and thread count). Elapsed times varied with host load.
 
@@ -322,7 +332,7 @@ Implement `render::Scene` to draw your own geometry, or pass a closure to `Parti
 
 `ComputeBackend::try_for_each_mut` dispatches host kernels over disjoint image rows or blocks of particle data. If several items fail, it returns the error with the lowest index at any thread count. `ParticleField::step_with` accepts a custom acceleration function, updates velocity before position and preserves the previous state if any update is non-finite. These closures run only on the CPU. GPU kernels are written in WGSL and start through `gpu::Gpu`.
 
-Override `Scene::prepare_frame` to build a `render::SceneFrame` once per validated render. Carry state for `cfg.time_sec()` in the frame so concurrent renders can use different times. The default calls the existing scene methods. The pole scene uses `sdf::CapsuleBatch` to test four wire segments of equal radius together. The shore uses `WaveField::at_time` to share swell directions and phase offsets across height and foam queries.
+Override `Scene::prepare_frame` to build a `render::SceneFrame` once per validated render. Carry state for `cfg.time_sec()` in the frame so concurrent renders can use different times. The default calls the existing scene methods. The pole scene uses `sdf::CapsuleBatch` to test four wire segments of equal radius together. The shore uses `WaveField::at_time` to share swell directions and phase offsets across height and foam queries. Override `SceneFrame::trace_batch` to trace neighboring rays together. The shore uses it to march four rays at a time in vector lanes.
 
 Use `sdf::SdfSample::union_bounded` to skip an expensive field when its lower bound is at least the current distance. Include motion and procedural displacement in the bound. If the bound can overestimate the distance, use `union`.
 
@@ -378,9 +388,8 @@ Use `angle()`, `water_level()` and `outflow()` for drawing. `poured()` counts th
 | `src/strand.rs` | `Fiber` presets and the solver `Strands` for threads and hair with pins, wind drag, SDF contact and friction |
 | `src/yarn.rs` | Private solver for stretch and bending along eight yarns, shared by cloth and strands |
 | `src/leaf.rs` | `Leaf` presets and the rigid-body solver `Leaves` for thin plates in wind, with SDF contact and friction |
-| `src/shishi_odoshi.rs` | `Tube` geometry, water balance, hinge dynamics, impacts and resonances |
+| `src/shishi_odoshi.rs` | `Tube` shapes and the solver `ShishiOdoshi` for a bamboo tube that fills, tips, empties and knocks on a stone, with water balance, hinge dynamics, impacts and resonances |
 | `src/film.rs` | `Liquid` presets and the solver `Film` for thin layers that run, drain and level on walls, floors and ceilings |
-| `src/shishi_odoshi.rs` | `Tube` shapes and the solver `ShishiOdoshi` for a bamboo tube that fills, tips, empties and knocks on a stone |
 | `src/subsurface.rs` | `Skin` pigments, the layered diffusion solver `Subsurface` and shading of translucent bodies |
 | `src/gpu.rs` | Feature `wgpu`: `Gpu` device selection with a bit check, `Kernel` launches, batched noise and particle steps |
 | `src/gpu/*.wgsl` | Exact arithmetic on `u32` or native `f32`, noise, the particle step and the frame around every kernel |
@@ -394,9 +403,8 @@ Use `angle()`, `water_level()` and `outflow()` for drawing. `poured()` counts th
 | `examples/cloth_drape.rs` | Drops four fabrics onto a ball, prints timings and state hashes, and writes OBJ meshes |
 | `examples/thread_curtain.rs` | Blows five kinds of fiber against a ball, prints timings and state hashes, and renders Beauty and Clay |
 | `examples/typhoon_leaves.rs` | Blows three kinds of leaves past a post, prints timings and state hashes, and renders Beauty and Clay |
-| `examples/shishi_odoshi.rs` | Renders the pouring tube and synthesizes the impacts from the same simulation |
+| `examples/shishi_odoshi.rs` | Fills a bamboo tube until it tips and knocks, prints the blows, timings and hashes, and from the same simulation synthesizes the knocks as a WAV and renders the pouring tube as Beauty and Clay |
 | `examples/skin_fingers.rs` | Renders four fingers of different skin in side light as Beauty and Clay |
-| `examples/shishi_odoshi.rs` | Fills a bamboo tube until it tips and knocks, prints the blows, timings and hashes, writes the knocks as a WAV, and renders Beauty and Clay |
 | `examples/shower_film.rs` | Pours water, mucus and shampoo down skin, prints timings and state hashes, and renders Beauty and Clay |
 | `examples/gpu_particles.rs` | Advances particles on the CPU and the GPU, prints timings and state hashes, and fails if they differ |
 | `scripts/qa_diagnostics.py` | OpenCV (`cv2`) quantitative QA & diagnostic map generator |
@@ -405,7 +413,7 @@ Use `angle()`, `water_level()` and `outflow()` for drawing. `poured()` counts th
 
 ### Core invariants
 
-1. **C1 · Geometry.** Call `SceneFrame::trace_primary` once per sample. `SceneFrame::shade_pair` shares the hit or miss. One sample uses the pixel center, four use a 2×2 grid, and all other counts use deterministic Halton offsets in bases 2 and 3.
+1. **C1 · Geometry.** Trace every sample once. `SceneFrame::trace_batch` takes consecutive samples of a row and by default calls `SceneFrame::trace_primary` for each. `SceneFrame::shade_pair` shares the hit or miss. One sample uses the pixel center, four use a 2×2 grid, and all other counts use deterministic Halton offsets in bases 2 and 3.
 2. **C2 · Clay.** `clay_to_u8` writes `[v, v, v]` after quantization and dithering. Every pixel must satisfy `R == G == B`.
 3. **C3 · Timeline.** `TimelineSchedule::is_clay_frame` selects one complete pass on each frame with no blending.
 4. **C4 · Highlights.** `tonemap_agx` applies a soft shoulder before sRGB encoding. `triangular_dither` reduces banding in gradients.

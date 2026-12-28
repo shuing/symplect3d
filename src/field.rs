@@ -1,11 +1,13 @@
 //! Composable physical field kernels inspired by NVIDIA Warp's modular design,
 //! implemented in strictly CUDA-independent Rust with SoA layouts.
 
-use glam::{Vec2, Vec3};
+use std::ops::{Mul, Sub};
+
+use glam::{Vec2, Vec3, Vec4};
 
 use crate::backend::{ComputeBackend, CpuRayonBackend};
 use crate::math::portable::{cos, sin};
-use crate::math::{fbm2, fbm3, smoothstep, Fbm3Memo, Fbm3Slots, Vec3SoA};
+use crate::math::{fbm2, fbm3, smoothstep, smoothstep4, Fbm3Batch, Fbm3Slots, Vec3SoA};
 
 /// Time-evolving 3D wind velocity field with synoptic drift and turbulent gusts.
 #[derive(Debug, Clone, Copy)]
@@ -123,32 +125,6 @@ impl Swell {
     }
 }
 
-/// The swell is cheap to evaluate. Defer the three octaves of ripple noise
-/// until we know that the water can affect the surface at this point.
-pub(crate) struct WaveHeight {
-    swell: f32,
-    amplitude: f32,
-    max_ripple: f32,
-    ripple_coord: Vec2,
-}
-
-impl WaveHeight {
-    const RIPPLE_SCALE: f32 = 0.35;
-    pub(crate) const RIPPLE_OCTAVES: usize = 3;
-
-    #[inline]
-    pub(crate) fn upper_bound(&self) -> f32 {
-        self.swell + self.max_ripple
-    }
-
-    /// Pass [fbm2] or an equivalent memo with [Self::RIPPLE_OCTAVES] octaves.
-    #[inline]
-    pub(crate) fn evaluate(&self, fbm: impl FnOnce(Vec2) -> f32) -> f32 {
-        let ripple = (fbm(self.ripple_coord) - 0.5) * self.amplitude * Self::RIPPLE_SCALE;
-        self.swell + ripple
-    }
-}
-
 impl WaveField {
     /// Prepare the swells and texture offsets once for many queries at `t` seconds.
     #[inline]
@@ -158,7 +134,7 @@ impl WaveField {
         let phase = t * self.speed * k;
         // Centered fBM lies in [-0.5, 0.5]. Allow for roundoff and multiply
         // in evaluation order, even when the amplitude is subnormal.
-        let max_ripple = 0.51 * self.amplitude.abs() * WaveHeight::RIPPLE_SCALE;
+        let max_ripple = 0.51 * self.amplitude.abs() * WaveFrame::RIPPLE_SCALE;
         WaveFrame {
             amplitude: self.amplitude,
             max_ripple,
@@ -198,11 +174,14 @@ impl WaveField {
 }
 
 impl WaveFrame {
+    const RIPPLE_SCALE: f32 = 0.35;
+    pub(crate) const RIPPLE_OCTAVES: usize = 3;
+
     /// Surface elevation at the frame time, with the same bits as [WaveField::height].
     #[inline]
     pub fn height(&self, xz: Vec2) -> f32 {
-        self.height_sample(xz)
-            .evaluate(|p| fbm2(p, WaveHeight::RIPPLE_OCTAVES as u32))
+        let coord = Vec2::from_array(self.ripple_coord(xz.to_array()));
+        self.swell(xz) + self.ripple(fbm2(coord, Self::RIPPLE_OCTAVES as u32))
     }
 
     /// No crest rises above this height at any point or time.
@@ -211,16 +190,37 @@ impl WaveFrame {
         self.max_height
     }
 
+    /// Elevation without ripples, which are far more expensive.
     #[inline]
-    pub(crate) fn height_sample(&self, xz: Vec2) -> WaveHeight {
-        let swell =
-            self.amplitude * (0.65 * self.primary.sine(xz) + 0.25 * self.secondary.sine(xz));
-        WaveHeight {
-            swell,
-            amplitude: self.amplitude,
-            max_ripple: self.max_ripple,
-            ripple_coord: xz * 1.4 - self.ripple_offset,
-        }
+    pub(crate) fn swell(&self, xz: Vec2) -> f32 {
+        self.amplitude * (0.65 * self.primary.sine(xz) + 0.25 * self.secondary.sine(xz))
+    }
+
+    /// Ripples never exceed this height above or below the swell.
+    #[inline]
+    pub(crate) fn max_ripple(&self) -> f32 {
+        self.max_ripple
+    }
+
+    /// Where to sample the noise of the ripples, for one point or four in lanes.
+    #[inline]
+    pub(crate) fn ripple_coord<V>(&self, [x, z]: [V; 2]) -> [V; 2]
+    where
+        V: Mul<f32, Output = V> + Sub<f32, Output = V>,
+    {
+        [
+            x * 1.4 - self.ripple_offset.x,
+            z * 1.4 - self.ripple_offset.y,
+        ]
+    }
+
+    /// Ripple height from [fbm2] with [Self::RIPPLE_OCTAVES] octaves at [Self::ripple_coord].
+    #[inline]
+    pub(crate) fn ripple<V>(&self, noise: V) -> V
+    where
+        V: Mul<f32, Output = V> + Sub<f32, Output = V>,
+    {
+        (noise - 0.5) * self.amplitude * Self::RIPPLE_SCALE
     }
 
     /// Foam intensity at the frame time, with the same bits as [WaveField::foam].
@@ -241,34 +241,74 @@ pub struct CloudField {
     pub density_scale: f32,
 }
 
-/// Lattice cells around the last sample of a [CloudField]. Keep one memo for each series
-/// of neighbouring points, such as one step of the march along adjacent rays.
+/// Lattice cells around the last four samples of a [CloudField]. Keep one memo for each
+/// series of neighbouring points, such as the same four steps of the march along adjacent
+/// rays.
 pub(crate) struct CloudMemo {
-    body: Fbm3Memo<4>,
-    detail: Fbm3Memo<2>,
+    body: Fbm3Batch<4>,
+    detail: Fbm3Batch<2>,
 }
 
 impl CloudMemo {
     pub(crate) const fn new() -> Self {
         Self {
-            body: Fbm3Memo::new(),
-            detail: Fbm3Memo::new(),
+            body: Fbm3Batch::new(),
+            detail: Fbm3Batch::new(),
         }
     }
 }
 
 impl CloudField {
+    /// Leaves room for rounding where a bound shows that the density is zero.
+    const HEADROOM: f32 = 1e-4;
+
     /// Evaluates cloud optical density at world position p and time t.
     #[inline]
     pub fn density(&self, p: Vec3, wind: &WindField, t: f32) -> f32 {
         self.density_from(p, wind, t, |q| fbm3(q, 4), |q| fbm3(q, 2))
     }
 
-    /// Returns the bits of [Self::density] for any query order.
+    /// Returns the bits of [Self::density] at four points for any query order. Takes their
+    /// X, Y and Z coordinates.
+    // This repeats the operations of density_from in vector lanes. Change both.
     #[inline]
-    pub(crate) fn density_near(&self, p: Vec3, wind: &WindField, t: f32, memo: &CloudMemo) -> f32 {
-        let CloudMemo { body, detail } = memo;
-        self.density_from(p, wind, t, |q| body.sample(q), |q| detail.sample(q))
+    pub(crate) fn density_near(
+        &self,
+        [x, y, z]: [Vec4; 3],
+        wind: &WindField,
+        t: f32,
+        memo: &mut CloudMemo,
+    ) -> Vec4 {
+        // Outside the layer the profile is far below any threshold.
+        let (above, below) = (y - self.base_altitude, y - self.top_altitude);
+        let inside = above.cmpgt(Vec4::ZERO) & below.cmplt(Vec4::ZERO);
+        let h = above / (self.top_altitude - self.base_altitude);
+        let height_profile = smoothstep4(0.0, 0.18, h) * (1.0 - smoothstep4(0.62, 1.0, h));
+        let height_profile = Vec4::select(inside, height_profile, Vec4::NEG_INFINITY);
+        // Skip each noise term only if it cannot lift any of the four densities.
+        const EMPTY: Vec4 = Vec4::splat(-CloudField::HEADROOM);
+        let threshold = 1.0 - self.coverage;
+        if (height_profile - threshold).cmplt(EMPTY).all() {
+            return Vec4::ZERO;
+        }
+        let advect = wind.base_velocity * (t * 0.65);
+        let q = [
+            (x - advect.x) * 0.018,
+            (y - advect.y) * 0.018,
+            (z - advect.z) * 0.018,
+        ];
+        let body = memo.body.sample(q) * height_profile - threshold;
+        if body.cmplt(EMPTY).all() {
+            return Vec4::ZERO;
+        }
+        let [x, y, z] = q;
+        let q = [x * 2.7 + 0.0, y * 2.7 + t * 0.03, z * 2.7 + 0.0];
+        let raw = body - 0.18 * (1.0 - memo.detail.sample(q));
+        // Vector minimums handle NaN differently on each CPU. This is f32::min.
+        const LIMIT: Vec4 = Vec4::splat(1.5);
+        let density = raw * self.density_scale.max(0.0);
+        let density = Vec4::select(density.cmplt(LIMIT), density, LIMIT);
+        Vec4::select(raw.cmpgt(Vec4::ZERO), density, Vec4::ZERO)
     }
 
     /// Fix the time in seconds for many points along neighbouring rays. This gives the
@@ -303,16 +343,15 @@ impl CloudField {
         let h = (p.y - self.base_altitude) / (self.top_altitude - self.base_altitude);
         let height_profile = smoothstep(0.0, 0.18, h) * (1.0 - smoothstep(0.62, 1.0, h));
         // Both noise terms lie in [0, 1]. Skip each one that cannot lift the
-        // density above zero, leaving headroom for rounding.
-        const HEADROOM: f32 = 1e-4;
+        // density above zero.
         let threshold = 1.0 - self.coverage;
-        if height_profile - threshold < -HEADROOM {
+        if height_profile - threshold < -Self::HEADROOM {
             return 0.0;
         }
         let advect = wind.base_velocity * (t * 0.65);
         let q = (p - advect) * 0.018;
         let body = body_noise(q) * height_profile - threshold;
-        if body < -HEADROOM {
+        if body < -Self::HEADROOM {
             return 0.0;
         }
         let detail = detail_noise(q * 2.7 + Vec3::new(0.0, t * 0.03, 0.0));
@@ -575,33 +614,46 @@ mod tests {
         };
         let (mut empty, mut filled) = (0, 0);
         // Shared by every cloud and time, like the memos of a render worker.
-        let memo = CloudMemo::new();
-        for coverage in [-0.2, 0.0, 0.38, 0.62, 1.0, 1.3, f32::NAN] {
+        let mut memo = CloudMemo::new();
+        let coverages = [-0.2, 0.0, 0.38, 0.62, 1.0, 1.3, f32::NAN].map(|c| (c, 0.32));
+        // These scales saturate the cloud or remove it.
+        let scales = [f32::INFINITY, f32::NAN, -1.0].map(|scale| (0.62, scale));
+        for (coverage, density_scale) in coverages.into_iter().chain(scales) {
             let cloud = CloudField {
                 base_altitude: 22.0,
                 top_altitude: 58.0,
                 coverage,
-                density_scale: 0.32,
+                density_scale,
             };
-            for i in 0..4000 {
-                let s = i as f32;
-                let p = Vec3::new(s * 1.7 - 3000.0, 22.0 + s * 0.009, s * -0.9);
-                let t = s * 0.01;
-                // Evaluate every octave, as before culling.
+            // Evaluate every octave, as before culling.
+            let plain = |p: Vec3, t: f32| {
                 let h = (p.y - 22.0) / 36.0;
                 let profile = smoothstep(0.0, 0.18, h) * (1.0 - smoothstep(0.62, 1.0, h));
                 let q = (p - wind.base_velocity * (t * 0.65)) * 0.018;
                 let detail = fbm3(q * 2.7 + Vec3::new(0.0, t * 0.03, 0.0), 2);
                 let raw = fbm3(q, 4) * profile - (1.0 - coverage) - 0.18 * (1.0 - detail);
-                let expected = if h > 0.0 && h < 1.0 {
-                    (raw.max(0.0) * 0.32).min(1.5)
+                if h > 0.0 && h < 1.0 && raw > 0.0 {
+                    (raw * density_scale.max(0.0)).min(1.5)
                 } else {
                     0.0
-                };
+                }
+            };
+            for i in 0..4000 {
+                let s = i as f32;
+                let p = Vec3::new(s * 1.7 - 3000.0, 22.0 + s * 0.009, s * -0.9);
+                let t = s * 0.01;
+                let expected = plain(p, t);
                 let actual = cloud.density(p, &wind, t);
                 assert_eq!(actual.to_bits(), expected.to_bits(), "{p}, {coverage}");
-                let near = cloud.density_near(p, &wind, t, &memo);
-                assert_eq!(near.to_bits(), expected.to_bits(), "{p}, {coverage}");
+                // Lanes at other heights, some outside the layer, and one odd point.
+                let mut odd = p;
+                let value = [22.0, 58.0, 40.0, f32::NAN, f32::INFINITY][i % 5];
+                odd[if i % 5 < 3 { 1 } else { i % 3 }] = value;
+                let lanes = [p + Vec3::Y * 9.0, p, odd, p - Vec3::Y * 9.0];
+                let points = [0, 1, 2].map(|axis| Vec4::from_array(lanes.map(|p| p[axis])));
+                let near = cloud.density_near(points, &wind, t, &mut memo).to_array();
+                let every = lanes.map(|p| plain(p, t));
+                assert_eq!(near.map(f32::to_bits), every.map(f32::to_bits), "{lanes:?}");
                 let shared = cloud.at_time(&wind, t)(p);
                 assert_eq!(shared.to_bits(), expected.to_bits(), "{p}, {coverage}");
                 if actual > 0.0 {
@@ -650,7 +702,7 @@ mod tests {
                     let foam = (crest * smoothstep(0.42, 0.78, noise)).clamp(0.0, 1.0);
                     assert_eq!(waves.height(xz).to_bits(), (swell + ripple).to_bits());
                     assert_eq!(waves.foam(xz).to_bits(), foam.to_bits());
-                    assert!(swell + ripple <= waves.height_sample(xz).upper_bound());
+                    assert!(swell + ripple <= waves.swell(xz) + waves.max_ripple());
                     assert!((swell + ripple).abs() <= waves.max_height());
                 }
             }

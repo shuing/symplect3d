@@ -1,6 +1,6 @@
 [English](README.md) | [日本語](README.ja.md) | [简体中文](README.zh-CN.md)
 
-# symplect3d (v0.1.2)
+# symplect3d (v0.1.3)
 
 > **Mathematics as Truth. Motion as Art.**
 > **symplect3d** 是一套独立于 CUDA 的 Rust 库和命令行工具，用于构建程序化 3D 场景、同步渲染 Beauty 与 Clay，并合成自然环境音。
@@ -24,7 +24,7 @@
 | Rust / Cargo | `rustc 1.85.1` / `cargo 1.85.1` |
 | FFmpeg / FFprobe | `ffmpeg 7.1.6` / `ffprobe 7.1.6` |
 | Python / OpenCV / NumPy | `Python 3.13.5` / `OpenCV 5.1.0` (`opencv-python-headless 5.1.0.95`) / `NumPy 2.5.5` |
-| `CARGO_BUILD_JOBS=2 cargo test` | **186 passed, 0 failed** · 136 项库测试 + 29 项集成测试 + 1 项示例测试 + 20 项文档测试 · 编译警告 0 项 |
+| `CARGO_BUILD_JOBS=2 cargo test` | **189 passed, 0 failed** · 137 项库测试 + 31 项集成测试 + 1 项示例测试 + 20 项文档测试 · 编译警告 0 项 |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` (Clippy, rustdoc) |
 | `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py` | **11 passed, 0 failed** |
 | `cargo test --features wgpu --test gpu` | **11 passed, 0 failed** · 在 lavapipe 和 llvmpipe 上运行，未测试真实 GPU |
@@ -50,7 +50,9 @@
 
 冒烟渲染的设置与下一节相同。下一节表中的各项 QA 数值在这台 Mac 上全部相同，包括两个场景的 `geometry_hash`。四个 PNG 文件与 Linux 上生成的文件逐字节一致。测量期间，这台 Mac 上还有其他任务在运行。
 
-尚未在 Linux ARM64、Intel Mac 或 Windows 上验证。
+此后的改动让两个场景都变快了。在 v0.1.2 的基础上，海岸场景改为每次同时追踪四条光线，云的密度改为每次同时计算四步。同样的冒烟渲染中，`sunset_pole_clouds` 的渲染耗时为 `67.0 ms`、CPU 时间为 `120.0 ms`，`snow_shore_macro` 的渲染耗时为 `153.1 ms`、CPU 时间为 `270.0 ms`（2 个线程，10 次的中位数，期间有其他任务运行）。
+
+Windows（x86-64）仅在 GitHub Actions 上运行过自动测试。尚未在 Linux ARM64 或 Intel Mac 上验证。
 
 在任一平台运行 `cargo test --lib portable`，即可检查正弦、指数和幂函数返回的比特是否与本机相同。
 
@@ -247,7 +249,15 @@ WGPU_BACKEND=vulkan LP_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
 | lavapipe (Vulkan) | 3.79 ms | 13.43 ms |
 | llvmpipe (OpenGL) | 3.51 ms | 13.53 ms |
 
-两种驱动均在 CPU 上运行。它们本身都不会融合或重排运算，因此相应的防护措施尚未得到验证。真实 GPU 的性能也尚未验证。 使用先前仅整数运算的内核时，Apple M3 Pro 通过 Metal 也得到相同的哈希。其每步耗时的中位数为 GPU 0.49 ms（含数据传输）、CPU 单线程 3.35 ms（各 10 次，期间有其他任务在运行）。
+两种驱动均在 CPU 上运行，本身都不会融合或重排运算。Apple M3 Pro 的 GPU 通过 Metal 运行时，这两种情况都会发生：直接用 WGSL 运算符编写的 `a * b + c` 在 50,000 组输入中有 8,703 组与 CPU 不同，且每次都等于融合乘加的结果。改用 `gpu::NATIVE` 的运算后，所有结果都与 CPU 一致。该示例在两种运算方式下也都与 CPU 逐位一致，每步耗时如下（含数据传输，10 次的中位数 / 最小值，期间有其他任务在运行）：
+
+| 粒子数 × 步数 | CPU | 原生 `f32` | 仅整数运算 |
+| --- | --- | --- | --- |
+| 20,000 × 20 | 2.37 / 1.41 ms（1 个线程） | 0.27 / 0.26 ms | 0.42 / 0.41 ms |
+| 100,000 × 30 | 4.90 / 3.55 ms（2 个线程） | 0.47 / 0.45 ms | 1.25 / 1.25 ms |
+| 1,000,000 × 30 | 21.42 / 17.07 ms（11 个线程） | 3.76 / 3.71 ms | 11.40 / 11.37 ms |
+
+其他厂商的 GPU 尚未验证。
 
 `ParticleField::step` 每步只计算一次随时间变化的阵风分量，供所有粒子共享。将 20,000 个粒子推进 40 步时，与逐粒子计算相比，1、2、4 个线程下的 CPU 时间中位数降低了 7.5%～8.9%（每种线程数交替运行两个版本，各 7 次）。实际耗时随主机负载波动。
 
@@ -322,7 +332,7 @@ fn main() -> std::io::Result<()> {
 
 `ComputeBackend::try_for_each_mut` 在互不重叠的图像行或粒子数据块上调度 CPU 内核。如果有多项失败，无论线程数是多少，都会返回索引最小的错误。`ParticleField::step_with` 接受自定义加速度函数，先更新速度再更新位置。任何更新出现非有限值时都会保留原状态。这些闭包只在 CPU 上运行。GPU 内核用 WGSL 编写，并通过 `gpu::Gpu` 启动。
 
-重写 `Scene::prepare_frame` 后，每次渲染在配置验证通过后只构建一次 `render::SceneFrame`。将 `cfg.time_sec()` 对应的状态保存在帧中，即可并发渲染同一场景的不同时间点。默认实现调用原有的场景方法。电线杆场景用 `sdf::CapsuleBatch` 同时计算四段半径相同的电线的距离。海岸场景通过 `WaveField::at_time` 预先计算涌浪方向和相位偏移，在查询波高和泡沫时复用。
+重写 `Scene::prepare_frame` 后，每次渲染在配置验证通过后只构建一次 `render::SceneFrame`。将 `cfg.time_sec()` 对应的状态保存在帧中，即可并发渲染同一场景的不同时间点。默认实现调用原有的场景方法。电线杆场景用 `sdf::CapsuleBatch` 同时计算四段半径相同的电线的距离。海岸场景通过 `WaveField::at_time` 预先计算涌浪方向和相位偏移，在查询波高和泡沫时复用。重写 `SceneFrame::trace_batch` 可一并追踪相邻光线。海岸场景用它以向量运算每次同时追踪四条光线。
 
 使用 `sdf::SdfSample::union_bounded` 时，如果距离下界大于或等于当前距离，就会跳过开销较大的场求值。计算下界时要考虑运动和程序化位移。如果下界可能超过实际距离，请使用 `union`。
 
@@ -378,9 +388,8 @@ fn main() -> std::io::Result<()> {
 | `src/strand.rs` | 纤维预设 `Fiber` 与线绳和头发的求解器 `Strands`（固定点、风阻、SDF 接触与摩擦） |
 | `src/yarn.rs` | 每次求解 8 根纱线拉伸和弯曲的私有求解器，由布料和线绳共用 |
 | `src/leaf.rs` | 叶片预设 `Leaf` 与风中薄板的刚体求解器 `Leaves`（SDF 接触与摩擦） |
-| `src/shishi_odoshi.rs` | 竹筒 `Tube` 的几何形状、水量平衡、绕支点的运动、碰撞与共振 |
+| `src/shishi_odoshi.rs` | 形状预设 `Tube` 与求解器 `ShishiOdoshi`，模拟竹筒蓄水、倾倒、排空并敲击石头的过程（水量平衡、绕支点的运动、碰撞与共振） |
 | `src/film.rs` | 液体预设 `Liquid` 与薄层求解器 `Film`，用于在墙面、地面和天花板上流动、排液和变平的液膜 |
-| `src/shishi_odoshi.rs` | 形状预设 `Tube` 与求解器 `ShishiOdoshi`，模拟竹筒蓄水、倾倒、排空并敲击石头的过程 |
 | `src/subsurface.rs` | 皮肤色素 `Skin`、多层扩散求解器 `Subsurface` 与半透明物体着色 |
 | `src/gpu.rs` | 特性 `wgpu`：带逐位核对的 GPU 选择 `Gpu`、内核 `Kernel` 的运行、批量噪声和粒子更新 |
 | `src/gpu/*.wgsl` | 基于 `u32` 或原生 `f32` 的精确运算、噪声、粒子更新，以及每个内核共用的框架 |
@@ -394,9 +403,8 @@ fn main() -> std::io::Result<()> {
 | `examples/cloth_drape.rs` | 让四种布料落到球上，输出耗时与状态哈希，并写出 OBJ 网格 |
 | `examples/thread_curtain.rs` | 把五种纤维吹向一个球，输出耗时与状态哈希，并渲染为 Beauty 和 Clay |
 | `examples/typhoon_leaves.rs` | 让三种叶子飞过柱子，输出耗时与状态哈希，并渲染为 Beauty 和 Clay |
-| `examples/shishi_odoshi.rs` | 用同一次模拟的结果渲染竹筒倒水的画面并合成敲击声 |
+| `examples/shishi_odoshi.rs` | 向竹筒注水直到它倾倒并敲击石头，输出敲击、耗时与哈希，并用同一次模拟的结果合成敲击声写成 WAV，把竹筒倒水的画面渲染为 Beauty 和 Clay |
 | `examples/skin_fingers.rs` | 在侧光下将四根不同肤色的手指渲染为 Beauty 和 Clay |
-| `examples/shishi_odoshi.rs` | 向竹筒注水直到它倾倒并敲击石头，输出敲击、耗时与哈希，把敲击声写成 WAV，并渲染为 Beauty 和 Clay |
 | `examples/shower_film.rs` | 把水、黏液和洗发水浇到皮肤上，输出耗时与状态哈希，并渲染为 Beauty 和 Clay |
 | `examples/gpu_particles.rs` | 分别在 CPU 和 GPU 上推进粒子，输出耗时与状态哈希，结果不同则失败 |
 | `scripts/qa_diagnostics.py` | OpenCV（`cv2`）定量质检与诊断图生成工具 |
@@ -405,7 +413,7 @@ fn main() -> std::io::Result<()> {
 
 ### 核心不变量
 
-1. **C1 · 几何**　每个采样点只调用一次 `SceneFrame::trace_primary`，由 `SceneFrame::shade_pair` 共享求交结果。单次采样使用像素中心，4 次采样使用 2×2 网格，其余采样数使用以 2 和 3 为底的确定性 Halton 序列。
+1. **C1 · 几何**　每个采样点只求交一次。`SceneFrame::trace_batch` 接收同一行中连续的采样点，默认对每个采样点调用 `SceneFrame::trace_primary`。求交结果由 `SceneFrame::shade_pair` 共享。单次采样使用像素中心，4 次采样使用 2×2 网格，其余采样数使用以 2 和 3 为底的确定性 Halton 序列。
 2. **C2 · Clay**　`clay_to_u8` 在抖动和量化后写入 `[v, v, v]`，确保每个像素都满足 `R == G == B`。
 3. **C3 · 时间轴**　`TimelineSchedule::is_clay_frame` 每帧选择一个完整通道，切换时不混合。
 4. **C4 · 高光**　`tonemap_agx` 在 sRGB 编码前平滑压缩高光，`triangular_dither` 减少渐变色带。

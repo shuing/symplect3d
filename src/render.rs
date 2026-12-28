@@ -178,10 +178,19 @@ impl RenderConfig {
 
 /// Geometry and shading at a single instant, shared by all rows of a render.
 /// A frame can borrow its [Scene] and own computed state such as displaced vertices.
-/// Both methods must give the same results regardless of ray order.
+/// The results must not depend on the order of the rays or on how they are batched.
 pub trait SceneFrame: Sync {
     /// Intersect one primary ray.
     fn trace_primary(&self, ray: &Ray) -> Option<Hit>;
+
+    /// Intersect consecutive samples of a row and write the hit of `rays[i]` to `hits[i]`.
+    /// The renderer calls this once for every sample. It passes slices of equal length, with
+    /// `hits` full of misses. Override it to share work between neighboring rays.
+    fn trace_batch(&self, rays: &[Ray], hits: &mut [Option<Hit>]) {
+        for (ray, hit) in rays.iter().zip(hits) {
+            *hit = self.trace_primary(ray);
+        }
+    }
 
     /// Shade the same hit or miss for Beauty and Clay.
     fn shade_pair(&self, ray: &Ray, hit: Option<&Hit>) -> (Vec3, f32);
@@ -273,6 +282,10 @@ pub fn render_dual<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
     try_render_dual(scene, backend, cfg).expect("dual render failed")
 }
 
+/// Consecutive samples of a row to trace before shading them. Neighbors can share more
+/// work in longer batches, but rays and hits should stay in the first-level cache.
+const BATCH: usize = 64;
+
 /// Validates the configuration and renders directly into disjoint output rows.
 /// Each primary ray is traced exactly once, including misses and multisampling.
 pub fn try_render_dual<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
@@ -300,20 +313,32 @@ pub fn try_render_dual<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
         .collect();
     backend.try_for_each_mut(&mut rows, |y, ((beauty_row, clay_row), geo_row)| {
         let py = y as u32;
+        let mut samples = (0..cfg.width).flat_map(|px| offsets.iter().map(move |&s| (px, s)));
+        let mut rays = Vec::with_capacity(BATCH);
+        let mut hits = [None; BATCH];
+        let mut next = 0;
         for (x, geo) in geo_row.iter_mut().enumerate() {
             let px = x as u32;
             // A long run of bright, finite f32 samples must not overflow the average.
             let mut beauty_acc = DVec3::ZERO;
             let mut clay_acc = 0.0f64;
-            for (s, &jitter) in offsets.iter().enumerate() {
-                let ray = cam.ray(px, py, cfg.width, cfg.height, jitter);
-                if !ray.origin.is_finite() || !ray.dir.is_finite() {
-                    return Err(io::Error::new(
-                        ErrorKind::InvalidData,
-                        "non-finite camera ray",
-                    ));
+            for s in 0..offsets.len() {
+                if next == rays.len() {
+                    let batch = samples.by_ref().take(BATCH);
+                    rays.clear();
+                    rays.extend(batch.map(|(px, s)| cam.ray(px, py, cfg.width, cfg.height, s)));
+                    if !rays.iter().all(Ray::is_finite) {
+                        return Err(io::Error::new(
+                            ErrorKind::InvalidData,
+                            "non-finite camera ray",
+                        ));
+                    }
+                    hits.fill(None);
+                    frame.trace_batch(&rays, &mut hits[..rays.len()]);
+                    next = 0;
                 }
-                let hit = frame.trace_primary(&ray);
+                let (ray, hit) = (rays[next], hits[next]);
+                next += 1;
                 if let Some(h) = hit {
                     if !h.t.is_finite()
                         || h.t < 0.0
@@ -397,17 +422,31 @@ pub fn try_compose_split(beauty: &ImageBuffer, clay: &ImageBuffer) -> io::Result
 
 /// Deterministic 64-bit FNV-1a hash over the shared primary geometry buffer.
 pub fn hash_geometry(geo: &[PixelGeometry]) -> u64 {
+    // A zero byte only multiplies the hash, so a byte and the zeros after it need one
+    // multiplication by a power of the prime.
+    const PRIME: u64 = 0x100000001b3;
+    const PRIME_2: u64 = PRIME.wrapping_pow(2);
+    const PRIME_6: u64 = PRIME.wrapping_pow(6);
     let mut h: u64 = 0xcbf29ce484222325;
+    let mut add = |byte: u8, factor: u64| h = (h ^ u64::from(byte)).wrapping_mul(factor);
     for g in geo {
-        for b in g.surface_id.to_le_bytes() {
-            h ^= b as u64;
-            h = h.wrapping_mul(0x100000001b3);
-        }
         // Quantize depth to 0.1 mm for deterministic hash
         let q = (g.depth * 10_000.0).round() as u32;
-        for b in q.to_le_bytes() {
-            h ^= b as u64;
-            h = h.wrapping_mul(0x100000001b3);
+        match (g.surface_id.to_le_bytes(), q.to_le_bytes()) {
+            // Background.
+            ([0, 0], [0, 0, 0, 0]) => add(0, PRIME_6),
+            // A surface with an ID below 256 within 1.6 km.
+            ([id, 0], [a, b, c, 0]) => {
+                add(id, PRIME_2);
+                add(a, PRIME);
+                add(b, PRIME);
+                add(c, PRIME_2);
+            }
+            (id, depth) => {
+                for byte in id.into_iter().chain(depth) {
+                    add(byte, PRIME);
+                }
+            }
         }
     }
     h
@@ -465,6 +504,29 @@ mod tests {
         assert_eq!(hash(3, 1.0), hash(3, 1.00001));
         assert_ne!(hash(3, 1.0), hash(3, 1.0001));
         assert_ne!(hash(3, 1.0), hash(2, 1.0));
+
+        // The shortcuts for zero bytes keep the plain FNV-1a hash of every byte.
+        let plain = |geometry: &[PixelGeometry]| {
+            let bytes = geometry.iter().flat_map(|g| {
+                let [a, b] = g.surface_id.to_le_bytes();
+                let [c, d, e, f] = ((g.depth * 10_000.0).round() as u32).to_le_bytes();
+                [a, b, c, d, e, f]
+            });
+            bytes.fold(0xcbf29ce484222325, |h: u64, byte| {
+                (h ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+            })
+        };
+        let mut geometry = Vec::new();
+        for surface_id in [0, 1, 255, 256, 0xff00, u16::MAX] {
+            // These depths have zeros in every byte and on both sides of 2^24 steps.
+            for depth in [0.0, 1e-4, 0.0256, 6.5536, 1677.7, 1677.8, 3e5, f32::NAN] {
+                let pixel = PixelGeometry { surface_id, depth };
+                assert_eq!(hash_geometry(&[pixel]), plain(&[pixel]), "{pixel:?}");
+                geometry.push(pixel);
+            }
+        }
+        assert_eq!(hash_geometry(&geometry), plain(&geometry));
+        assert_eq!(hash_geometry(&[]), plain(&[]));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 [English](README.md) | [日本語](README.ja.md) | [简体中文](README.zh-CN.md)
 
-# symplect3d (v0.1.2)
+# symplect3d (v0.1.3)
 
 > **Mathematics as Truth. Motion as Art.**
 > **symplect3d** は、プロシージャル 3D シーンの構築、Beauty と Clay の同時レンダリング、自然環境音の合成を行う CUDA 非依存の Rust ライブラリと CLI です。
@@ -24,7 +24,7 @@
 | Rust / Cargo | `rustc 1.85.1` / `cargo 1.85.1` |
 | FFmpeg / FFprobe | `ffmpeg 7.1.6` / `ffprobe 7.1.6` |
 | Python / OpenCV / NumPy | `Python 3.13.5` / `OpenCV 5.1.0` (`opencv-python-headless 5.1.0.95`) / `NumPy 2.5.5` |
-| `CARGO_BUILD_JOBS=2 cargo test` | **186 passed, 0 failed** · ライブラリテスト 136 件 + 統合テスト 29 件 + サンプルのテスト 1 件 + ドキュメントテスト 20 件 · コンパイル警告 0 件 |
+| `CARGO_BUILD_JOBS=2 cargo test` | **189 passed, 0 failed** · ライブラリテスト 137 件 + 統合テスト 31 件 + サンプルのテスト 1 件 + ドキュメントテスト 20 件 · コンパイル警告 0 件 |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` (Clippy, rustdoc) |
 | `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py` | **11 passed, 0 failed** |
 | `cargo test --features wgpu --test gpu` | **11 passed, 0 failed** · lavapipe と llvmpipe で実行、実機の GPU は未検証 |
@@ -50,7 +50,9 @@
 
 スモークレンダリングの条件は次の節と同じです。次の節の表にある QA の値は、両シーンの `geometry_hash` を含め、この Mac でもすべて同じでした。4 枚の PNG は Linux の出力とバイト単位で一致しました。計測中は、この Mac で他の処理も動いていました。
 
-Linux ARM64、Intel Mac、Windows は未検証です。
+その後の変更で、両シーンとも速くなりました。v0.1.2 に、海岸のシーンで 4 本ずつレイを追跡する変更と、雲の密度を 4 段ずつまとめて計算する変更を加えた版では、同じスモークレンダリングが `sunset_pole_clouds` でレンダリング時間 `67.0 ms`、CPU 時間 `120.0 ms`、`snow_shore_macro` でレンダリング時間 `153.1 ms`、CPU 時間 `270.0 ms` でした（2 スレッド、10 回の中央値、他の処理も動作中）。
+
+Windows（x86-64）では、GitHub Actions の自動テストだけを実行しています。Linux ARM64 と Intel Mac は未検証です。
 
 どの環境でも `cargo test --lib portable` を実行すると、正弦、指数関数、べき乗がこのホストと同じビットを返すか確認できます。
 
@@ -247,7 +249,15 @@ WGPU_BACKEND=vulkan LP_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
 | lavapipe (Vulkan) | 3.79 ms | 13.43 ms |
 | llvmpipe (OpenGL) | 3.51 ms | 13.53 ms |
 
-両ドライバとも CPU 上で動作します。どちらのドライバも自ら演算を融合したり並べ替えたりはしないため、それを防ぐ仕組みの効果は未検証です。実機の GPU での性能も未検証です。 以前の整数演算のみのカーネルでは、Apple M3 Pro の Metal でも同じハッシュになりました。1 ステップあたりの中央値は、GPU が転送を含めて 0.49 ms、CPU の 1 スレッドが 3.35 ms でした（各 10 回、他の処理も動作中）。
+両ドライバとも CPU 上で動作し、自ら演算を融合したり並べ替えたりはしません。Apple M3 Pro の GPU では、Metal でその両方が起こります。WGSL の演算子だけで書いた `a * b + c` は、50,000 組の入力のうち 8,703 組で CPU と異なり、いずれも積和を融合した演算の結果と一致しました。`gpu::NATIVE` の演算では、すべての組が CPU と一致しました。この例の結果も、どちらの演算方式でも CPU とビット単位で一致しました。1 ステップあたりの時間は次のとおりです（転送を含む。10 回の中央値 / 最小値、他の処理も動作中）。
+
+| 粒子数 × ステップ数 | CPU | ネイティブの `f32` | 整数演算のみ |
+| --- | --- | --- | --- |
+| 20,000 × 20 | 2.37 / 1.41 ms（1 スレッド） | 0.27 / 0.26 ms | 0.42 / 0.41 ms |
+| 100,000 × 30 | 4.90 / 3.55 ms（2 スレッド） | 0.47 / 0.45 ms | 1.25 / 1.25 ms |
+| 1,000,000 × 30 | 21.42 / 17.07 ms（11 スレッド） | 3.76 / 3.71 ms | 11.40 / 11.37 ms |
+
+他社の GPU は未検証です。
 
 `ParticleField::step` は時刻で決まる突風の成分を 1 ステップに 1 回だけ計算し、全粒子で共有します。20,000 粒子を 40 ステップ進めたとき、粒子ごとに計算する場合と比べて、1、2、4 スレッドで CPU 時間の中央値が 7.5～8.9% 減りました（各スレッド数で両ビルドを交互に 7 回ずつ実行）。経過時間はホストの負荷によってばらつきます。
 
@@ -322,7 +332,7 @@ fn main() -> std::io::Result<()> {
 
 `ComputeBackend::try_for_each_mut` は互いに重ならない画像の行や粒子データのブロック単位で CPU カーネルを実行します。複数の要素が失敗した場合は、スレッド数にかかわらず、最も小さいインデックスのエラーを返します。`ParticleField::step_with` は任意の加速度関数を受け取り、速度を更新してから位置を計算します。更新値に非有限値があれば元の状態を保持します。これらのクロージャは CPU でのみ動作します。GPU 用のカーネルは WGSL で書き、`gpu::Gpu` から実行します。
 
-`Scene::prepare_frame` を実装すると、設定の検証後に描画ごとに 1 回だけ `render::SceneFrame` を構築できます。異なる時刻の描画を並行して実行できるよう、`cfg.time_sec()` に対応する状態はフレームに持たせます。既定では従来のシーンのメソッドを呼びます。電柱のシーンは `sdf::CapsuleBatch` で半径の等しい電線の 4 区間をまとめて評価します。海岸のシーンは `WaveField::at_time` で波の向きと位相のずれを求め、波高と泡の計算に使い回します。
+`Scene::prepare_frame` を実装すると、設定の検証後に描画ごとに 1 回だけ `render::SceneFrame` を構築できます。異なる時刻の描画を並行して実行できるよう、`cfg.time_sec()` に対応する状態はフレームに持たせます。既定では従来のシーンのメソッドを呼びます。電柱のシーンは `sdf::CapsuleBatch` で半径の等しい電線の 4 区間をまとめて評価します。海岸のシーンは `WaveField::at_time` で波の向きと位相のずれを求め、波高と泡の計算に使い回します。隣り合うレイをまとめて追跡するには `SceneFrame::trace_batch` を実装します。海岸のシーンはこれを使い、4 本ずつベクトル演算で追跡します。
 
 `sdf::SdfSample::union_bounded` は、距離の下限が現在の距離以上なら、計算コストの高いフィールドの評価を省きます。下限には動きとプロシージャルな変位を含めます。下限が実際の距離を超える可能性があれば `union` を使います。
 
@@ -378,9 +388,8 @@ fn main() -> std::io::Result<()> {
 | `src/strand.rs` | 繊維のプリセット `Fiber` と、糸や髪の毛のソルバー `Strands`（固定点、風の抗力、SDF との接触と摩擦） |
 | `src/yarn.rs` | 糸 8 本ずつの伸びと曲げを解く非公開のソルバー。布と糸で共用 |
 | `src/leaf.rs` | 葉のプリセット `Leaf` と、風の中の薄い板を扱う剛体ソルバー `Leaves`（SDF との接触と摩擦） |
-| `src/shishi_odoshi.rs` | 竹筒 `Tube` の形状、水の収支、支点まわりの運動、衝突と共鳴 |
+| `src/shishi_odoshi.rs` | 形状のプリセット `Tube` と、水がたまって傾き、空になって石を打つ竹筒のソルバー `ShishiOdoshi`（水の収支、支点まわりの運動、衝突と共鳴） |
 | `src/film.rs` | 液体のプリセット `Liquid` と、壁、床、天井を流れて平らになる薄い層のソルバー `Film` |
-| `src/shishi_odoshi.rs` | 形状のプリセット `Tube` と、水がたまって傾き、空になって石を打つ竹筒のソルバー `ShishiOdoshi` |
 | `src/subsurface.rs` | 皮膚の色素 `Skin`、多層の拡散ソルバー `Subsurface`、半透明の物体のシェーディング |
 | `src/gpu.rs` | feature `wgpu`：ビット照合つきの GPU 選択 `Gpu`、カーネル `Kernel` の実行、ノイズの一括計算、粒子の更新 |
 | `src/gpu/*.wgsl` | `u32` またはネイティブの `f32` による正確な演算、ノイズ、粒子の更新、各カーネルの共通の枠組み |
@@ -394,9 +403,8 @@ fn main() -> std::io::Result<()> {
 | `examples/cloth_drape.rs` | 4 種類の布を球に落とし、所要時間と状態のハッシュを表示して OBJ メッシュを書き出す例 |
 | `examples/thread_curtain.rs` | 5 種類の繊維を球に吹きつけ、所要時間と状態のハッシュを表示して Beauty と Clay に描画する例 |
 | `examples/typhoon_leaves.rs` | 3 種類の葉を柱のわきへ吹き飛ばし、所要時間と状態のハッシュを表示して Beauty と Clay に描画する例 |
-| `examples/shishi_odoshi.rs` | 同じシミュレーションから竹筒が水をこぼす様子を描画し、打音を合成する例 |
+| `examples/shishi_odoshi.rs` | 竹筒に水をためて傾かせて石を打たせ、打撃、所要時間、ハッシュを表示する例。同じシミュレーションから打撃音を合成して WAV に書き出し、水をこぼす様子を Beauty と Clay に描画 |
 | `examples/skin_fingers.rs` | 肌の異なる 4 本の指を横からの光で Beauty と Clay に描画する例 |
-| `examples/shishi_odoshi.rs` | 竹筒に水をためて傾かせて石を打たせ、打撃、所要時間、ハッシュを表示し、打撃音を WAV に書き出して Beauty と Clay に描画する例 |
 | `examples/shower_film.rs` | 水、粘液、シャンプーを肌に流し、所要時間と状態のハッシュを表示して Beauty と Clay に描画する例 |
 | `examples/gpu_particles.rs` | 粒子を CPU と GPU で進め、所要時間と状態のハッシュを表示し、結果が違えば失敗する例 |
 | `scripts/qa_diagnostics.py` | OpenCV（`cv2`）定量 QA ＆診断マップ生成スクリプト |
@@ -405,7 +413,7 @@ fn main() -> std::io::Result<()> {
 
 ### 中核となる不変条件
 
-1. **C1 · 形状**　各サンプルで `SceneFrame::trace_primary` を 1 回だけ呼び、`SceneFrame::shade_pair` が交差結果を共有します。1 サンプルでは画素中心、4 サンプルでは 2×2 格子、それ以外では基数 2 と 3 の決定論的な Halton 列を使います。
+1. **C1 · 形状**　各サンプルの交差判定は 1 回だけ行います。`SceneFrame::trace_batch` は 1 行の連続するサンプルを受け取り、既定では 1 つずつ `SceneFrame::trace_primary` を呼びます。交差結果は `SceneFrame::shade_pair` が共有します。1 サンプルでは画素中心、4 サンプルでは 2×2 格子、それ以外では基数 2 と 3 の決定論的な Halton 列を使います。
 2. **C2 · Clay**　`clay_to_u8` はディザと量子化の後で `[v, v, v]` を書き込み、全画素で `R == G == B` を保証します。
 3. **C3 · タイムライン**　`TimelineSchedule::is_clay_frame` はフレームごとに片方のパスだけを選び、混ぜずに切り替えます。
 4. **C4 · ハイライト**　`tonemap_agx` は sRGB 変換前に高輝度域を滑らかに圧縮し、`triangular_dither` はグラデーションの縞を抑えます。
