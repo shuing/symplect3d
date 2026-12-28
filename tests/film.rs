@@ -71,6 +71,13 @@ fn shower(backend: &impl ComputeBackend, liquid: Liquid) -> Film {
     film
 }
 
+fn pool(threads: usize) -> rayon::ThreadPool {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .unwrap()
+}
+
 /// Raw bits of all visible state.
 fn bits(film: &Film) -> Vec<u32> {
     let cells = (0..film.rows()).flat_map(|j| (0..film.columns()).map(move |i| (i, j)));
@@ -88,14 +95,62 @@ fn films_match_bit_for_bit_across_backends_and_thread_counts() {
     for liquid in [Liquid::WATER, Liquid::SHAMPOO] {
         let expected = shower(&Serial, liquid);
         assert_eq!(bits(&expected).len(), 45 * 61 * 3);
-        for threads in [1, 2, 4] {
-            let pool = rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
-                .build()
-                .unwrap();
-            let actual = pool.install(|| shower(&CpuRayonBackend, liquid));
+        for threads in [1, 2, 4, 8, 11] {
+            let actual = pool(threads).install(|| shower(&CpuRayonBackend, liquid));
             assert!(bits(&actual) == bits(&expected), "{threads} threads");
             assert_eq!(actual.state_hash(), expected.state_hash());
+        }
+    }
+}
+
+/// Splashes a poured film about on a bumpy patch for two steps. The case picks the liquid,
+/// the drains and the way down.
+fn splash(
+    backend: &impl ComputeBackend,
+    [columns, rows]: [usize; 2],
+    dt: f32,
+    case: usize,
+) -> Film {
+    let bit = |b: usize| (case >> b) & 1 == 1;
+    let drains = Drains {
+        left: bit(0),
+        right: bit(1),
+        bottom: bit(2),
+        top: bit(3),
+    };
+    let liquid = [Liquid::WATER, Liquid::SHAMPOO, Liquid::SALIVA][case % 3];
+    let gravity = [
+        Vec3::new(0.0, -9.2, -3.4),
+        Vec3::new(6.0, 5.0, -5.0),
+        Vec3::new(-7.0, 1.0, 4.0),
+    ][case / 3 % 3];
+    let mut film = Film::new(liquid, columns, rows, 1e-3, drains).unwrap();
+    film.set_relief(|p| 3e-4 * ((p.x * 310.0).fract() + (p.y * 170.0).fract()))
+        .unwrap();
+    film.pour(|p| 4e-4 * (1.0 + (p.x * 230.0).fract() - (p.y * 410.0).fract()))
+        .unwrap();
+    for _ in 0..2 {
+        let rain = |p: Vec2| 0.01 * (p.x * 90.0 + p.y * 70.0).fract();
+        film.step_with(backend, FilmStep { dt, gravity }, rain)
+            .unwrap();
+    }
+    film
+}
+
+#[test]
+fn films_of_any_shape_match_bit_for_bit_at_any_thread_count() {
+    let pools = [1, 2, 3, 8, 11].map(pool);
+    // From less than one block of rows to many blocks for every thread.
+    let small = [[1, 1], [3, 2], [1, 40], [40, 1], [7, 9], [200, 3], [33, 34]];
+    let large = [[96, 110], [150, 200], [1300, 9]];
+    let grids = small.map(|grid| (grid, 1.0 / 60.0)).into_iter();
+    for (case, (grid, dt)) in grids.chain(large.map(|grid| (grid, 2e-3))).enumerate() {
+        let case = 5 * case + 1;
+        let expected = splash(&Serial, grid, dt, case).state_hash();
+        for pool in &pools {
+            let actual = pool.install(|| splash(&CpuRayonBackend, grid, dt, case));
+            let threads = pool.current_num_threads();
+            assert_eq!(actual.state_hash(), expected, "{grid:?}, {threads} threads");
         }
     }
 }
@@ -121,6 +176,17 @@ fn film_bits_never_change() {
         0x681b_9fa0_e7ce_ed7a,
     ];
     assert_eq!(hashes, expected, "{hashes:#x?}");
+}
+
+#[test]
+fn bits_of_tiny_films_never_change() {
+    // Many of their rows have neighbours beyond both edges.
+    let grids = (1..=9).flat_map(|rows| (1..=9).map(move |columns| [columns, rows]));
+    let hash = grids.enumerate().fold(0_u64, |hash, (case, grid)| {
+        let film = splash(&CpuRayonBackend, grid, 1.0 / 60.0, case);
+        (hash.rotate_left(5) ^ film.state_hash()).wrapping_mul(0x100_0000_01b3)
+    });
+    assert_eq!(hash, 0x290d_2858_3706_5853, "{hash:#x}");
 }
 
 /// A small wet wall with grooves, a drain and a spray on its upper part.
@@ -163,11 +229,7 @@ fn resumes_with_the_same_bits(liquid: Liquid) {
         assert_eq!(loaded.state_hash(), running.state_hash());
         shower_on(&mut running, 300);
         // The running one uses the global pool; the loaded one a single thread.
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(1)
-            .build()
-            .unwrap()
-            .install(|| shower_on(&mut loaded, 300));
+        pool(1).install(|| shower_on(&mut loaded, 300));
         assert_eq!(loaded.state_hash(), running.state_hash());
     }
 }
