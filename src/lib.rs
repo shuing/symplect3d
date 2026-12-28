@@ -41,6 +41,7 @@ pub mod qa;
 pub mod render;
 pub mod scenes;
 pub mod sdf;
+pub mod sea;
 pub mod shishi_odoshi;
 pub mod strand;
 pub mod subsurface;
