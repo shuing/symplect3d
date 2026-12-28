@@ -348,6 +348,59 @@ impl Film {
             })
     }
 
+    /// The thickness in m and the velocities through the left and lower faces of the cells in
+    /// m/s, in the order of [Film::state_hash]. [Film::set_state] takes them back. They are
+    /// the buffers of the solver, with cells around the grid, so store them whole and read
+    /// single cells with [Film::thickness] and [Film::velocity]. Their layout may change
+    /// between versions.
+    pub fn state(&self) -> [&[f32]; 3] {
+        let Flow {
+            thickness,
+            across,
+            along,
+        } = &self.flow;
+        [thickness, across, along]
+    }
+
+    /// Restores what [Film::state] returned, so that the film resumes with the same bits.
+    /// The film needs the same size and drains as the saved one. Liquid, cell size and
+    /// relief are not part of the state, so set them as before.
+    ///
+    /// Rejects wrong lengths, values that are not finite, negative thickness, flow through a
+    /// wall and cells around the grid that do not match it. The film stays unchanged then.
+    ///
+    /// ```
+    /// use symplect3d::film::{Drains, Film, Liquid};
+    ///
+    /// let mut film = Film::new(Liquid::WATER, 8, 8, 1e-3, Drains::default())?;
+    /// film.pour(|p| p.x)?;
+    /// let saved = film.state().map(<[f32]>::to_vec);
+    ///
+    /// let mut resumed = Film::new(Liquid::WATER, 8, 8, 1e-3, Drains::default())?;
+    /// resumed.set_state([&saved[0], &saved[1], &saved[2]])?;
+    /// assert_eq!(resumed.state_hash(), film.state_hash());
+    /// # Ok::<(), &'static str>(())
+    /// ```
+    pub fn set_state(&mut self, state: [&[f32]; 3]) -> Result<(), &'static str> {
+        if state.map(<[f32]>::len) != self.state().map(<[f32]>::len) {
+            return Err("film state does not fit the grid");
+        }
+        if !state.into_iter().flatten().all(|v| v.is_finite()) {
+            return Err("film state must be finite");
+        }
+        let [thickness, across, along] = state;
+        if thickness.iter().any(|&h| h < 0.0) {
+            return Err("film thickness must be nonnegative");
+        }
+        if !self.keeps_walls(thickness, across, along) {
+            return Err("film state does not match the walls and edges of the patch");
+        }
+        self.flow.thickness.copy_from_slice(thickness);
+        self.flow.across.copy_from_slice(across);
+        self.flow.along.copy_from_slice(along);
+        Ok(())
+    }
+
     /// Advances the film by `step.dt`, in as many substeps as it needs to stay stable.
     ///
     /// `source` returns how fast liquid lands on the surface, as thickness per time in m/s.
@@ -404,6 +457,35 @@ impl Film {
     fn index(&self, column: usize, row: usize) -> usize {
         assert!(column < self.columns && row < self.rows, "no such cell");
         row * self.stride() + PAD + column
+    }
+
+    /// Whether padded buffers of the right length are what the solver writes: the padding
+    /// repeats the edge cells, and liquid crosses an outer edge only outward through a drain.
+    fn keeps_walls(&self, thickness: &[f32], across: &[f32], along: &[f32]) -> bool {
+        let (stride, n, drains) = (self.stride(), self.columns, self.drains);
+        let same = |cells: &[f32], edge: f32| cells.iter().all(|v| v.to_bits() == edge.to_bits());
+        let padded =
+            |row: &[f32]| same(&row[..PAD], row[PAD]) && same(&row[PAD + n..], row[PAD + n - 1]);
+        // Velocity through a wall or a drain, where `out` is positive for flow that leaves.
+        let edge = |out: f32, open: bool| out == 0.0 || (open && out > 0.0);
+        let columns = across.chunks_exact(stride).enumerate().all(|(j, row)| {
+            if j == self.rows {
+                // The spare row, which the solver never writes.
+                return same(row, 0.0);
+            }
+            let (left, right) = (row[PAD], row[PAD + n]);
+            edge(-left, drains.left)
+                && edge(right, drains.right)
+                && same(&row[..PAD], left)
+                && same(&row[PAD + n..], right)
+        });
+        let rows = along.chunks_exact(stride).enumerate().all(|(j, row)| {
+            let cells = &row[PAD..PAD + n];
+            padded(row)
+                && (j > 0 || cells.iter().all(|&v| edge(-v, drains.bottom)))
+                && (j < self.rows || cells.iter().all(|&v| edge(v, drains.top)))
+        });
+        thickness.chunks_exact(stride).all(padded) && columns && rows
     }
 
     /// Padded table of a function of the position, or nothing if a value is not finite.
