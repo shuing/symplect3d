@@ -1,7 +1,8 @@
 //! Renders a shallow pool as Beauty and Clay: rocks and two posts below wavy clear water
 //! that runs out on a sand bank, with the caustics on the floor. The water surface is the
-//! primary hit, and both passes follow the same refracted and mirrored rays beyond it.
-//! With `DIR`, a third image, `clay_behind.png`, is the Clay of what the refracted ray meets.
+//! primary hit, and Beauty follows the refracted and mirrored rays beyond it. Clay shows the
+//! surface as opaque grey, so that the waves can be inspected. With `DIR`, a third image,
+//! `clay_behind.png`, shows in Clay what the refracted ray meets below the surface.
 //! Prints the timings and the QA report.
 //!
 //! ```bash
@@ -248,22 +249,25 @@ impl PoolFrame<'_> {
         (beauty * WATER.transmittance(hit.t), clay)
     }
 
-    /// The water surface: the mirrored sky and solids, and what comes from below.
+    /// The water surface: the mirrored sky and solids and what comes from below in Beauty,
+    /// an opaque grey in Clay.
     fn surface(&self, ray: &Ray, hit: &Hit) -> (Vec3, f32) {
         let light = &self.pool.lighting;
         let split = WATER.split(ray.dir, hit.normal);
         let mirrored = Ray::new(hit.position + hit.normal * 1e-3, split.reflected);
-        let (mirror, mirror_clay) = match trace_solids(&mirrored) {
-            Some(seen) => self.in_air(&seen, -mirrored.dir),
-            None => (light.sample_sky(mirrored.dir), 0.55),
+        let mirror = match trace_solids(&mirrored) {
+            Some(seen) => self.in_air(&seen, -mirrored.dir).0,
+            None => light.sample_sky(mirrored.dir),
         };
-        let (below, below_clay) = split.refracted.map_or((Vec3::ZERO, 0.0), |dir| {
+        let below = split.refracted.map_or(Vec3::ZERO, |dir| {
             self.below_water(&Ray::new(hit.position + dir * 1e-3, dir))
+                .0
         });
         let r = split.reflectance;
         let beauty = mirror * r + below * (1.0 - r) / (WATER.ior * WATER.ior);
-        // Clay is a study of form, so it keeps the grey below as it is.
-        (beauty, mirror_clay * r + below_clay * (1.0 - r))
+        // The normal stands in for the view, so that the grey follows from the normal alone.
+        let clay = light.shade_clay(hit.normal, hit.normal, 1.0, 1.0);
+        (beauty, clay)
     }
 }
 
@@ -307,7 +311,7 @@ impl SceneFrame for PoolFrame<'_> {
         if hit.surface_id != SURFACE {
             return None;
         }
-        // The Clay below the water alone, without the mirror and the Fresnel weight.
+        // The Clay below the water alone, without the surface.
         let dir = WATER.split(ray.dir, hit.normal).refracted?;
         Some(
             self.below_water(&Ray::new(hit.position + dir * 1e-3, dir))
