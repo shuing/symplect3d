@@ -160,7 +160,7 @@ impl Fall {
     }
 
     fn load(&self, states: &Path, frame: u32) -> Result<Cloth, String> {
-        File::open(state_path(states, frame))
+        open_regular(&state_path(states, frame))
             .and_then(|file| self.read(frame, file))
             .map_err(|e| e.to_string())
             .and_then(|bytes| Ok(self.decode(frame, &bytes)?))
@@ -188,6 +188,16 @@ impl Fall {
 
 fn state_path(states: &Path, frame: u32) -> PathBuf {
     states.join(format!("state_{frame:04}.bin"))
+}
+
+/// Opens a file, but no pipe, where it would wait until somebody writes, and no link, which may
+/// lead to one. Whoever can write to the folder can still exchange the file between the two
+/// steps.
+fn open_regular(path: &Path) -> io::Result<File> {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(io::Error::other("it is not a regular file"));
+    }
+    File::open(path)
 }
 
 /// Creates a file next to `path` under a name that nothing has yet. What is already there may
@@ -416,6 +426,8 @@ fn main() -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::{sync::mpsc, thread, time::Duration};
 
     const FRAMES: u32 = 16;
 
@@ -518,6 +530,32 @@ mod tests {
                 assert_eq!(fs::read_dir(&states).unwrap().count(), 4);
             });
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_state_is_not_read_through_a_link_or_from_a_pipe() {
+        let (fall, sheet) = (small(), small().start().unwrap());
+        with_folder("special", |states| {
+            let (path, elsewhere) = (state_path(states, 7), states.join("elsewhere"));
+            fall.save(states, 7, &sheet).unwrap();
+            assert!(fall.load(states, 7).is_ok());
+            fs::rename(&path, &elsewhere).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
+            assert!(fs::read(&path).unwrap() == fall.encode(7, &sheet));
+            for what in ["link", "pipe"] {
+                // In a thread, because opening a pipe would never end.
+                let (tell, told) = mpsc::channel();
+                let folder = states.to_path_buf();
+                thread::spawn(move || tell.send(fall.load(&folder, 7).err()));
+                let error = told.recv_timeout(Duration::from_secs(10)).expect(what);
+                let expected = "cannot use the state of frame 7: it is not a regular file";
+                assert_eq!(error.as_deref(), Some(expected), "{what}");
+                fs::remove_file(&path).unwrap();
+                let made = process::Command::new("mkfifo").arg(&path).status();
+                assert!(made.unwrap().success());
+            }
+        });
     }
 
     #[test]

@@ -157,6 +157,7 @@ Then run `work` on every machine with this program as `--binary` and with `SAVED
 
 - The positions and velocities are the whole state of `Cloth`. A sheet that is restored from them goes on with the same bits as one that was never saved, from any frame. `simulate` uses this to go on where it was stopped.
 - A file repeats the version and every setting of the simulation in its first line and ends with a hash. A file of another version, size, frame or setting is refused, and so is a damaged one. Of a file that is too long, only one byte too many is read.
+- Keep the states where only people whom you trust can write. The hash finds damage, but no forgery. A link or a pipe in place of a state is refused before it is opened. Somebody could still put one there between these two steps, and a frame that waits for a pipe ends only with `--timeout`.
 - `simulate` writes each state under a temporary name that did not exist before and then renames it. If it is killed, a file `….part` can stay. Nobody reads it.
 - The place of the states is a variable, because the script passes nothing to a renderer but the fixed arguments.
 - Do the same for your own scene if the whole state can be read and put back. `Cloth` allows that, because its positions and velocities are public. `RigidWorld` and `FluidGrid` do not yet: the first keeps `f64` values but gives and takes `f32`, and the second has no way to put a state back.
