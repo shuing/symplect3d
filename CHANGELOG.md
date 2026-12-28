@@ -19,6 +19,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 ### Fixed
 
 - `Film::step_with` spent most of its time waiting for other threads on a busy host. It wraps its substeps in one launch to run them on a worker, but Rayon runs a launch with a single item on the calling thread. Every substep then woke a worker three times and waited for it. The substeps now run on a worker. Results are unchanged.
+- `scripts/bench.py` measures CPU time in microseconds instead of clock ticks. A tick lasts 10 ms on Linux and macOS, which hid savings of a few milliseconds per frame.
 
 ## [0.1.2] - 2026-12-28
 

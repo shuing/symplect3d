@@ -49,6 +49,9 @@ class BenchTest(unittest.TestCase):
         self.assertEqual(len(data["results"]), 8)
         self.assertEqual({row["build"] for row in data["results"]}, {"baseline", "current"})
         self.assertTrue(all(row["median_ms"] == 12.5 for row in data["results"]))
+        if sys.platform != "win32":
+            # Clock ticks of 10 ms would make every median of two runs a multiple of 5 ms.
+            self.assertTrue(any(row["median_cpu_ms"] % 5 for row in data["results"]))
 
     def test_output_that_depends_on_the_thread_count_fails(self):
         done = self.bench("--binary", self.fake("a", beauty="threads"))
