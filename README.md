@@ -111,6 +111,26 @@ Rocks of different sizes collide as they roll and finally come to rest. The comm
 cargo run --release --example rolling_rocks -- 120 120 1 1280 720 out/rolling_rocks
 ```
 
+### A slope of boulders
+
+<p><img src="docs/images/examples/boulder-field.jpg" width="100%" alt="A wide slope covered with grey and brown boulders of many sizes, fading into haze toward the horizon."></p>
+
+A few rock shapes are placed tens of thousands of times. A tree of boxes finds the triangle that each line of sight meets first.
+
+```bash
+cargo run --release --example boulder_field -- 1280 720 16 out/boulder_field
+```
+
+### Lather on a tiled wall
+
+<p><img src="docs/images/examples/lather.jpg" width="100%" alt="Heaps of white lather made of countless small bubbles on a teal tiled wall with drops of water."></p>
+
+Each bubble moves on its own while the heap slides down the wall. The colors on the films come from interference of light.
+
+```bash
+cargo run --release --example lather -- 1 1280 720 16 out/lather
+```
+
 ### Motion blur
 
 <p><img src="docs/images/examples/motion-blur.jpg" width="100%" alt="A comparison in four panels. Top left has no blur, top right a grainy blur, bottom left discs split into a few copies, bottom right a smooth blur."></p>
@@ -257,13 +277,13 @@ Waves on rocks, one frame in Beauty and Clay. A work by the owner, made with Gro
 
 ## What it cannot do yet
 
-- **Water that breaks.** The sea is a moving surface made of formulas. It draws no breaking wave, no spray and no foam.
+- **Water that breaks.** The sea is a moving surface made of formulas. It draws no breaking wave, no spray and no foam. The `lather` example has separate bubbles, but the sea does not use them.
 - **Flowing water.** The fluid simulation covers air moving in a box and the grains it carries. It does not solve the flow of water.
 - **Breaking rock.** The rigid bodies roll and collide. Rocks do not crack or crumble, and holding a stack perfectly still is not a goal.
 - **Other people's models.** It does not load 3D model files or photo textures. Shapes are written in Rust.
 - **Drawing on a GPU.** Pictures are drawn by the processor. The optional GPU part only moves particles and computes noise.
 
-Refraction in water, the sea, clouds and smoke, air flow, rocks, cloth, threads, leaves, skin, soap films and the bamboo fountain are parts for your own scenes. Each has an example program, but the two built-in scenes do not use them.
+Refraction in water, the sea, clouds and smoke, air flow, rocks, meshes of triangles, cloth, threads, leaves, skin, soap films, lather and the bamboo fountain are parts for your own scenes. Each has an example program, but the two built-in scenes do not use them.
 
 ## Take part
 

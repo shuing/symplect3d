@@ -111,6 +111,26 @@ cargo run --release --example ground_cloud -- 1280 720 8 out/ground_cloud
 cargo run --release --example rolling_rocks -- 120 120 1 1280 720 out/rolling_rocks
 ```
 
+### 布满巨石的山坡
+
+<p><img src="docs/images/examples/boulder-field.jpg" width="100%" alt="宽阔的山坡上布满大小不一的灰色和棕色巨石，向地平线方向逐渐隐入薄雾。"></p>
+
+少数几种岩石形状被放置了数万次。每条视线最先碰到的三角形，由层层嵌套的包围盒树查找。
+
+```bash
+cargo run --release --example boulder_field -- 1280 720 16 out/boulder_field
+```
+
+### 瓷砖墙上的泡沫
+
+<p><img src="docs/images/examples/lather.jpg" width="100%" alt="青绿色瓷砖墙上，由无数小气泡组成的几团白色泡沫和水珠。"></p>
+
+每个气泡各自运动，整团泡沫沿墙面下滑。膜上的颜色来自光的干涉。
+
+```bash
+cargo run --release --example lather -- 1 1280 720 16 out/lather
+```
+
 ### 运动模糊
 
 <p><img src="docs/images/examples/motion-blur.jpg" width="100%" alt="四格对比图。左上没有模糊，右上是颗粒状模糊，左下的圆点分成几个重影，右下是平滑的模糊。"></p>
@@ -257,13 +277,13 @@ cargo run --release -- render --scene pole --samples 4 --out out/pole
 
 ## 目前还做不到的事
 
-- **破碎的浪** — 海面是用公式驱动的一个曲面。画不出破碎的浪、飞溅的水花和泡沫。
+- **破碎的浪** — 海面是用公式驱动的一个曲面。画不出破碎的浪、飞溅的水花和泡沫。`lather` 示例中有独立的气泡，但海面没有使用。
 - **水的流动** — 流体计算只涉及箱内空气的流动，以及被它带动的颗粒。不求解水本身的流动。
 - **碎裂的岩石** — 刚体计算只做到岩石滚动和碰撞。岩石不会开裂或崩塌，让堆叠保持纹丝不动也不在目标之内。
 - **使用现成的模型** — 不能读取 3D 模型文件或照片纹理。形状用 Rust 编写。
 - **用 GPU 绘制** — 画面由 CPU 绘制。可选的 GPU 功能只负责粒子移动和噪声计算。
 
-水的折射、海、云和烟、空气流动、岩石、布料、线绳、树叶、皮肤、液膜和惊鹿，都是供你自己的场景使用的部件。它们各有示例程序，但两个内置场景并未使用。
+水的折射、海、云和烟、空气流动、岩石、三角形网格、布料、线绳、树叶、皮肤、液膜、泡沫和惊鹿，都是供你自己的场景使用的部件。它们各有示例程序，但两个内置场景并未使用。
 
 ## 参与和许可
 
