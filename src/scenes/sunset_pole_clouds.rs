@@ -687,7 +687,7 @@ impl SunsetPoleCloudsScene {
         }
         let t_base = ((self.clouds.base_altitude - ray.origin.y) / ray.dir.y).max(2.0);
         let t_top = ((self.clouds.top_altitude - ray.origin.y) / ray.dir.y).min(240.0);
-        (t_top > t_base).then(|| (t_base, (t_top - t_base) / CLOUD_STEPS as f32))
+        (t_top > t_base).then_some((t_base, (t_top - t_base) / CLOUD_STEPS as f32))
     }
 
     /// How much the clouds scatter sunlight along a ray.
