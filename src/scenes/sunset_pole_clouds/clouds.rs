@@ -482,7 +482,7 @@ mod tests {
             top,
             f32::from_bits(top.to_bits() - 1),
         ];
-        let coverages = [0.62, 0.9, 1.3, 0.2, 0.0, -0.5].map(|coverage| (coverage, 0.32));
+        let coverages = [0.62, 0.9, 1.05, 1.3, 0.2, 0.0, -0.5].map(|coverage| (coverage, 0.32));
         let scales = [4.0, 0.0, -1.0, f32::INFINITY, f32::NAN].map(|scale| (0.62, scale));
         let mut cells = Cells::NOWHERE;
         let (mut thick, mut capped) = (0, 0);
@@ -650,6 +650,19 @@ mod tests {
         }
         let special = [Vec3::ZERO, -sun, sun, 2.0 * sun];
         check(&scene, 1, |lane| special[lane as usize]);
+        let anywhere = |i| {
+            move |lane: i32| {
+                let random = |k| 2.0 * hash2(i, 10 * lane + k) - 1.0;
+                Vec3::from([0, 1, 2].map(random)).normalize()
+            }
+        };
+        // A sun of one color.
+        for color in Vec3::AXES {
+            scene.lighting.sun_color = color;
+            for i in 0..100 {
+                check(&scene, i, anywhere(i));
+            }
+        }
         // Colors that a caller may choose.
         let finite = [0.0, -0.0, 1e-30, 1e-9, -4.2, 9e5];
         for sun_color in finite {
@@ -658,10 +671,7 @@ mod tests {
                 scene.lighting.sky_horizon = Vec3::splat(sky);
                 scene.lighting.sky_zenith = Vec3::splat(0.5 * sky);
                 for i in 0..100 {
-                    check(&scene, i, |lane| {
-                        let random = |k| 2.0 * hash2(i, 10 * lane + k) - 1.0;
-                        Vec3::from([0, 1, 2].map(random)).normalize()
-                    });
+                    check(&scene, i, anywhere(i));
                 }
             }
         }
