@@ -958,6 +958,30 @@ mod tests {
                 check(center + half * u, &poses[i as usize % poses.len()]);
             }
         }
+        // Where the nearest shape changes, some points are at the same distance from both.
+        let mut borders = 0;
+        for i in 0..6000 {
+            let (center, half) = REGIONS[i as usize % (REGIONS.len() - 1)];
+            let point =
+                |k| center + half * (Vec3::from([0, 1, 2].map(|j| hash2(i, k + j))) * 2.0 - 1.0);
+            let pose = &poses[i as usize % poses.len()];
+            let shape = |p| unculled(p, pose.sway).surface_id;
+            let (mut a, mut b) = (point(3), point(6));
+            if shape(a) == shape(b) {
+                continue;
+            }
+            borders += 1;
+            for _ in 0..30 {
+                let middle = (a + b) * 0.5;
+                check(middle, pose);
+                if shape(middle) == shape(a) {
+                    a = middle;
+                } else {
+                    b = middle;
+                }
+            }
+        }
+        assert!(borders > 1000, "{borders} borders");
         assert!(seen[1..].iter().all(|&n| n > 200), "{seen:?}");
     }
 
@@ -1074,6 +1098,37 @@ mod tests {
         for rays in rays.chunks(77) {
             check(&frame, rays);
         }
+        // Rays that leave the bounds through the ground just before the pole. Behind their end,
+        // they would touch its foot.
+        let ground: Vec<_> = (0..3000)
+            .map(|i| {
+                let angle = 6.0 * hash2(i, 0);
+                let out = Vec3::new(sin(angle), 0.0, sin(angle + 1.5707964));
+                let origin = out * 3.0 + Vec3::Y * (0.002 + 0.03 * hash2(i, 1));
+                // One long ray in each batch keeps the others marching.
+                let target = match i % 32 {
+                    0 => Vec3::new(0.0, 8.0, 0.1),
+                    _ => out * (0.182 + 0.03 * hash2(i, 2)),
+                };
+                Ray::new(origin, (target - origin).normalize())
+            })
+            .collect();
+        for rays in ground.chunks(64) {
+            check(&frame, rays);
+        }
+        let touches = |ray: &&Ray| {
+            let hit = sphere_trace(
+                ray,
+                TRACE_START,
+                TRACE_END,
+                TRACE_STEPS,
+                TRACE_EPSILON,
+                |p| frame.geometry.eval_sdf(p),
+            );
+            hit.is_some() && frame.trace_primary(ray).is_none()
+        };
+        let touching = ground.iter().filter(touches).count();
+        assert!(touching > 300, "{touching} rays touch the foot");
         check(&frame, &[]);
         assert!(hits.iter().all(|&n| n > 200), "{hits:?}");
     }
