@@ -16,6 +16,11 @@ import zlib
 import cv2
 import numpy as np
 
+# Clipped white means every channel of a Beauty pixel reaches this code value, as in
+# src/qa.rs. The engine's tone curve keeps the darkest channel at or below 252.35
+# before dithering, so 255 is out of reach, and from 250 up highlight detail is gone.
+CLIPPED_WHITE = 250
+
 
 def read_rgb8(path: str) -> np.ndarray:
     image = cv2.imread(path, cv2.IMREAD_UNCHANGED)
@@ -124,7 +129,7 @@ def analyze_pair(beauty_path: str, clay_path: str, qa_json_path: str | None = No
     count = cv2.countNonZero(c_edges)
     matched = cv2.countNonZero(cv2.bitwise_and(c_edges, dilated))
     overlap = round(matched / count, 4) if count else None
-    white = cv2.countNonZero(cv2.inRange(beauty, (255, 255, 255), (255, 255, 255)))
+    white = cv2.countNonZero(cv2.inRange(beauty, (CLIPPED_WHITE,) * 3, (255, 255, 255)))
 
     passed = non_neutral == 0
     engine_matches = parity = digest = None

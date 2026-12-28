@@ -8,6 +8,12 @@ use std::path::Path;
 use crate::output::replace_file;
 use crate::render::{hash_geometry, DualRenderOutput};
 
+/// A Beauty pixel is clipped white when all its channels reach this code value.
+/// Before dithering, `tonemap_agx` never lifts the darkest channel above 252.35 of 255,
+/// so 255 is out of reach. A neutral radiance above about 3.35 lands in the last
+/// 2.4 steps, about the size of the dither, where highlight detail is gone.
+const CLIPPED_WHITE: u8 = 250;
+
 /// Quantitative QA summary for a rendered Beauty + Clay pair.
 #[derive(Debug, Clone)]
 pub struct QaReport {
@@ -60,7 +66,7 @@ impl QaReport {
         let mut c_luma_sum = 0.0;
         let mut clipped_white = 0_u64;
         for (beauty, clay) in b.rgb.chunks_exact(3).zip(c.rgb.chunks_exact(3)) {
-            if beauty == [255; 3] {
+            if beauty.iter().all(|&v| v >= CLIPPED_WHITE) {
                 clipped_white += 1;
             }
             b_luma_sum += luma(beauty);
@@ -172,7 +178,36 @@ fn escape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::{ImageBuffer, PixelGeometry};
+    use crate::backend::CpuRayonBackend;
+    use crate::camera::Camera;
+    use crate::math::Ray;
+    use crate::render::{try_render_dual, ImageBuffer, PixelGeometry, RenderConfig, Scene};
+    use crate::sdf::Hit;
+    use glam::Vec3;
+
+    /// Every ray misses and sees the same neutral radiance.
+    struct Uniform(f32);
+
+    impl Scene for Uniform {
+        fn name(&self) -> &'static str {
+            "uniform"
+        }
+        fn description(&self) -> &'static str {
+            "one radiance everywhere"
+        }
+        fn camera(&self, _: f32) -> Camera {
+            Camera::look_at(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y, 45.0)
+        }
+        fn trace_primary(&self, _: &Ray, _: f32) -> Option<Hit> {
+            None
+        }
+        fn shade_beauty(&self, _: &Ray, _: Option<&Hit>, _: f32) -> Vec3 {
+            Vec3::splat(self.0)
+        }
+        fn shade_clay(&self, _: &Ray, _: Option<&Hit>, _: f32) -> f32 {
+            0.5
+        }
+    }
 
     fn pair() -> DualRenderOutput {
         let geometry = vec![PixelGeometry::default(); 2];
@@ -199,6 +234,41 @@ mod tests {
         assert!((report.beauty_mean_luma - 154.6065).abs() < 1e-6);
         assert!((report.clay_mean_luma - 9.2055).abs() < 1e-6);
         assert_eq!(report.beauty_clipped_white_pct, 50.0);
+    }
+
+    #[test]
+    fn overexposed_renders_count_as_clipped_white() {
+        for (radiance, expected) in [(2.0, 0.0), (4.0, 100.0), (1e6, 100.0)] {
+            let cfg = RenderConfig {
+                width: 64,
+                height: 36,
+                frame: 0,
+                fps: 30,
+                samples: 1,
+            };
+            let out = try_render_dual(&Uniform(radiance), &CpuRayonBackend::new(), cfg).unwrap();
+            let report = QaReport::evaluate("uniform", cfg.frame, &out);
+            assert_eq!(
+                report.beauty_clipped_white_pct, expected,
+                "radiance {radiance}"
+            );
+        }
+    }
+
+    #[test]
+    fn clipped_white_needs_every_channel_at_250_or_more() {
+        for (rgb, expected) in [
+            ([250, 250, 250], 100.0),
+            ([249, 249, 249], 0.0),
+            ([249, 255, 255], 0.0),
+            ([255, 249, 255], 0.0),
+            ([255, 255, 249], 0.0),
+        ] {
+            let mut out = pair();
+            out.beauty.rgb = [rgb, rgb].concat();
+            let report = QaReport::evaluate("test", 0, &out);
+            assert_eq!(report.beauty_clipped_white_pct, expected, "{rgb:?}");
+        }
     }
 
     #[test]
