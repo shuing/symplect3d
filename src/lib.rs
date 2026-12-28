@@ -32,6 +32,7 @@ pub mod field;
 pub mod film;
 #[cfg(feature = "wgpu")]
 pub mod gpu;
+pub mod heightmap;
 pub mod leaf;
 pub mod material;
 pub mod math;
