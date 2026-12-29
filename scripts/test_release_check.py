@@ -1,6 +1,7 @@
 """Run the release check against small fake builds. Nothing is rendered."""
 import getpass
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -12,6 +13,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPT = Path(__file__).with_name("release_check.py")
 VERSION = next(line.split('"')[1] for line in
@@ -354,6 +356,12 @@ class ReleaseGateTest(unittest.TestCase):
         for name in ["release_check.py", "compare_artifacts.py", "bench.py"]:
             shutil.copy(SCRIPT.with_name(name), cls.repo / "scripts" / name)
         (cls.repo / "scripts" / "check_provenance.py").write_text(PROVENANCE)
+        # The fake builds take a few milliseconds, so their CPU ratio is noise. A P03 that
+        # failed on it would fail COMP01. The gate itself never reads this limit.
+        script = cls.repo / "scripts" / "release_check.py"
+        limit = "CPU_RATIO_LIMIT = 1.10"
+        assert limit in script.read_text()
+        script.write_text(script.read_text().replace(limit, "CPU_RATIO_LIMIT = 1000.0"))
         (cls.repo / "Cargo.toml").write_text(
             f'[package]\nname = "symplect3d"\nversion = "{CANDIDATE}"\n'
             'rust-version = "1.85"\n\n[features]\nwgpu = []\n\n[dependencies]\n')
@@ -468,7 +476,7 @@ class ReleaseGateTest(unittest.TestCase):
                    "--release-gate", "--evidence-dir", self.evidence,
                    "--out", self.dir / "out", *args]
         done = subprocess.run([str(a) for a in command], capture_output=True, text=True,
-                              env={**os.environ, **(env or {})})
+                              env={**os.environ, **(env or {})}, timeout=120)
         path = self.dir / "out" / "gate.json"
         return done, json.loads(path.read_text()) if path.is_file() else None
 
@@ -744,8 +752,10 @@ class ReleaseGateTest(unittest.TestCase):
         for reason, verdict, change in [
             ("output changed", "fail", lambda d: p03(d).update(
                 measured=["output: CHANGED from the baseline in snow"])),
-            ("no baseline comparison", "not run", lambda d: p03(d).update(
+            ("P03 is not run", "not run", lambda d: p03(d).update(
                 verdict="not run", measured=["no --baseline was given"])),
+            ("no baseline comparison", "not run", lambda d: p03(d).update(
+                measured=["snow_shore_macro, 1 threads: median CPU 1.0 -> 1.0 ms"])),
             ("previous release tag", "fail", lambda d: d["environment"].update(
                 {"baseline tag": f"v{CANDIDATE} ({self.commit})"})),
             ("previous release tag", "fail", lambda d: d["environment"].update(
@@ -758,15 +768,258 @@ class ReleaseGateTest(unittest.TestCase):
             edit(self.fresh() / "comp01.json", lambda d: d["items"].update(public_api="fail"))
             self.rejected("COMP01", "failed: public_api")
 
-    def test_a_failed_budget_does_not_block(self):
-        def change(record):
-            p03 = next(c for c in record["checks"] if c["id"] == "P03")
-            p03.update(verdict="fail", measured=[
-                "worst CPU ratio 2.000 is above 1.1; output: identical to the baseline"])
-        edit(self.hosts("linux-msrv")[0] / "record.json", change)
+    def change_check(self, name, **changes):
+        """Change one local check in the record of one host."""
+        edit(self.hosts("linux-msrv")[0] / "record.json", lambda d: next(
+            c for c in d["checks"] if c["id"] == name).update(changes))
+
+    def test_a_failed_memory_budget_does_not_block(self):
+        self.change_check("P02", verdict="fail", measured=["snow: 3000000000 bytes"])
         done, data = self.gate()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn({"host": "linux-msrv", "id": "P03", "verdict": "fail"}, data["budgets"])
+        self.assertIn({"host": "linux-msrv", "id": "P02", "verdict": "fail"}, data["budgets"])
+
+    def test_metrics_of_a_check_that_did_not_pass(self):
+        # The measured lines stay as they were, as if a new verdict sat beside old numbers.
+        for check, gate in [("R04", "R04/R06"), ("R05", "R04/R06"), ("R04", "COMP01"),
+                            ("P03", "COMP01")]:
+            for verdict, found, reason in [("not run", "not run", "is not run"),
+                                           ("fail", "fail", "did not pass")]:
+                with self.subTest(check=check, gate=gate, verdict=verdict):
+                    self.fresh()
+                    self.change_check(check, verdict=verdict)
+                    self.rejected(gate, f"linux-msrv: {check} {reason}", found)
+
+    def test_a_reference_digest_one_bit_off(self):
+        def lines(record):
+            return next(c for c in record["checks"] if c["id"] == "P03")["measured"]
+
+        def flip(record, keep=False):
+            measured = lines(record)
+            at = next(i for i, line in enumerate(measured)
+                      if line.startswith("reference snow_shore_macro clay_0000.png: "))
+            name, value = measured[at].rsplit(": ", 1)
+            changed = f"{name}: {int(value, 16) ^ 1:064x}"
+            if keep:
+                measured.insert(at, changed)
+            else:
+                measured[at] = changed
+
+        for label, reason, change in [
+            ("flipped", "reference digests are not those of R04 for snow_shore_macro clay",
+             flip),
+            ("absent", "reference digests are not those of R04", lambda d: lines(d).remove(
+                next(line for line in lines(d) if line.startswith("reference ")))),
+            ("twice", "two digests for one file", lambda d: flip(d, keep=True)),
+        ]:
+            with self.subTest(label):
+                edit(self.fresh() / "hosts" / "linux-msrv" / "record.json", change)
+                self.rejected("COMP01", reason)
+
+    def test_a_baseline_of_another_version(self):
+        edit(self.hosts("linux-msrv")[0] / "record.json",
+             lambda d: d["environment"].update({"baseline version": "symplect3d 0.0.0"}))
+        self.rejected("COMP01", f"does not report version {BASELINE}")
+
+    def only_the_entry_is_wrong(self, reason):
+        done, data = self.gate()
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertEqual({g["verdict"] for g in data["gates"]}, {"fail"}, data["gates"])
+        for gate in data["gates"]:
+            self.assertIn(reason, gate["reason"])
+
+    def test_a_symlink_or_special_file_in_the_evidence(self):
+        def link(name):
+            def change(evidence):
+                # The target has the same content, so only the link itself is wrong.
+                outside = self.dir / "outside"
+                (evidence / name).rename(outside)
+                (evidence / name).symlink_to(outside)
+            return name, change
+
+        def fifo(name):
+            def change(evidence):
+                (evidence / name).unlink(missing_ok=True)
+                os.mkfifo(evidence / name)
+            return name, change
+
+        cases = [link("hosts/linux-msrv"), link("hosts/linux-msrv/record.json"),
+                 link("hosts/linux-msrv/snow_shore_macro/beauty-1-1"), link("hosts"),
+                 link("q03.json"), link("inputs.json"), link("packages"),
+                 link("packages/symplect3d.zip"), link(f"packages/{CRATE}"),
+                 fifo("hosts/linux-msrv/record.json"),
+                 fifo("hosts/linux-msrv/snow_shore_macro/beauty-1-1"),
+                 fifo("packages/symplect3d.zip"), fifo("q03.json"), fifo("unlisted")]
+        for name, change in cases:
+            with self.subTest(name=name, kind=change.__qualname__.split(".")[-3]):
+                change(self.fresh())
+                self.only_the_entry_is_wrong(f"symlink or special file: {name}")
+
+    def test_a_directory_where_a_file_belongs(self):
+        for name, gate in [("q03.json", "Q03"), ("inputs.json", "R04/R06"),
+                           ("hosts/linux-msrv/record.json", "SRC01"),
+                           ("packages/symplect3d.zip", "PKG01")]:
+            with self.subTest(name):
+                path = self.fresh() / name
+                path.unlink()
+                path.mkdir()
+                self.rejected(gate, "is not a regular file")
+
+    def test_an_account_name_in_an_id(self):
+        account = dict.fromkeys(["LOGNAME", "USER", "LNAME", "USERNAME"], "ALICE")
+        for kind in ["budget", "required", "informational"]:
+            with self.subTest(kind):
+                edit(self.fresh() / "hosts" / "linux-msrv" / "record.json",
+                     lambda d: d["checks"].append(
+                         {"id": "ALICE", "kind": kind, "verdict": "pass",
+                          "expected": "", "measured": [], "commands": []}))
+                done, data = self.gate(env=account)
+                self.assertEqual((done.returncode, data), (2, None), done.stderr)
+                self.assertNotIn("alice", (done.stdout + done.stderr).lower())
+                self.assertFalse((self.dir / "out" / "gate.md").exists())
+        with self.subTest("an entry that is named in a reason"):
+            (self.fresh() / "my_ALICE_notes").symlink_to(self.dir)
+            done, data = self.gate(env=account)
+            self.assertEqual(done.returncode, 1, done.stderr)
+            self.assertIn("symlink or special file: an entry", data["gates"][0]["reason"])
+            text = done.stdout + done.stderr + (self.dir / "out" / "gate.md").read_text()
+            self.assertNotIn("alice", (text + json.dumps(data)).lower())
+
+    def test_a_repeated_key_in_a_qa_report(self):
+        # A report that record.json knows nothing about, the same bytes on every host.
+        report = QA.replace('"pass": true', '"pass": false, "pass": true')
+        self.assertNotEqual(report, QA)
+        row = {"case": "pool", "tick": 60, "threads": 1, "repeat": 1, "kind": "qa"}
+        inputs = self.evidence / "inputs.json"
+        edit(inputs, lambda d: d["artifacts"].append({**row, "path": "extra"}))
+        input_hash = sha(inputs.read_bytes())
+        edit(self.evidence / "rev01.json", lambda d: d.update(input_set_sha256=input_hash))
+        for host in self.hosts():
+            (host / "extra").write_text(report)
+            edit(host / "artifacts.json", lambda d: (
+                d.update(input_set_sha256=input_hash),
+                d["artifacts"].append({**row, "size": len(report),
+                                       "sha256": sha(report.encode())})))
+        done, data = self.gate()
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        verdicts = {g["id"]: g["verdict"] for g in data["gates"]}
+        self.assertEqual(verdicts.pop("Q03"), "fail")
+        self.assertEqual(set(verdicts.values()), {"pass"}, verdicts)
+
+    def test_a_wrong_type_is_a_schema_error_whatever_else_fails(self):
+        def job(**changes):
+            return lambda d: d["jobs"]["Rust stable / Linux"].update(changes)
+
+        cases = [("rev01.json", lambda d: d.update(input_set_sha256=5)),
+                 ("rev01.json", lambda d: d.update(pr_head=5)),
+                 ("rev01.json", lambda d: d.update(tested_merge=[])),
+                 ("rev01.json", job(commit=5)), ("rev01.json", job(run_id="7")),
+                 ("rev01.json", job(result=True)),
+                 ("pkg01.json", lambda d: d.update(packages=[])),
+                 ("pkg01.json", lambda d: d["packages"].update({CRATE: 5})),
+                 ("hosts/linux-msrv/record.json",
+                  lambda d: d["environment"].update({"baseline tag": 5})),
+                 ("hosts/linux-msrv/artifacts.json", lambda d: d.update(arch=5)),
+                 ("hosts/linux-msrv/artifacts.json", lambda d: d.update(os=[])),
+                 ("hosts/linux-msrv/build.json", lambda d: d.update(rustflags=5))]
+        # Each of these would end a gate with 1 before it reached the field.
+        first = {"rev01.json": lambda: edit(
+                     self.evidence / "rev01.json",
+                     lambda d: d["items"].update(human_approval="fail")),
+                 "pkg01.json": lambda: edit(
+                     self.evidence / "pkg01.json",
+                     lambda d: d["items"].update(inventory="not run")),
+                 "hosts": lambda: (self.evidence / "inputs.json").unlink()}
+        for number, (name, change) in enumerate(cases):
+            for failing in [False, True]:
+                with self.subTest(number=number, name=name, another_failure=failing):
+                    edit(self.fresh() / name, change)
+                    env = None
+                    if failing:
+                        first[name.split("/")[0]]()
+                        env = {"FAKE_PROVENANCE": "asset hash mismatch"}
+                    done, data = self.gate(env=env)
+                    self.assertEqual((done.returncode, data), (2, None),
+                                     done.stdout + done.stderr)
+
+    def test_a_schema_error_behind_an_earlier_failure(self):
+        # A gate stops at its first failure and never opens these files itself.
+        with self.subTest("lic01.json behind a failed provenance check"):
+            edit(self.fresh() / "lic01.json", lambda d: d.update(commit=5))
+            done, data = self.gate(env={"FAKE_PROVENANCE": "asset hash mismatch"})
+            self.assertEqual((done.returncode, data), (2, None), done.stdout + done.stderr)
+        with self.subTest("a later host behind a failed one"):
+            evidence = self.fresh()
+            edit(evidence / "hosts" / "linux-msrv" / "artifacts.json",
+                 lambda d: d.update(arch="riscv64"))
+            edit(evidence / "hosts" / "macos-stable" / "record.json",
+                 lambda d: d["environment"].update({"baseline tag": 5}))
+            done, data = self.gate()
+            self.assertEqual((done.returncode, data), (2, None), done.stdout + done.stderr)
+
+    def earlier_pass(self):
+        """A summary that says ready, as a passing run leaves it."""
+        out = self.fresh().parent / "out"
+        out.mkdir()
+        (out / "gate.json").write_text('{"release_ready": true}')
+        (out / "gate.md").write_text("- release ready: true")
+        return out
+
+    def test_a_rejected_run_leaves_no_earlier_summary(self):
+        script = str(self.repo / "scripts" / "release_check.py")
+        for extra in [["--full"], ["--binary", script], ["--baseline", script],
+                      ["--unknown"], ["--binary"]]:
+            with self.subTest(extra):
+                out = self.earlier_pass()
+                done, data = self.gate(*extra)
+                self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                self.assertEqual(list(out.iterdir()), [])
+        with self.subTest("no --evidence-dir"):
+            out = self.earlier_pass()
+            done = subprocess.run([sys.executable, script, "--release-gate", "--out", str(out)],
+                                  capture_output=True, text=True)
+            self.assertEqual(done.returncode, 2, done.stderr)
+            self.assertEqual(list(out.iterdir()), [])
+        with self.subTest("--help"):
+            out = self.earlier_pass()
+            done, _ = self.gate("--help")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(len(list(out.iterdir())), 2)
+
+    def test_a_directory_in_place_of_a_summary(self):
+        for blocked, other in [("gate.md", "gate.json"), ("gate.json", "gate.md")]:
+            with self.subTest(blocked):
+                out = self.earlier_pass()
+                (out / blocked).unlink()
+                (out / blocked).mkdir()
+                done, _ = self.gate()
+                self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                self.assertFalse((out / other).exists())
+                self.assertNotIn("release ready", done.stdout)
+
+    def test_a_summary_is_written_whole_or_not_at_all(self):
+        spec = importlib.util.spec_from_file_location("release_check_under_test", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        summary = {"schema_version": 1, "release_ready": True, "candidate": {},
+                   "gates": [], "budgets": []}
+        real = os.replace
+        for failing in ["gate.md", "gate.json"]:
+            with self.subTest(failing=failing):
+                out = self.earlier_pass()
+
+                def replace(source, target):
+                    if Path(target).name == failing:
+                        raise OSError("disk full")
+                    real(source, target)
+
+                with mock.patch.object(module.os, "replace", replace):
+                    with self.assertRaises(OSError):
+                        module.write_summary(out, summary)
+                self.assertEqual(list(out.iterdir()), [])
+        out = self.earlier_pass()
+        module.write_summary(out, summary)
+        self.assertEqual(sorted(p.name for p in out.iterdir()), ["gate.json", "gate.md"])
 
     def test_a_required_item_that_did_not_run(self):
         for gate, items in ITEMS.items():

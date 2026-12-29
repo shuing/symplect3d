@@ -44,7 +44,7 @@ These are proposed limits for discussion, not requirements.
 | P02 | Peak resident memory of a 3840×2160 Beauty and Clay pair, 1 sample | `release_check.py --full` | below 2,000,000,000 bytes per process | `release_check.py` on Linux and macOS |
 | P03 | Median CPU time against the previous release | `release_check.py --baseline`, which runs `scripts/bench.py` | ratio at most 1.10 in every case | `release_check.py` |
 
-Record CPU medians, peak resident memory and file hashes. Elapsed time depends on the machine and its load, so never use it to pass or fail a release. P03 also records whether the output matches the baseline. A difference is not a failure, because a release may change output on purpose. Check that `CHANGELOG.md` says so. The record also lists the six output files of one run (R04), to compare across systems.
+Record CPU medians, peak resident memory and file hashes. Elapsed time depends on the machine and its load, so never use it to pass or fail a release. P03 also records whether the output matches the baseline. For the local record a difference is not a failure, because a release may change output on purpose. Check that `CHANGELOG.md` says so. The release gate is stricter: COMP01 fails on any difference from the previous release. The record also lists the six output files of one run (R04), to compare across systems.
 
 ## Compare CPU artifacts across hosts
 
@@ -96,7 +96,13 @@ The gate judges the collected evidence of one release candidate. It builds and r
 python3 scripts/release_check.py --release-gate --evidence-dir out/evidence --out out/gate
 ```
 
-It writes `gate.json` and `gate.md` to `--out`, or to the evidence directory without it. Exit code 0 means that every gate passed, 1 that one failed, has missing or stale evidence or lists an item as `not run`, and 2 that the arguments or an evidence file break their schema. Every gate is required. The budgets P02 and P03 are listed and do not change the exit code.
+It writes `gate.json` and `gate.md` to `--out`, or to the evidence directory without it. Exit code 0 means that every gate passed, 1 that one failed, has missing or stale evidence or lists an item as `not run`, and 2 that the arguments or an evidence file break their schema, or that a summary cannot be replaced. A run removes the earlier summary first, so that a rejected run leaves none. Every gate is required.
+
+COMP01 takes the output comparison from P03 and accepts it only from a P03 that passed, so a CPU time over the limit fails the release gate. A failed P02 is listed and does not change the exit code. The gate likewise reads R04 and R05 only if they passed.
+
+The baseline is the previous release tag that the candidate contains. Resolving it needs the history and all release tags in the checkout: run `git fetch --tags` first, and add `--unshallow` to the fetch in a shallow clone.
+
+The evidence directory holds only directories and regular files. A symlink, FIFO or other special file anywhere below it fails every gate.
 
 ```text
 inputs.json          the reviewed input set of compare_artifacts.py

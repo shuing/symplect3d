@@ -8,7 +8,8 @@ docs/release-checks.md. This local record never qualifies a release on its own.
 With --release-gate, no build or render runs. The evidence of all hosts in --evidence-dir
 is judged against the checkout, and gate.json and gate.md are written to --out.
 Exit codes: 0 every required check passed, 1 a required check failed or did not run,
-2 invalid arguments or, with --release-gate, evidence that breaks its schema."""
+2 invalid arguments or, with --release-gate, evidence that breaks its schema or a summary
+that cannot be replaced."""
 
 import argparse
 import datetime
@@ -23,6 +24,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+from functools import partial
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -129,8 +131,16 @@ def render(check, binary, scene, out, *options, threads=None):
                    "--out", out, "--qa-json", out / "qa.json"], threads=threads)
 
 
+def unique_keys(pairs):
+    # json keeps the last value of a repeated key, which would hide a "pass": false.
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        raise ValueError("a JSON key is repeated")
+    return found
+
+
 def read_qa(path):
-    report = json.loads(path.read_text(encoding="utf-8"))
+    report = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_keys)
     require(report["pass"] is True
             and report["geometry_parity_mismatch_px"] == 0
             and report["clay_max_chroma_diff"] == 0
@@ -528,6 +538,16 @@ BUILTIN_KINDS = {"beauty": "{} beauty_0000.png", "clay": "{} clay_0000.png",
                  "qa": "{} qa.json", "wav_3s": "{} 3 s, 3 runs",
                  "wav_30s": "{} 30 s, 3 runs"}
 GATE_THREADS = (1, 2, 4)
+# The files of each scene that bench.py hashes for its reference and that R04 lists.
+REFERENCE_FILES = ("beauty_0000.png", "clay_0000.png", "qa.json")
+EXTRA_FIELDS = {"PKG01": ("packages",),
+                "REV01": ("input_set_sha256", "pr_head", "tested_merge", "jobs")}
+HOST_FILES = ("artifacts.json", "build.json", "record.json")
+# The fields of the environment in record.json that the gate reads.
+ENVIRONMENT_READ = ("checkout commit", "working tree changed", "Cargo.lock SHA-256", "target",
+                    "binary SHA-256", "version", "baseline SHA-256", "baseline version",
+                    "baseline tag", "rustc", "system")
+GATE_OUTPUTS = ("gate.json", "gate.md")
 
 
 class Evidence:
@@ -553,11 +573,44 @@ class Evidence:
         require(commit == self.commit, f"{label}: stale, made for another commit")
         require(lock == self.lock, f"{label}: made with another Cargo.lock")
 
-    def load(self, name):
+    def unsafe_entry(self):
+        """The first symlink or special file below the directory. Opening one could leave
+        the directory or wait forever for a writer."""
+        pending = [self.directory]
+        while pending:
+            with os.scandir(pending.pop()) as entries:
+                for entry in sorted(entries, key=lambda item: item.name):
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(entry.path)
+                    elif not entry.is_file(follow_symlinks=False):
+                        return Path(entry.path).relative_to(self.directory)
+        return None
+
+    def file(self, name):
         path = self.directory / name
-        if not path.is_file():
-            raise NotRun(f"missing evidence file {name}")
-        return self.tool.load_json(path.read_bytes())
+        if path.is_file():
+            return path
+        require(not os.path.lexists(path), f"{name} is not a regular file")
+        raise NotRun(f"missing evidence file {name}")
+
+    def load(self, name):
+        return self.tool.load_json(self.file(name).read_bytes())
+
+    def host_directories(self):
+        root = self.directory / "hosts"
+        return sorted(p for p in root.iterdir() if p.is_dir()) if root.is_dir() else []
+
+    def check_schemas(self):
+        """Raise SchemaError for a malformed file, also where a verdict would hide it."""
+        readers = [self.inputs]
+        readers += [partial(self.attestation_file, gate) for gate in ATTESTED]
+        readers += [partial(self.host_file, directory, name)
+                    for directory in self.host_directories() for name in HOST_FILES]
+        for read in readers:
+            try:
+                read()
+            except (NotRun, Failed, self.tool.GateFailure, OSError):
+                pass  # judge() reports it.
 
     def text(self, value, name, pattern=None):
         if pattern:
@@ -572,24 +625,35 @@ class Evidence:
     def hosts(self):
         """Every directory below hosts/ with its manifest, build record and local record."""
         if self.loaded is None:
-            root = self.directory / "hosts"
-            found = sorted(p for p in root.iterdir() if p.is_dir()) if root.is_dir() else []
+            found = self.host_directories()
             if not found:
                 raise NotRun("no host evidence below hosts/")
             loaded = []
             for directory in found:
-                self.tool.public_id(directory.name)
-                prefix = f"hosts/{directory.name}"
-                host = {"name": directory.name, "directory": directory,
-                        "manifest": self.load(f"{prefix}/artifacts.json"),
-                        "build": self.load(f"{prefix}/build.json"),
-                        "record": self.load(f"{prefix}/record.json")}
-                host["rows"] = self.tool.validate(host["manifest"])
-                self.check_build(host["build"])
-                self.check_record(host["record"])
-                loaded.append(host)
+                manifest, build, record = (self.host_file(directory, name)
+                                           for name in HOST_FILES)
+                loaded.append({"name": directory.name, "directory": directory,
+                               "manifest": manifest, "build": build, "record": record,
+                               "rows": self.tool.validate(manifest)})
             self.loaded = loaded
         return self.loaded
+
+    def host_file(self, directory, name):
+        """Read one file of a host and check its schema."""
+        self.tool.public_id(directory.name)
+        data = self.load(f"hosts/{directory.name}/{name}")
+        if name == "build.json":
+            self.check_build(data)
+        elif name == "record.json":
+            self.check_record(data)
+        else:
+            # compare_artifacts calls these a failed gate. Here a wrong type is a schema error.
+            if isinstance(data, dict):
+                for key in ("os", "arch", "target"):
+                    if key in data:
+                        self.text(data[key], key)
+            self.tool.validate(data)
+        return data
 
     def check_build(self, build):
         self.tool.fields(build, ("schema_version", "commit", "cargo_lock_sha256", "rustc",
@@ -609,10 +673,14 @@ class Evidence:
             self.tool.public_id(feature)
 
     def check_record(self, record):
-        # IDs, kinds and verdicts are copied into the summary, so their form is fixed.
-        forms = {"id": r"[A-Z0-9]{1,8}(/[A-Z0-9]{1,8})?",
-                 "kind": "required|informational|budget", "verdict": "pass|fail|not run"}
+        # IDs, kinds and verdicts are copied into the summary. Only the IDs of this checkout
+        # pass, so that no other word, such as an account name, can take their place.
+        known = "|".join(re.escape(name) for name, *_ in checks())
+        forms = {"id": known, "kind": "required|informational|budget",
+                 "verdict": "pass|fail|not run"}
         ok = (isinstance(record, dict) and isinstance(record.get("environment"), dict)
+              and all(isinstance(record["environment"].get(key, ""), str)
+                      for key in ENVIRONMENT_READ)
               and isinstance(record.get("checks"), list)
               and all(isinstance(c, dict) and isinstance(c.get("measured"), list)
                       and all(isinstance(line, str) for line in c["measured"])
@@ -625,32 +693,65 @@ class Evidence:
             raise self.tool.SchemaError("record.json does not follow the local record schema")
 
     def inputs(self):
-        path = self.directory / "inputs.json"
-        if not path.is_file():
-            raise NotRun("missing evidence file inputs.json")
+        path = self.file("inputs.json")
         return (path, *self.tool.read_input_set(path))
 
-    def attestation(self, gate, *extra):
-        """Read <gate>.json and require a pass for every item of the gate."""
-        name = f"{gate.lower()}.json"
-        data = self.load(name)
-        self.tool.fields(data, ("schema_version", "id", "commit", "cargo_lock_sha256",
-                                "items", *extra))
-        self.version_one(data)
-        self.text(data["commit"], "commit", self.tool.COMMIT)
-        self.text(data["cargo_lock_sha256"], "cargo_lock_sha256", self.tool.SHA256)
-        if data["id"] != gate:
-            raise self.tool.SchemaError("evidence id does not match its file name")
-        self.check_commit(data["commit"], data["cargo_lock_sha256"], name)
+    def required_items(self, gate):
         required = list(ATTESTED[gate])
         if gate == "COMP01":
             builds = ["default", *self.features] + (["all"] if len(self.features) > 1 else [])
             required += [f"{toolchain}_{build}" for toolchain in ("msrv", "stable")
                          for build in builds]
+        return required
+
+    def attestation_file(self, gate):
+        """Read <gate>.json and check its schema, whatever its results are."""
+        name = f"{gate.lower()}.json"
+        data = self.load(name)
+        self.tool.fields(data, ("schema_version", "id", "commit", "cargo_lock_sha256",
+                                "items", *EXTRA_FIELDS.get(gate, ())))
+        self.version_one(data)
+        self.text(data["commit"], "commit", self.tool.COMMIT)
+        self.text(data["cargo_lock_sha256"], "cargo_lock_sha256", self.tool.SHA256)
+        if data["id"] != gate:
+            raise self.tool.SchemaError("evidence id does not match its file name")
         items = data["items"]
-        if (not isinstance(items, dict) or set(items) - set(required)
+        if (not isinstance(items, dict) or set(items) - set(self.required_items(gate))
                 or any(value not in ("pass", "fail", "not run") for value in items.values())):
             raise self.tool.SchemaError(f"invalid items in {name}")
+        if gate == "PKG01":
+            self.check_packages(data["packages"])
+        if gate == "REV01":
+            self.check_review(data)
+        return data
+
+    def check_packages(self, packages):
+        if not isinstance(packages, dict):
+            raise self.tool.SchemaError("expected a packages object")
+        for name, value in packages.items():
+            self.tool.public_id(name)
+            self.text(value, "package SHA-256", self.tool.SHA256)
+
+    def check_review(self, data):
+        self.text(data["input_set_sha256"], "input_set_sha256", self.tool.SHA256)
+        for name in ("pr_head", "tested_merge"):
+            self.text(data[name], name, self.tool.COMMIT)
+        jobs = data["jobs"]
+        if not isinstance(jobs, dict) or set(jobs) - set(CI_JOBS):
+            raise self.tool.SchemaError("invalid jobs in rev01.json")
+        for job in jobs.values():
+            self.tool.fields(job, ("result", "commit", "run_id"))
+            if (job["result"] not in ("pass", "fail", "not run")
+                    or type(job["run_id"]) is not int or job["run_id"] <= 0):
+                raise self.tool.SchemaError("invalid CI job")
+            self.text(job["commit"], "job commit", self.tool.COMMIT)
+
+    def attestation(self, gate):
+        """Read <gate>.json and require a pass for every item of the gate."""
+        name = f"{gate.lower()}.json"
+        data = self.attestation_file(gate)
+        self.check_commit(data["commit"], data["cargo_lock_sha256"], name)
+        required, items = self.required_items(gate), data["items"]
         failed = [item for item in required if items.get(item) == "fail"]
         require(not failed, f"{name}: failed: {', '.join(failed)}")
         missing = [item for item in required if items.get(item) != "pass"]
@@ -705,6 +806,27 @@ def gate_sources(evidence):
                 f"{name}: record.json says that the required checks did not pass")
 
 
+def measured_by(host, item):
+    """The measured lines of a local check. They mean something only if it passed."""
+    found = next((c for c in host["record"]["checks"] if c["id"] == item), None)
+    verdict = found["verdict"] if found else "not run"
+    require(verdict != "fail", f"{host['name']}: {item} did not pass in record.json")
+    if verdict != "pass":
+        raise NotRun(f"{host['name']}: {item} is not run in record.json")
+    return found["measured"]
+
+
+def digests(lines, prefix=""):
+    """The `name: digest` lines of a check that start with prefix, one digest for each name."""
+    found = {}
+    for line in lines:
+        if line.startswith(prefix) and ": " in line:
+            name, value = line[len(prefix):].rsplit(": ", 1)
+            require(found.setdefault(name, value) == value,
+                    "record.json names two digests for one file")
+    return found
+
+
 def numbers(version):
     return tuple(int(part) for part in re.match(r"(\d+)\.(\d+)\.(\d+)", version).groups())
 
@@ -743,8 +865,7 @@ def gate_cross_host(evidence):
             require(row["sha256"] == first, f"{name}: case={case} tick={tick} kind={kind} "
                     "differs between threads or repeats")
         # The manifest must come from the binary that record.json checked.
-        recorded = dict(line.rsplit(": ", 1) for c in host["record"]["checks"]
-                        if c["id"] in ("R04", "R05") for line in c["measured"] if ": " in line)
+        recorded = digests(measured_by(host, "R04") + measured_by(host, "R05"))
         for scene in SCENES:
             for kind, label in BUILTIN_KINDS.items():
                 require(recorded.get(label.format(scene)) == same[scene, 0, kind],
@@ -788,16 +909,28 @@ def gate_visual(evidence):
 def gate_compat(evidence):
     evidence.attestation("COMP01")
     for host in evidence.hosts():
-        name, record = host["name"], host["record"]
-        measured = [line for c in record["checks"] if c["id"] == "P03" for line in c["measured"]]
-        require(not any("output: CHANGED" in line for line in measured),
+        name, environment = host["name"], host["record"]["environment"]
+        # A changed output is named as such, whatever the CPU budget of P03 says.
+        require(not any("output: CHANGED" in line for c in host["record"]["checks"]
+                        if c["id"] == "P03" for line in c["measured"]),
                 f"{name}: output changed from the baseline")
-        if not any(BASELINE_SAME in line for line in measured):
+        measured = measured_by(host, "P03")
+        if BASELINE_SAME not in measured:
             raise NotRun(f"{name}: record.json has no baseline comparison (--baseline)")
+        # The reference digests are those of the baseline, R04 lists those of the candidate.
+        reference = digests(measured, "reference ")
+        current = digests(measured_by(host, "R04"))
+        differ = [key for scene in SCENES for key in
+                  (f"{scene} {file}" for file in REFERENCE_FILES)
+                  if key not in reference or reference[key] != current.get(key)]
+        require(not differ, f"{name}: the P03 reference digests are not those of R04 for "
+                f"{', '.join(differ)}")
         tag = previous_release(evidence.version)
         commit = tag and output_of(["git", "rev-parse", "--verify", f"{tag}^{{commit}}"])
-        require(commit and record["environment"].get("baseline tag") == f"{tag} ({commit})",
+        require(commit and environment.get("baseline tag") == f"{tag} ({commit})",
                 f"{name}: the baseline is not the previous release tag of this checkout")
+        require(environment.get("baseline version") == f"symplect3d {tag[1:]}",
+                f"{name}: the baseline binary does not report version {tag[1:]}")
 
 
 def gate_license(evidence):
@@ -812,12 +945,7 @@ def gate_license(evidence):
 
 
 def gate_package(evidence):
-    packages = evidence.attestation("PKG01", "packages")["packages"]
-    if not isinstance(packages, dict):
-        raise evidence.tool.SchemaError("expected a packages object")
-    for name, value in packages.items():
-        evidence.tool.public_id(name)
-        evidence.text(value, "package SHA-256", evidence.tool.SHA256)
+    packages = evidence.attestation("PKG01")["packages"]
     crate = f"symplect3d-{evidence.version}.crate"
     require(crate in packages and any(name.endswith(".zip") for name in packages),
             f"pkg01.json needs {crate} and a .zip")
@@ -825,31 +953,23 @@ def gate_package(evidence):
     present = {p.name for p in root.iterdir()} if root.is_dir() else set()
     require(present == set(packages), "packages/ and pkg01.json list different files")
     for name, value in packages.items():
+        require((root / name).is_file(), f"package {name} is not a regular file")
         require(digest(root / name) == value, f"package {name} differs from pkg01.json")
 
 
 def gate_review(evidence):
-    data = evidence.attestation("REV01", "input_set_sha256", "pr_head", "tested_merge", "jobs")
+    data = evidence.attestation("REV01")
     _, input_hash, _ = evidence.inputs()
     require(data["input_set_sha256"] == input_hash, "rev01.json reviewed another inputs.json")
-    for name in ("pr_head", "tested_merge"):
-        evidence.text(data[name], name, evidence.tool.COMMIT)
     # The candidate is the PR head itself or the commit that merged it.
     line = (output_of(["git", "rev-list", "--parents", "-n", "1", "HEAD"]) or "").split()
     require(data["pr_head"] in line[:1] + line[2:],
             "the PR head is not what the candidate merged")
     jobs = data["jobs"]
-    if not isinstance(jobs, dict) or set(jobs) - set(CI_JOBS):
-        raise evidence.tool.SchemaError("invalid jobs in rev01.json")
     for name in CI_JOBS:
         if name not in jobs:
             raise NotRun(f"CI job {name} is not recorded")
         job = jobs[name]
-        evidence.tool.fields(job, ("result", "commit", "run_id"))
-        if (job["result"] not in ("pass", "fail", "not run")
-                or type(job["run_id"]) is not int or job["run_id"] <= 0):
-            raise evidence.tool.SchemaError("invalid CI job")
-        evidence.text(job["commit"], "job commit", evidence.tool.COMMIT)
         require(job["result"] != "fail", f"CI job {name} failed")
         if job["result"] != "pass":
             raise NotRun(f"CI job {name} did not run")
@@ -867,8 +987,8 @@ def gates():
          "set has the same bytes everywhere", gate_cross_host),
         ("Q03", "Every QA report passes. Saved states, ray count, order and resume are "
          "recorded", gate_visual),
-        ("COMP01", "Output equals the earlier release and the API and tests are recorded",
-         gate_compat),
+        ("COMP01", "P03 passes with the output of the previous release, and the API and tests "
+         "are recorded", gate_compat),
         ("LIC01", "Provenance check passes and the license review is recorded", gate_license),
         ("PKG01", "The .crate and .zip match their recorded digests and review", gate_package),
         ("REV01", "Five CI jobs, independent review and human approval for this candidate",
@@ -903,22 +1023,66 @@ def gate_markdown(summary):
     lines += ["", "| ID | Verdict | Expected | Reason |", "| --- | --- | --- | --- |"]
     lines += [f"| {g['id']} | {g['verdict']} | {g['expected']} | {g['reason']} |"
               for g in summary["gates"]]
-    lines += ["", "Budgets do not change the verdict. Explain a failed one in the release notes.",
-              ""]
+    lines += ["", "A failed P02 does not change the verdict. Explain it in the release notes. "
+              "COMP01 needs a passing P03.", ""]
     lines += [f"- {b['host']} {b['id']}: {b['verdict']}" for b in summary["budgets"]]
     return "\n".join(lines) + "\n"
+
+
+def discard_summary(directory):
+    """Remove the summary of an earlier run. What cannot be removed is reported later."""
+    for name in GATE_OUTPUTS if directory else ():
+        try:
+            (directory / name).unlink()
+        except OSError:
+            pass
+
+
+def write_summary(out, summary):
+    """Write both files or neither. gate.json comes last, so it never stands alone."""
+    texts = {"gate.md": gate_markdown(summary),
+             "gate.json": json.dumps(summary, indent=2) + "\n"}
+    written = {}
+    try:
+        for name, text in texts.items():
+            path = out / f".{name}.{os.getpid()}.tmp"
+            with path.open("x", encoding="utf-8") as file:
+                written[name] = path
+                file.write(text)
+        for name, path in written.items():
+            os.replace(path, out / name)
+    except BaseException:
+        for path in written.values():
+            path.unlink(missing_ok=True)
+        discard_summary(out)
+        raise
+
+
+def evidence_results(evidence):
+    """Judge every gate, unless the directory holds something that must not be opened."""
+    try:
+        unsafe = evidence.unsafe_entry()
+    except OSError as error:
+        reason = f"could not read evidence ({type(error).__name__})"
+    else:
+        if unsafe is None:
+            evidence.check_schemas()
+            return judge(evidence)
+        try:
+            for part in unsafe.parts:
+                evidence.tool.public_id(part)
+            shown = unsafe.as_posix()
+        except evidence.tool.SchemaError:
+            shown = "an entry"  # Its name is not fit for the summary.
+        reason = f"the evidence holds a symlink or special file: {shown}"
+    return [{"id": name, "verdict": "fail", "expected": expected, "reason": reason}
+            for name, expected, _ in gates()]
 
 
 def release_gate(parser, args):
     # Imported here, so that the local checks do not depend on it.
     import compare_artifacts
     out = args.out or args.evidence_dir
-    # An earlier verdict must not survive a run that stops early.
-    for name in ["gate.json", "gate.md"]:
-        try:
-            (out / name).unlink()
-        except OSError:
-            pass  # A directory that cannot be used is reported below.
     # resolve() raises RuntimeError on a symlink loop before Python 3.13.
     try:
         directory = args.evidence_dir.resolve()
@@ -930,9 +1094,12 @@ def release_gate(parser, args):
         redact = Redactor([(directory, "$EVIDENCE"), (out.resolve(), "$OUT"), (ROOT, ".")])
     except (OSError, RuntimeError) as error:
         parser.error(f"--out: could not use it ({type(error).__name__})")
+    # main() removed them. One that is still there would outlive or block this run.
+    if any(os.path.lexists(out / name) for name in GATE_OUTPUTS):
+        parser.error("--out: gate.json or gate.md is a directory or cannot be replaced")
     try:
         evidence = Evidence(directory, compare_artifacts)
-        results = judge(evidence)
+        results = evidence_results(evidence)
     except compare_artifacts.SchemaError as error:
         parser.error(redact(f"evidence schema: {error}"))
     except OSError as error:
@@ -954,14 +1121,23 @@ def release_gate(parser, args):
                              "version": redact(evidence.version)},
                "gates": results, "budgets": budgets}
     try:
-        (out / "gate.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-        (out / "gate.md").write_text(gate_markdown(summary), encoding="utf-8")
+        write_summary(out, summary)
     except OSError as error:
         print(f"release_check: could not write the summary ({type(error).__name__})",
               file=sys.stderr)
         return 1
     print(f"release ready: {str(ready).lower()}")
     return 0 if ready else 1
+
+
+def gate_output_directory():
+    """Where a gate run would write, read before any argument can be rejected."""
+    early = argparse.ArgumentParser(add_help=False)
+    early.add_argument("--release-gate", action="store_true")
+    early.add_argument("--evidence-dir", nargs="?", type=Path)
+    early.add_argument("--out", nargs="?", type=Path)
+    found = early.parse_known_args()[0]
+    return (found.out or found.evidence_dir) if found.release_gate else None
 
 
 def main():
@@ -975,8 +1151,16 @@ def main():
     parser.add_argument("--release-gate", action="store_true",
                         help="judge the evidence of all hosts")
     parser.add_argument("--evidence-dir", type=Path, help="evidence for --release-gate")
-    args = parser.parse_args()
+    # No rejected run may leave an earlier pass, so a summary goes before any verdict.
+    summary_directory = gate_output_directory()
+    try:
+        args = parser.parse_args()
+    except SystemExit as stop:
+        if stop.code:  # --help is not a rejected run.
+            discard_summary(summary_directory)
+        raise
     if args.release_gate:
+        discard_summary(summary_directory)
         if args.evidence_dir is None:
             parser.error("--release-gate needs --evidence-dir")
         if args.binary or args.baseline or args.full:
