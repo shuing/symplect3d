@@ -516,7 +516,7 @@ fn hermite(t: f32) -> [[f32; 4]; 2] {
 
 impl Tile {
     /// Height and slopes at a finite point.
-    #[inline]
+    #[inline(always)]
     fn sample(&self, xz: Vec2) -> (f32, Vec2) {
         let mask = self.n - 1;
         let axis = |x: f32| {

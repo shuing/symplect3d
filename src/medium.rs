@@ -139,7 +139,7 @@ impl DensityGrid {
     }
 
     /// Value at a point of the box. Points that rounding put just outside count as on its face.
-    #[inline]
+    #[inline(always)]
     fn interpolate(&self, p: Vec3) -> f32 {
         let q = (p - self.origin) / self.cell;
         let [nx, ny, nz] = self.dims;
@@ -174,8 +174,9 @@ impl DensityGrid {
 /// that falls off over a cell gives a smoother edge. Cells inside a body are interpolated with
 /// those around it, so give them the value of the nearest point of its surface.
 ///
-/// The integral takes midpoint steps of half a cell. Fails if `dir` is zero or not finite, or
-/// `solid` returns a negative number or NaN.
+/// The integral takes midpoint steps of half a cell. Fails if `dir` is zero or not finite,
+/// `solid` returns a negative number or NaN, or the grid is so large that the length of a path
+/// through it does not fit in f32.
 pub fn optical_depth<B: ComputeBackend + ?Sized>(
     grid: &DensityGrid,
     dir: Vec3,
@@ -189,7 +190,10 @@ pub fn optical_depth<B: ComputeBackend + ?Sized>(
     }
     let dir = (dir / scale).normalize();
     let bounds = grid.bounds();
-    let [nx, ny, _] = grid.dims;
+    let [nx, ny, nz] = grid.dims;
+    // A ray from a centre leaves the box after at most `2 * (nx + ny + nz)` half cells, or
+    // twice that where rounding stretched the box far from the origin.
+    let most_steps = (8 * (nx + ny + nz)) as f32;
     let mut data = vec![0.0; grid.data.len()];
     let mut rows: Vec<_> = data.chunks_exact_mut(nx).collect();
     backend.try_for_each_mut(&mut rows, |row, values| {
@@ -204,8 +208,11 @@ pub fn optical_depth<B: ComputeBackend + ?Sized>(
             let length = bounds
                 .intersect(&Ray { origin: p, dir }, 0.0, f32::INFINITY)
                 .map_or(0.0, |(_, far)| far);
-            // A ray from a centre leaves the box after at most `2 * sum of dims` half cells.
             let steps = (length / (0.5 * grid.cell)).ceil().max(1.0);
+            // The far face of a huge box is infinitely far in f32.
+            if !(length.is_finite() && steps <= most_steps) {
+                return Err("the path through the grid is too long for f32");
+            }
             let h = length / steps;
             let mut sum = 0.0;
             for s in 0..steps as usize {

@@ -477,10 +477,11 @@ impl Gpu {
     /// ```
     pub fn kernel(&self, modules: &[&str]) -> Result<Kernel, GpuError> {
         let device = &self.device;
-        let compile = |arithmetic, entry| {
-            let modules = modules.iter().copied();
-            let modules = modules.map(|m| if m == NATIVE { arithmetic } else { m });
-            let source: Vec<&str> = [FRAME].into_iter().chain(modules).collect();
+        // [NATIVE] also counts inside a longer module or without its final newline.
+        let marker = NATIVE.trim_end();
+        let compile = |arithmetic: &str, entry| {
+            let modules = modules.iter().map(|m| m.replace(marker, arithmetic));
+            let source: Vec<String> = [FRAME.to_owned()].into_iter().chain(modules).collect();
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: None,
                 source: wgpu::ShaderSource::Wgsl(source.join("\n").into()),
@@ -499,7 +500,7 @@ impl Gpu {
                 cache: None,
             })
         };
-        let native = self.native && modules.contains(&NATIVE);
+        let native = self.native && modules.iter().any(|m| m.contains(marker));
         self.checked(GpuError::Kernel, || {
             Ok(Kernel {
                 device: Arc::clone(&self.device),
@@ -560,8 +561,13 @@ impl Gpu {
             let failures = self.upload(&vec![u32::MAX; passes.len()])?;
             let empty = self.upload(&NO_RETRIES)?;
             let usage = wgpu::BufferUsages::COPY_DST;
-            let groups = self.buffer(12, usage | wgpu::BufferUsages::INDIRECT);
-            let retries = if kernel.exact.is_some() {
+            // Only a second dispatch needs the buffer for its size, and only devices that
+            // support indirect dispatch get such a kernel.
+            let second = kernel.exact.as_ref().map(|exact| {
+                let groups = self.buffer(12, usage | wgpu::BufferUsages::INDIRECT);
+                (exact, groups)
+            });
+            let retries = if second.is_some() {
                 let usage = usage | wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC;
                 self.buffer(empty.size() + 4 * u64::from(items), usage)
             } else {
@@ -606,13 +612,13 @@ impl Gpu {
                 compute.set_bind_group(0, &bindings, &[pass * block]);
                 compute.dispatch_workgroups(size[0], size[1], 1);
                 drop(compute);
-                if let Some(exact) = &kernel.exact {
+                if let Some((exact, groups)) = &second {
                     // Usually no item is on the list, and this dispatch is empty.
-                    encoder.copy_buffer_to_buffer(&retries, 0, &groups, 0, groups.size());
+                    encoder.copy_buffer_to_buffer(&retries, 0, groups, 0, groups.size());
                     let mut compute = encoder.begin_compute_pass(&Default::default());
                     compute.set_pipeline(exact);
                     compute.set_bind_group(0, &bindings, &[pass * block]);
-                    compute.dispatch_workgroups_indirect(&groups, 0);
+                    compute.dispatch_workgroups_indirect(groups, 0);
                 }
                 self.queue.submit([encoder.finish()]);
             }

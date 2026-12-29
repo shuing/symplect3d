@@ -434,6 +434,9 @@ fn same_file(first: &Path, second: &Path) -> io::Error {
     ))
 }
 
+/// Most frames whose outputs are compared before the first one is rendered.
+const CHECKED_FRAMES: u32 = 1 << 16;
+
 /// Links can make two outputs one file, so that a report would overwrite an image.
 fn require_separate_files(outputs: impl Iterator<Item = PathBuf>) -> io::Result<()> {
     let mut targets = HashMap::new();
@@ -494,13 +497,14 @@ fn cannot_start(threads: impl fmt::Display, e: rayon::ThreadPoolBuildError) -> i
 /// first use of Rayon, which would start them as well, but panic if the system refuses.
 fn start_threads(threads: Option<usize>) -> io::Result<()> {
     if threads.is_none() {
-        // Rayon reads the variable in the same way, and ignores what is not a number.
-        let wanted = env::var("RAYON_NUM_THREADS").ok();
-        let wanted = wanted.and_then(|n| n.parse::<usize>().ok()).unwrap_or(0);
+        // Rayon reads the variables in the same way: it ignores what is not a number, and the
+        // old name counts only if the new one has none, even 0.
+        let variable = |name| env::var(name).ok()?.parse().ok().map(|n: usize| (name, n));
+        let wanted = variable("RAYON_NUM_THREADS").or_else(|| variable("RAYON_RS_NUM_CPUS"));
         let most = max_threads();
-        if wanted > most {
+        if let Some((name, wanted)) = wanted.filter(|&(_, n)| n > most) {
             return Err(io::Error::other(format!(
-                "RAYON_NUM_THREADS must be at most {most}, got {wanted}"
+                "{name} must be at most {most}, got {wanted}"
             )));
         }
     }
@@ -614,7 +618,10 @@ fn cmd_render(args: &[&str], progress: bool) -> io::Result<()> {
         RenderPass::Split => &["split"],
         RenderPass::Timeline => &["timeline"],
     };
-    require_separate_files((cfg.frame..=last).flat_map(|frame| {
+    // Holding the paths of billions of frames would run out of memory before the first one.
+    // Past the frames checked here, `write_output` still refuses to overwrite a written file.
+    let checked = last.min(cfg.frame.saturating_add(CHECKED_FRAMES - 1));
+    require_separate_files((cfg.frame..=checked).flat_map(|frame| {
         let images = image_names.iter().map(move |name| image_path(name, frame));
         let motion = motion.map(|path| motion_paths(path, frame, frames));
         images
