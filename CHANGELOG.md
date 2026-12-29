@@ -15,6 +15,7 @@ The Beauty images of both built-in scenes differ from those of v0.2.0. Their Cla
 ### Changed
 
 - `sdf::soft_shadow` never steps farther than the distance to the scene, and reads one more distance where a ray passes something between two steps. Penumbras have fewer rings. A ray that skims a surface needs more steps than before, so check `max_steps`; when they run out, the rest of the ray counts as clear. The sunset scene now uses 64 instead of 20.
+- Motion blur renders faster and gives the same bytes as before. With a shutter, each frame now gets full batches of one sample of up to 64 neighboring pixels, instead of every `samples`-th ray of 64, and no memory is allocated per batch. A `SceneFrame` still shades the samples of a pixel in order on one thread, but with a shutter it shades other pixels between them.
 
 ### Fixed
 
