@@ -13,8 +13,24 @@ fn limited(x: f64, limit: f64) -> f64 {
     x / (1.0 + square(x / limit)).sqrt()
 }
 
+const POSITION_SCALE: f64 = 0.009;
+const VELOCITY_SCALE: f64 = 0.28;
+const FORCE_SCALE: f64 = 23.0;
+
 impl Dynamics {
     pub fn read(&self, arm: f64, force: [f64; 3]) -> Result<Points19, SwayError> {
+        // An infinite denominator would silently turn a finite input into zero.
+        // Check the tightest scale used by either readout before squaring.
+        let fits = |values: &[f64], scale: f64| {
+            values.iter().all(|x| (x / scale).abs() <= f64::MAX.sqrt())
+        };
+        if !fits(&self.z, POSITION_SCALE)
+            || !fits(&self.v, VELOCITY_SCALE)
+            || !fits(&force, FORCE_SCALE)
+        {
+            return Err(SwayError::NumericalFailure);
+        }
+
         let mut f = [0.0; 31];
         f[..5].copy_from_slice(&self.z);
         f[5] = arm;
@@ -29,7 +45,7 @@ impl Dynamics {
         f[21] = arm * arm.abs();
         f[22] = arm * arm;
         f[23..28].copy_from_slice(&self.v.map(|x| limited(x, 0.9)));
-        f[28..].copy_from_slice(&force.map(|x| limited(x, 23.0)));
+        f[28..].copy_from_slice(&force.map(|x| limited(x, FORCE_SCALE)));
 
         let mut points = [[0.0; 3]; 19];
         for (xyz, point) in points.iter_mut().zip(&CASE.points) {
@@ -108,8 +124,8 @@ impl Memory {
         memory[10..14].copy_from_slice(&arm.map(|t| gate * t));
 
         let mut state = [0.0; 28];
-        state[..5].copy_from_slice(&dynamics.z.map(|t| saturate(t / 0.009)));
-        state[5..10].copy_from_slice(&dynamics.v.map(|t| saturate(t / 0.28)));
+        state[..5].copy_from_slice(&dynamics.z.map(|t| saturate(t / POSITION_SCALE)));
+        state[5..10].copy_from_slice(&dynamics.v.map(|t| saturate(t / VELOCITY_SCALE)));
         state[10..16].copy_from_slice(&[p, a[0], b[0], c[0], p.abs() * p, p * p]);
         for (i, t) in a[1..].iter().chain(&b[1..]).enumerate() {
             memory[14 + i] = gate * t * 0.1;
