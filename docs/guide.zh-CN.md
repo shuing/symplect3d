@@ -1213,6 +1213,7 @@ $`\mathbf p`$：像素中心。$`\mathbf X_{t'}`$：该像素当前显示的点�
 | `examples/autumn_leaves.rs` | 叶子堆积并在低垂的太阳前飘落 |
 | `examples/lens_and_light.rs` | 薄透镜、色调曲线、泛光和超过 8 位的文件 |
 | `examples/saved_states.rs` | 按帧保存模拟状态并从文件渲染 |
+| `examples/impact_take.rs` | 把两个方块的碰撞按步保存到文件，并以任意顺序绘制 |
 | `examples/kernel_bench.rs` | 对每种模拟的一步计时并对结果取哈希 |
 | `scripts/farm.py` | 把序列拆成多台机器的任务 |
 | `scripts/pgo.py` | 检查输出字节一致的 PGO 构建 |
