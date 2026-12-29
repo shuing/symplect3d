@@ -3,9 +3,12 @@
 
 The record (record.json and record.md in --out) names each command, the expected
 condition, the measured value and a verdict: pass, fail or not run. See
-docs/release-checks.md.
+docs/release-checks.md. This local record never qualifies a release on its own.
+
+With --release-gate, no build or render runs. The evidence of all hosts in --evidence-dir
+is judged against the checkout, and gate.json and gate.md are written to --out.
 Exit codes: 0 every required check passed, 1 a required check failed or did not run,
-2 invalid arguments."""
+2 invalid arguments or, with --release-gate, evidence that breaks its schema."""
 
 import argparse
 import datetime
@@ -490,6 +493,7 @@ def markdown(info, results):
     lines += ["", "| ID | Kind | Verdict | Expected |", "| --- | --- | --- | --- |"]
     lines += [f"| {r['id']} | {r['kind']} | {r['verdict']} | {r['expected']} |"
               for r in results]
+    lines += ["", "These are local checks of one host. They do not qualify a release."]
     lines += ["", "`$BINARY` is the checked build, `$BASELINE` the older one and `$WORK` an "
               "empty scratch directory.", "U01 to U03 run inside an empty directory. U03 first "
               "makes a file `blocker` and a directory `out/beauty_0000.png` there."]
@@ -501,14 +505,488 @@ def markdown(info, results):
     return "\n".join(lines) + "\n"
 
 
+# Everything below up to main() belongs to --release-gate. It reads evidence and runs no build.
+LOCAL_BUILD = "target/release/symplect3d"
+BASELINE_SAME = "output: identical to the baseline"
+# The job names of .github/workflows. The macOS job runs on main only.
+CI_JOBS = ("Rust 1.85.0 / Linux", "Rust stable / Linux", "Rust stable / Windows",
+           "Python scripts / Linux", "Rust stable / macOS")
+MAIN_ONLY_JOBS = ("Rust stable / macOS",)
+# What a script cannot verify, as named results in <gate>.json.
+ATTESTED = {
+    "Q03": ("saved_states", "primary_ray_count", "reverse_order", "resume"),
+    "COMP01": ("public_api", "v030_consumer", "json_contract", "tag_audio"),
+    "LIC01": ("source_provenance", "license_texts", "dependency_licenses", "consent",
+              "credits_three_languages"),
+    "PKG01": ("inventory", "examples_from_package"),
+    "REV01": ("independent_review", "human_approval", "mutation_evidence"),
+    "MAN01": ("gpu_tests", "visual_review", "cargo_audit", "secret_scan"),
+}
+# The least a reviewed input set holds for each built-in scene, at tick 0. Each kind maps to
+# the line of record.json that must name the same digest.
+BUILTIN_KINDS = {"beauty": "{} beauty_0000.png", "clay": "{} clay_0000.png",
+                 "qa": "{} qa.json", "wav_3s": "{} 3 s, 3 runs",
+                 "wav_30s": "{} 30 s, 3 runs"}
+GATE_THREADS = (1, 2, 4)
+
+
+class Evidence:
+    """The evidence directory and the candidate that it has to describe."""
+
+    def __init__(self, directory, tool):
+        self.tool = tool  # compare_artifacts
+        self.directory = directory
+        manifest = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
+        self.version = re.search(r'^version = "([^"]+)"', manifest, re.M)[1]
+        self.msrv = re.search(r'^rust-version = "([^"]+)"', manifest, re.M)[1]
+        declared = re.search(r"^\[features\]\n(.*?)(?=^\[|\Z)", manifest, re.M | re.S)
+        self.features = [name for name in
+                         re.findall(r"^([\w-]+)\s*=", declared[1] if declared else "", re.M)
+                         if name != "default"]
+        self.commit = output_of(["git", "rev-parse", "HEAD"])
+        self.changed = output_of(["git", "status", "--porcelain"])
+        self.lock = digest(ROOT / "Cargo.lock")
+        self.loaded = None
+
+    def check_commit(self, commit, lock, label):
+        require(self.commit is not None, "the commit of the checkout is unknown")
+        require(commit == self.commit, f"{label}: stale, made for another commit")
+        require(lock == self.lock, f"{label}: made with another Cargo.lock")
+
+    def load(self, name):
+        path = self.directory / name
+        if not path.is_file():
+            raise NotRun(f"missing evidence file {name}")
+        return self.tool.load_json(path.read_bytes())
+
+    def text(self, value, name, pattern=None):
+        if pattern:
+            self.tool.check_string(value, pattern, name)
+        elif not isinstance(value, str):
+            raise self.tool.SchemaError(f"invalid {name}")
+
+    def version_one(self, data):
+        if type(data["schema_version"]) is not int or data["schema_version"] != 1:
+            raise self.tool.SchemaError("unsupported schema version")
+
+    def hosts(self):
+        """Every directory below hosts/ with its manifest, build record and local record."""
+        if self.loaded is None:
+            root = self.directory / "hosts"
+            found = sorted(p for p in root.iterdir() if p.is_dir()) if root.is_dir() else []
+            if not found:
+                raise NotRun("no host evidence below hosts/")
+            loaded = []
+            for directory in found:
+                self.tool.public_id(directory.name)
+                prefix = f"hosts/{directory.name}"
+                host = {"name": directory.name, "directory": directory,
+                        "manifest": self.load(f"{prefix}/artifacts.json"),
+                        "build": self.load(f"{prefix}/build.json"),
+                        "record": self.load(f"{prefix}/record.json")}
+                host["rows"] = self.tool.validate(host["manifest"])
+                self.check_build(host["build"])
+                self.check_record(host["record"])
+                loaded.append(host)
+            self.loaded = loaded
+        return self.loaded
+
+    def check_build(self, build):
+        self.tool.fields(build, ("schema_version", "commit", "cargo_lock_sha256", "rustc",
+                                 "target", "features", "rustflags", "build_job",
+                                 "binary_sha256", "baseline_sha256", "version"))
+        self.version_one(build)
+        self.text(build["commit"], "commit", self.tool.COMMIT)
+        for name in ("cargo_lock_sha256", "binary_sha256", "baseline_sha256"):
+            self.text(build[name], name, self.tool.SHA256)
+        for name in ("rustc", "target", "build_job"):
+            self.tool.public_id(build[name])
+        for name in ("rustflags", "version"):
+            self.text(build[name], name)
+        if not isinstance(build["features"], list):
+            raise self.tool.SchemaError("expected a features list")
+        for feature in build["features"]:
+            self.tool.public_id(feature)
+
+    def check_record(self, record):
+        # IDs, kinds and verdicts are copied into the summary, so their form is fixed.
+        forms = {"id": r"[A-Z0-9]{1,8}(/[A-Z0-9]{1,8})?",
+                 "kind": "required|informational|budget", "verdict": "pass|fail|not run"}
+        ok = (isinstance(record, dict) and isinstance(record.get("environment"), dict)
+              and isinstance(record.get("checks"), list)
+              and all(isinstance(c, dict) and isinstance(c.get("measured"), list)
+                      and all(isinstance(line, str) for line in c["measured"])
+                      and all(isinstance(c.get(k), str) and re.fullmatch(form, c[k])
+                              for k, form in forms.items())
+                      for c in record["checks"]))
+        # A repeated ID could hide a failed check behind a passing one.
+        if (not ok or type(record.get("required_passed")) is not bool
+                or len({c["id"] for c in record["checks"]}) != len(record["checks"])):
+            raise self.tool.SchemaError("record.json does not follow the local record schema")
+
+    def inputs(self):
+        path = self.directory / "inputs.json"
+        if not path.is_file():
+            raise NotRun("missing evidence file inputs.json")
+        return (path, *self.tool.read_input_set(path))
+
+    def attestation(self, gate, *extra):
+        """Read <gate>.json and require a pass for every item of the gate."""
+        name = f"{gate.lower()}.json"
+        data = self.load(name)
+        self.tool.fields(data, ("schema_version", "id", "commit", "cargo_lock_sha256",
+                                "items", *extra))
+        self.version_one(data)
+        self.text(data["commit"], "commit", self.tool.COMMIT)
+        self.text(data["cargo_lock_sha256"], "cargo_lock_sha256", self.tool.SHA256)
+        if data["id"] != gate:
+            raise self.tool.SchemaError("evidence id does not match its file name")
+        self.check_commit(data["commit"], data["cargo_lock_sha256"], name)
+        required = list(ATTESTED[gate])
+        if gate == "COMP01":
+            builds = ["default", *self.features] + (["all"] if len(self.features) > 1 else [])
+            required += [f"{toolchain}_{build}" for toolchain in ("msrv", "stable")
+                         for build in builds]
+        items = data["items"]
+        if (not isinstance(items, dict) or set(items) - set(required)
+                or any(value not in ("pass", "fail", "not run") for value in items.values())):
+            raise self.tool.SchemaError(f"invalid items in {name}")
+        failed = [item for item in required if items.get(item) == "fail"]
+        require(not failed, f"{name}: failed: {', '.join(failed)}")
+        missing = [item for item in required if items.get(item) != "pass"]
+        if missing:
+            raise NotRun(f"{name}: not run: {', '.join(missing)}")
+        return data
+
+
+def gate_sources(evidence):
+    require(evidence.changed == "", "the checkout has changes or git cannot read it")
+    required = [name for name, kind, *_ in checks() if kind == "required"]
+    hosts = evidence.hosts()
+    require(len({host["build"]["binary_sha256"] for host in hosts}) == len(hosts),
+            "two hosts record the same binary")
+    for host in hosts:
+        name, build, manifest = host["name"], host["build"], host["manifest"]
+        evidence.check_commit(build["commit"], build["cargo_lock_sha256"], f"{name} build")
+        require(build["version"] == f"symplect3d {evidence.version}",
+                f"{name}: stale binary, its version is not {evidence.version}")
+        require(build["rustflags"] == "",
+                f"{name}: built with extra rustflags, such as native CPU or PGO")
+        # The released build. A gate for output behind a feature has to be added here.
+        require(build["features"] == [] and manifest["features"] == [],
+                f"{name}: not a build with default features")
+        require(build["target"] == manifest["target"]
+                and build["rustc"] == manifest["rustc"]["release"],
+                f"{name}: the build record and artifacts.json disagree")
+        environment = host["record"]["environment"]
+        wanted = {"checkout commit": evidence.commit, "working tree changed": "no",
+                  "Cargo.lock SHA-256": evidence.lock, "target": build["target"],
+                  "binary SHA-256": build["binary_sha256"], "version": build["version"],
+                  "baseline SHA-256": build["baseline_sha256"]}
+        wrong = [key for key, value in wanted.items() if environment.get(key) != value]
+        require(not wrong, f"{name}: record.json is stale or mismatched in {', '.join(wrong)}")
+        require(str(environment.get("rustc")).startswith(f"rustc {build['rustc']} "),
+                f"{name}: record.json used another toolchain")
+        # platform.system() and platform.machine() of the host that wrote the record.
+        system = str(environment.get("system")).split()
+        machines = {"x86_64": ("x86_64", "AMD64"), "aarch64": ("aarch64", "arm64")}
+        require(system[:1] == [{"linux": "Linux", "macos": "Darwin"}[manifest["os"]]]
+                and system[-1] in machines[manifest["arch"]],
+                f"{name}: record.json was written on another OS or CPU")
+        verdicts = {c["id"]: c["verdict"] for c in host["record"]["checks"]}
+        needed = set(required) | {c["id"] for c in host["record"]["checks"]
+                                  if c["kind"] == "required"}
+        failed = sorted(item for item in needed if verdicts.get(item) == "fail")
+        require(not failed, f"{name}: failed local checks: {', '.join(failed)}")
+        missing = sorted(item for item in needed if verdicts.get(item) != "pass")
+        if missing:
+            raise NotRun(f"{name}: local checks not run: {', '.join(missing)}")
+        require(host["record"]["required_passed"] is True,
+                f"{name}: record.json says that the required checks did not pass")
+
+
+def numbers(version):
+    return tuple(int(part) for part in re.match(r"(\d+)\.(\d+)\.(\d+)", version).groups())
+
+
+def previous_release(version):
+    """The newest release tag below version among those that the candidate contains."""
+    tags = (output_of(["git", "tag", "--merged", "HEAD", "--list", "v*"]) or "").split()
+    older = [tag for tag in tags if re.fullmatch(r"v\d+\.\d+\.\d+", tag)
+             and numbers(tag[1:]) < numbers(version)]
+    return max(older, key=lambda tag: numbers(tag[1:]), default=None)
+
+
+def check_coverage(inputs):
+    for scene in SCENES:
+        for kind in BUILTIN_KINDS:
+            for threads in GATE_THREADS:
+                repeats = [key for key in inputs
+                           if key[:3] == (scene, 0, threads) and key[4] == kind]
+                require(len(repeats) >= 2, f"inputs.json needs two repeats of case={scene} "
+                        f"tick=0 threads={threads} kind={kind}")
+
+
+def gate_cross_host(evidence):
+    path, _, inputs = evidence.inputs()
+    check_coverage(inputs)
+    groups = {}
+    for host in evidence.hosts():
+        name, manifest = host["name"], host["manifest"]
+        evidence.check_commit(manifest["commit"], manifest["cargo_lock_sha256"], name)
+        actual = evidence.tool.index_artifacts(evidence.tool.hash_artifacts(
+            host["directory"], inputs)[0])
+        require(actual == host["rows"], f"{name}: files differ from artifacts.json")
+        same = {}
+        for (case, tick, _, _, kind), row in actual.items():
+            first = same.setdefault((case, tick, kind), row["sha256"])
+            require(row["sha256"] == first, f"{name}: case={case} tick={tick} kind={kind} "
+                    "differs between threads or repeats")
+        # The manifest must come from the binary that record.json checked.
+        recorded = dict(line.rsplit(": ", 1) for c in host["record"]["checks"]
+                        if c["id"] in ("R04", "R05") for line in c["measured"] if ": " in line)
+        for scene in SCENES:
+            for kind, label in BUILTIN_KINDS.items():
+                require(recorded.get(label.format(scene)) == same[scene, 0, kind],
+                        f"{name}: {scene} {kind} is not the output that record.json measured")
+        groups.setdefault(manifest["rustc"]["release"], []).append(manifest)
+    msrv = f"{evidence.msrv}.0"  # The release that Checks pins.
+    stable = [release for release in groups
+              if re.fullmatch(r"\d+\.\d+\.\d+", release)
+              and numbers(release)[:2] > numbers(msrv)[:2]]
+    require(set(groups) <= {msrv, *stable}, f"a run used neither Rust {msrv} nor a newer stable")
+    require(msrv in groups and stable, f"need runs of both Rust {msrv} and a newer stable")
+    reference = None
+    for release, manifests in sorted(groups.items()):
+        try:
+            evidence.tool.compare(manifests, path)
+        except evidence.tool.GateFailure as error:
+            raise Failed(f"Rust {release}: {error}")
+        # compare() covers the hosts of one toolchain. This covers one toolchain to another.
+        first = manifests[0]
+        found = (sorted(first["features"]), evidence.tool.validate(first))
+        reference = reference or found
+        require(found == reference, f"Rust {release}: features or digests differ from "
+                "the other toolchain")
+
+
+def gate_visual(evidence):
+    evidence.attestation("Q03")
+    _, _, inputs = evidence.inputs()
+    for host in evidence.hosts():
+        _, paths = evidence.tool.hash_artifacts(host["directory"], inputs)
+        for key, path in paths.items():
+            if key[4] == "qa":
+                try:
+                    read_qa(path)
+                except (ValueError, KeyError, TypeError):
+                    raise Failed(f"{host['name']}: unreadable QA report of case={key[0]}")
+                except Failed:
+                    raise Failed(f"{host['name']}: QA did not pass for case={key[0]}")
+
+
+def gate_compat(evidence):
+    evidence.attestation("COMP01")
+    for host in evidence.hosts():
+        name, record = host["name"], host["record"]
+        measured = [line for c in record["checks"] if c["id"] == "P03" for line in c["measured"]]
+        require(not any("output: CHANGED" in line for line in measured),
+                f"{name}: output changed from the baseline")
+        if not any(BASELINE_SAME in line for line in measured):
+            raise NotRun(f"{name}: record.json has no baseline comparison (--baseline)")
+        tag = previous_release(evidence.version)
+        commit = tag and output_of(["git", "rev-parse", "--verify", f"{tag}^{{commit}}"])
+        require(commit and record["environment"].get("baseline tag") == f"{tag} ({commit})",
+                f"{name}: the baseline is not the previous release tag of this checkout")
+
+
+def gate_license(evidence):
+    done = subprocess.run([sys.executable, str(ROOT / "scripts" / "check_provenance.py"),
+                           "--check"], capture_output=True, text=True, errors="replace",
+                          cwd=ROOT, timeout=TIMEOUT)
+    # Its message can name any path, so it is not copied into the summary.
+    require(done.returncode == 0,
+            f"check_provenance.py --check failed with exit code {done.returncode}, "
+            "run it to see why")
+    evidence.attestation("LIC01")
+
+
+def gate_package(evidence):
+    packages = evidence.attestation("PKG01", "packages")["packages"]
+    if not isinstance(packages, dict):
+        raise evidence.tool.SchemaError("expected a packages object")
+    for name, value in packages.items():
+        evidence.tool.public_id(name)
+        evidence.text(value, "package SHA-256", evidence.tool.SHA256)
+    crate = f"symplect3d-{evidence.version}.crate"
+    require(crate in packages and any(name.endswith(".zip") for name in packages),
+            f"pkg01.json needs {crate} and a .zip")
+    root = evidence.directory / "packages"
+    present = {p.name for p in root.iterdir()} if root.is_dir() else set()
+    require(present == set(packages), "packages/ and pkg01.json list different files")
+    for name, value in packages.items():
+        require(digest(root / name) == value, f"package {name} differs from pkg01.json")
+
+
+def gate_review(evidence):
+    data = evidence.attestation("REV01", "input_set_sha256", "pr_head", "tested_merge", "jobs")
+    _, input_hash, _ = evidence.inputs()
+    require(data["input_set_sha256"] == input_hash, "rev01.json reviewed another inputs.json")
+    for name in ("pr_head", "tested_merge"):
+        evidence.text(data[name], name, evidence.tool.COMMIT)
+    # The candidate is the PR head itself or the commit that merged it.
+    line = (output_of(["git", "rev-list", "--parents", "-n", "1", "HEAD"]) or "").split()
+    require(data["pr_head"] in line[:1] + line[2:],
+            "the PR head is not what the candidate merged")
+    jobs = data["jobs"]
+    if not isinstance(jobs, dict) or set(jobs) - set(CI_JOBS):
+        raise evidence.tool.SchemaError("invalid jobs in rev01.json")
+    for name in CI_JOBS:
+        if name not in jobs:
+            raise NotRun(f"CI job {name} is not recorded")
+        job = jobs[name]
+        evidence.tool.fields(job, ("result", "commit", "run_id"))
+        if (job["result"] not in ("pass", "fail", "not run")
+                or type(job["run_id"]) is not int or job["run_id"] <= 0):
+            raise evidence.tool.SchemaError("invalid CI job")
+        evidence.text(job["commit"], "job commit", evidence.tool.COMMIT)
+        require(job["result"] != "fail", f"CI job {name} failed")
+        if job["result"] != "pass":
+            raise NotRun(f"CI job {name} did not run")
+        allowed = {evidence.commit}
+        if name not in MAIN_ONLY_JOBS:
+            allowed.add(data["tested_merge"])
+        require(job["commit"] in allowed, f"CI job {name} tested another commit")
+
+
+def gates():
+    return [
+        ("SRC01", "Each host: a locked build of this clean checkout, the checked binary and "
+         "all required local checks", gate_sources),
+        ("R04/R06", "Linux x86_64 and macOS aarch64, Rust MSRV and stable: the reviewed file "
+         "set has the same bytes everywhere", gate_cross_host),
+        ("Q03", "Every QA report passes. Saved states, ray count, order and resume are "
+         "recorded", gate_visual),
+        ("COMP01", "Output equals the earlier release and the API and tests are recorded",
+         gate_compat),
+        ("LIC01", "Provenance check passes and the license review is recorded", gate_license),
+        ("PKG01", "The .crate and .zip match their recorded digests and review", gate_package),
+        ("REV01", "Five CI jobs, independent review and human approval for this candidate",
+         gate_review),
+        ("MAN01", "GPU tests, visual review, dependency audit and secret scan",
+         lambda evidence: evidence.attestation("MAN01")),
+    ]
+
+
+def judge(evidence):
+    results = []
+    for name, expected, function in gates():
+        verdict, reason = "pass", ""
+        try:
+            function(evidence)
+        except NotRun as error:
+            verdict, reason = "not run", str(error)
+        except (Failed, evidence.tool.GateFailure) as error:
+            verdict, reason = "fail", str(error)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+            # The message of these errors can hold a private path.
+            verdict, reason = "fail", f"could not read evidence ({type(error).__name__})"
+        results.append({"id": name, "verdict": verdict, "expected": expected,
+                        "reason": reason})
+    return results
+
+
+def gate_markdown(summary):
+    lines = ["# symplect3d release gate", "",
+             f"- release ready: {str(summary['release_ready']).lower()}"]
+    lines += [f"- {key}: {value}" for key, value in summary["candidate"].items()]
+    lines += ["", "| ID | Verdict | Expected | Reason |", "| --- | --- | --- | --- |"]
+    lines += [f"| {g['id']} | {g['verdict']} | {g['expected']} | {g['reason']} |"
+              for g in summary["gates"]]
+    lines += ["", "Budgets do not change the verdict. Explain a failed one in the release notes.",
+              ""]
+    lines += [f"- {b['host']} {b['id']}: {b['verdict']}" for b in summary["budgets"]]
+    return "\n".join(lines) + "\n"
+
+
+def release_gate(parser, args):
+    # Imported here, so that the local checks do not depend on it.
+    import compare_artifacts
+    out = args.out or args.evidence_dir
+    # An earlier verdict must not survive a run that stops early.
+    for name in ["gate.json", "gate.md"]:
+        try:
+            (out / name).unlink()
+        except OSError:
+            pass  # A directory that cannot be used is reported below.
+    # resolve() raises RuntimeError on a symlink loop before Python 3.13.
+    try:
+        directory = args.evidence_dir.resolve()
+        require(directory.is_dir(), "")
+    except (OSError, RuntimeError, Failed):
+        parser.error("--evidence-dir: not a directory")
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+        redact = Redactor([(directory, "$EVIDENCE"), (out.resolve(), "$OUT"), (ROOT, ".")])
+    except (OSError, RuntimeError) as error:
+        parser.error(f"--out: could not use it ({type(error).__name__})")
+    try:
+        evidence = Evidence(directory, compare_artifacts)
+        results = judge(evidence)
+    except compare_artifacts.SchemaError as error:
+        parser.error(redact(f"evidence schema: {error}"))
+    except OSError as error:
+        print(f"release_check: could not read the checkout ({type(error).__name__})",
+              file=sys.stderr)
+        return 1
+    for result in results:
+        result["reason"] = " ".join(redact(result["reason"]).split()).replace("|", "/")
+        print(f"{result['id']:<8} {result['verdict']}", flush=True)
+        if result["reason"]:
+            print(f"         {result['reason']}", file=sys.stderr)
+    ready = all(r["verdict"] == "pass" for r in results)
+    budgets = [{"host": redact(host["name"]), "id": c["id"], "verdict": c["verdict"]}
+               for host in evidence.loaded or [] for c in host["record"]["checks"]
+               if c["kind"] == "budget"]
+    summary = {"schema_version": 1, "release_ready": ready,
+               "candidate": {"commit": evidence.commit or "unknown",
+                             "cargo_lock_sha256": evidence.lock,
+                             "version": redact(evidence.version)},
+               "gates": results, "budgets": budgets}
+    try:
+        (out / "gate.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        (out / "gate.md").write_text(gate_markdown(summary), encoding="utf-8")
+    except OSError as error:
+        print(f"release_check: could not write the summary ({type(error).__name__})",
+              file=sys.stderr)
+        return 1
+    print(f"release ready: {str(ready).lower()}")
+    return 0 if ready else 1
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--binary", type=Path, default=Path("target/release/symplect3d"))
-    parser.add_argument("--out", type=Path, required=True, help="directory for the record")
+    parser.add_argument("--binary", type=Path, help=f"default: {LOCAL_BUILD}")
+    parser.add_argument("--out", type=Path, help="directory for the record, required "
+                        "without --release-gate")
     parser.add_argument("--baseline", type=Path, help="older build to compare against")
     parser.add_argument("--full", action="store_true", help="also measure memory at 4K")
+    parser.add_argument("--release-gate", action="store_true",
+                        help="judge the evidence of all hosts")
+    parser.add_argument("--evidence-dir", type=Path, help="evidence for --release-gate")
     args = parser.parse_args()
+    if args.release_gate:
+        if args.evidence_dir is None:
+            parser.error("--release-gate needs --evidence-dir")
+        if args.binary or args.baseline or args.full:
+            parser.error("--release-gate takes no --binary, --baseline or --full")
+        return release_gate(parser, args)
+    if args.evidence_dir is not None:
+        parser.error("--evidence-dir needs --release-gate")
+    if args.out is None:
+        parser.error("the following arguments are required: --out")
+    args.binary = args.binary or Path(LOCAL_BUILD)
     for name in ["binary", "baseline"]:
         path = getattr(args, name)
         if path is None:
@@ -534,6 +1012,7 @@ def main():
         print(f"release_check: could not write the record: {error}", file=sys.stderr)
         return 1
     print(f"required checks passed: {str(passed).lower()}")
+    print("These are local checks of one host. Only --release-gate judges a release.")
     return 0 if passed else 1
 
 

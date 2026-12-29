@@ -172,10 +172,11 @@ def validate(manifest):
     return index_artifacts(manifest["artifacts"])
 
 
-def make_manifest(directory, input_set, features):
-    input_hash, inputs = read_input_set(input_set)
+def hash_artifacts(directory, inputs):
+    """Hash each expected file below directory. Return the rows and the file of each key."""
     root = directory.resolve()
     rows = []
+    paths = {}
     seen = set()
     for key, row in sorted(inputs.items()):
         path = (root / row["path"]).resolve()
@@ -184,6 +185,7 @@ def make_manifest(directory, input_set, features):
         if path in seen:
             raise GateFailure(f"reused artifact file {describe(key)}")
         seen.add(path)
+        paths[key] = path
         digest = hashlib.sha256()
         size = 0
         with path.open("rb") as source:
@@ -191,6 +193,12 @@ def make_manifest(directory, input_set, features):
                 digest.update(chunk)
                 size += len(chunk)
         rows.append({**dict(zip(KEY, key)), "size": size, "sha256": digest.hexdigest()})
+    return rows, paths
+
+
+def make_manifest(directory, input_set, features):
+    input_hash, inputs = read_input_set(input_set)
+    rows, _ = hash_artifacts(directory, inputs)
     manifest = {"schema_version": 1, **host_metadata(), "features": sorted(features),
                 "input_set_sha256": input_hash, "artifacts": rows}
     validate(manifest)
