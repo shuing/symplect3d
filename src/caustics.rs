@@ -87,11 +87,28 @@ fn refract(medium: &ClearMedium, toward: Vec3, slope: Vec2) -> Option<(Vec2, f32
     ))
 }
 
+/// Least height above the ground that a beam must lose per metre of descent, so that the
+/// long step of the secant method is taken untried. It loses 1 above a level floor.
+const LEAST_CLOSING: f32 = 0.25;
+
+/// Share of a beam's height above the ground that a long step of the secant method may leave,
+/// above or under it, and still count as landing.
+const NEARLY_DOWN: f32 = 1.0 / 16.0;
+
 /// Where a beam from `start` at the height `level` meets the floor, by the secant method.
-/// Exact for a plane floor. A start on dry ground stays where it is.
+/// A start on dry ground stays where it is.
+///
+/// Exact to rounding for a plane floor that falls away along the beam by at most 9/10 of its
+/// descent, and for any that rises. A steep or bumpy floor can make the secant method alone land
+/// hundreds of metres away, so two rules hold it back. Once a point under the ground is
+/// known, the landing stays between it and the last point above. Before that, a beam that
+/// barely closes on the ground takes the long step only if that goes on and brings it nearly
+/// down, as it does on a plane, and otherwise goes on by its height above the ground.
 fn land(start: Vec2, level: f32, run: Vec2, floor: &impl Fn(Vec2) -> f32) -> Option<Vec2> {
     // Height of the beam above the ground after it has dropped by `t`.
     let above = |t: f32| level - t - floor(start + run * t);
+    // Whether the drop `t` brings a beam at `height` above the ground nearly down to it.
+    let lands = |t: f32, height: f32| above(t).abs() < NEARLY_DOWN * height;
     let (mut t0, mut g0) = (0.0_f32, above(0.0));
     if !g0.is_finite() {
         return None;
@@ -99,16 +116,33 @@ fn land(start: Vec2, level: f32, run: Vec2, floor: &impl Fn(Vec2) -> f32) -> Opt
     if g0 <= 0.0 {
         return Some(start);
     }
+    // The last point found above the ground and the last one found under it, with their
+    // heights.
+    let (mut over, mut under) = ((0.0_f32, g0), None::<(f32, f32)>);
     let mut t1 = g0;
     for _ in 0..2 {
         let g1 = above(t1);
         if !g1.is_finite() {
             return None;
         }
+        if g1 > 0.0 {
+            over = (t1, g1);
+        } else {
+            under = Some((t1, g1));
+        }
         if g1 == g0 {
             break;
         }
-        let next = (t1 - g1 * (t1 - t0) / (g1 - g0)).max(0.0);
+        let secant = (t1 - g1 * (t1 - t0) / (g1 - g0)).max(0.0);
+        let next = match under {
+            Some(under) if !(over.0..=under.0).contains(&secant) => {
+                over.0 + (under.0 - over.0) * (over.1 / (over.1 - under.1))
+            }
+            None if g0 - g1 < LEAST_CLOSING * (t1 - t0) && !(secant > t1 && lands(secant, g1)) => {
+                t1 + g1
+            }
+            _ => secant,
+        };
         (t0, g0, t1) = (t1, g1, next);
     }
     let hit = start + run * t1;
@@ -239,7 +273,7 @@ where
             let (wx, wz) = (spline(p.x - mx - 0.5), spline(p.y - mz - 0.5));
             let (mx, mz) = (mx as i64, mz as i64);
             for (dz, wz) in (-1..=1).zip(wz) {
-                let row = mz.saturating_add(dz) - first as i64;
+                let row = mz.saturating_add(dz).saturating_sub(first as i64);
                 if row < 0 || row >= height_in_cells as i64 {
                     continue;
                 }
@@ -397,7 +431,8 @@ where
 /// is. Cells that flat water leaves dark, on a floor turned away from the sun, hold 1.
 ///
 /// The floor must be smooth at the size of a cell, and its slope times the horizontal way
-/// of the light per metre of depth well below 1. Beams start outside the map by the way
+/// of the light per metre of depth well below 1. On a steeper or bumpier floor, such as a
+/// stony bank, the light lands only approximately. Beams start outside the map by the way
 /// that probes on a 65×65 lattice find, plus a quarter of their range and four cells. A
 /// narrow part of the surface or floor that moves light farther than all probes can leave
 /// the edge of the map too dim. Waves shorter than about two cells are not resolved. Work
@@ -652,5 +687,86 @@ mod tests {
         // Not found by the probes of the level, only by those of the way or by the beams.
         let hole = |p: Vec2| if p.x < -0.31 { f32::INFINITY } else { -1.0 };
         assert!(caustics(good, Vec3::Y, IOR, flat, hole, &BACKEND).is_err());
+    }
+
+    /// Straight ground through these points as (x, height), flat outside them.
+    fn profile(points: &[(f32, f32)], x: f32) -> f32 {
+        let mut last = points[0];
+        for &next in points {
+            if x <= next.0 {
+                let share = ((x - last.0) / (next.0 - last.0).max(f32::MIN_POSITIVE)).max(0.0);
+                return last.1 + (next.1 - last.1) * share;
+            }
+            last = next;
+        }
+        last.1
+    }
+
+    #[test]
+    fn a_beam_on_a_bumpy_bank_stays_between_the_points_around_the_ground() {
+        // A bank with a stone on it. The secant points at 0.1 m and 0.025 m lie nearly equally
+        // deep under it, and the line through them met the water level 225 m away.
+        let bank = |p: Vec2| profile(&[(0.0, -0.1), (0.025, 0.2751), (0.1, 0.2)], p.x);
+        let hit = land(Vec2::ZERO, 0.0, Vec2::X, &bank).unwrap();
+        assert!((0.0..=0.025).contains(&hit.x), "{hit}");
+    }
+
+    #[test]
+    fn a_beam_that_barely_closes_on_the_ground_does_not_leap() {
+        // Two points high above ground that runs almost along the beam, then a flat bed.
+        // The line through them met the water level 50 m away instead of 25 cm.
+        let ledge = |p: Vec2| profile(&[(0.0, -0.1), (0.1, -0.15), (0.2, -0.2499)], p.x);
+        let hit = land(Vec2::ZERO, 0.0, Vec2::X, &ledge).unwrap();
+        assert!((hit.x - 0.2499).abs() < 1e-5, "{hit}");
+    }
+
+    #[test]
+    fn a_beam_lands_exactly_on_a_plane_that_falls_nearly_as_fast() {
+        // The plane falls 0.8 m for each metre that the beam drops, and they meet at 3 m.
+        let plane = |p: Vec2| -0.6 - 0.8 * p.x;
+        let hit = land(Vec2::ZERO, 0.0, Vec2::X, &plane).unwrap();
+        assert!((hit.x - 3.0).abs() < 1e-4, "{hit}");
+    }
+
+    #[test]
+    fn a_beam_goes_down_where_the_ground_falls_away() {
+        // A ledge 1 cm under the water, then a bed 1 m deep.
+        let step = |p: Vec2| if p.x < 0.005 { -0.01 } else { -1.0 };
+        let hit = land(Vec2::ZERO, 0.0, Vec2::X, &step).unwrap();
+        assert!((hit.x - 1.0).abs() < 1e-5, "{hit}");
+    }
+
+    #[test]
+    fn a_steep_stony_bank_does_not_send_beams_far_away() {
+        // A pool 10 cm deep between banks that climb steeply, with stones of 2 cm.
+        let bed = |p: Vec2| {
+            let bank = 2.0 * ((p.x - 0.02).abs() - 0.2).max(0.0);
+            -0.1 + bank + 0.02 * sin(150.0 * p.x) * cos(110.0 * p.y)
+        };
+        for sun in SUNS {
+            let c = prepare(grid(64), sun, IOR, &wave, &bed).unwrap();
+            let reach = c.reach().expect("the light stays near the map");
+            // The map is 64 cells wide and the water at most 12 cells deep.
+            let (width, rows) = (reach.x.1 - reach.x.0, reach.z.1 - reach.z.0);
+            assert!(width < 160 && rows < 160, "{sun}: {width} {rows}");
+            let map = caustics(grid(64), sun, IOR, wave, bed, &BACKEND).unwrap();
+            assert!(map.iter().all(|v| v.is_finite() && *v >= 0.0), "{sun}");
+        }
+    }
+
+    #[test]
+    fn a_hole_between_the_probes_does_not_overflow_the_row() {
+        // No probe lies in this strip, but beams start in it. The depth is beyond what the
+        // secant can multiply, and they fly so far toward -z that their row saturates.
+        let hole = |p: Vec2| {
+            if (p.x - 0.0225).abs() < 0.0006 {
+                -1e20
+            } else {
+                -0.5
+            }
+        };
+        let sun = Vec3::new(0.0, 0.8, 0.6);
+        let map = caustics(grid(64), sun, IOR, flat, hole, &BACKEND).unwrap();
+        assert!(map.iter().all(|v| v.is_finite()));
     }
 }
