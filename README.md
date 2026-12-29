@@ -24,6 +24,19 @@ https://github.com/user-attachments/assets/f676bf66-6932-4edc-9169-6775276110dd
 
 **New here?** Just keep reading, or go straight to [your first picture](#draw-your-first-picture).<br>**Want the details?** The [guide](docs/guide.md) has every command, the math with the code behind it, and the measurements.
 
+## Pick your first command
+
+Run these in a clone of the repository ([how to get one](#draw-your-first-picture)). Pictures go to `out/`.
+
+| You want to | Run |
+| --- | --- |
+| See how one picture is made, stage by stage | `cargo run --release --example render_stages` |
+| Draw a built-in scene as Beauty and Clay | `cargo run --release -- render --scene pole --samples 4 --out out/pole` |
+| Watch a water balloon burst | `cargo run --release --example water_balloon -- --scene burst 960 540 4 out/balloon` |
+| See a slug and the trail it leaves | `cargo run --release --example garden_slug -- 1 960 540 4 out/slug` |
+| Try a lens with depth of field, bloom and HDR files | `cargo run --release --example lens_and_light` |
+| Learn how long a render takes on your computer | `cargo run --release -- benchmark` |
+
 ## One calculation, two pictures
 
 <p><picture>
@@ -265,6 +278,14 @@ cargo run --release -- render --scene pole --samples 4 --out out/pole
 
 `out/pole/` now holds a Beauty and a Clay image. Use `--scene shore` for a snowy beach. The [guide](docs/guide.md#3-installation--quick-start) continues from here with films, sound and checks.
 
+### New in version 0.3.0
+
+- **More to draw.** Examples for water balloons that burst (`water_balloon`), a slug on its mucus (`garden_slug`) and a lens at night (`lens_and_light`). `saved_states` keeps a simulation in files, so that frames can be drawn in any order.
+- **More from the command line.** `symplect3d info`, `benchmark` and `autotune` describe and time your computer, `render --threads` sets the number of threads, and `--errors json` reports errors to programs.
+- **Long films and reviews.** [Distributed rendering](docs/distributed-rendering.md) splits a sequence over machines that share a folder. `scripts/review_sheet.py` puts frames side by side for review, and `scripts/pgo.py` can build a somewhat faster binary for your machine.
+
+The Beauty images of the built-in scenes look different from those of 0.2.0, because highlights and soft shadows were corrected. The [changelog](CHANGELOG.md) lists every change with its limits.
+
 ## Works by the owner
 
 Eight works by the owner. **None of them is output of the built-in scenes**, which are much simpler. The snowy shore and the evening sky were made with a separate renderer of the owner's own. The color and gray pictures here show different frames.
@@ -288,13 +309,13 @@ Waves on rocks, one frame in Beauty and Clay. A work by the owner, made with Gro
 ## What it cannot do yet
 
 - **Water that breaks.** The sea is a moving surface made of formulas. It draws no breaking wave, no spray and no foam. The `lather` example has separate bubbles, but the sea does not use them.
-- **Flowing water.** The fluid simulation covers air moving in a box and the grains it carries. It does not solve the flow of water.
+- **Flowing water.** The fluid simulation covers air moving in a box and the grains it carries. It does not solve water that flows and splashes. The `liquid_threads` example covers only drops and thin threads.
 - **Breaking rock.** The rigid bodies roll and collide. Rocks do not crack or crumble, and holding a stack perfectly still is not a goal.
-- **Other people's models.** It does not load 3D model files or photo textures. Shapes are written in Rust.
+- **Other people's models.** It does not load 3D model or scene files such as glTF, OBJ or USD, or photo textures. Shapes are written in Rust. Light can come from outside: in your own scenes, `envmap::EnvMap` reads an HDRI environment map from a Radiance `.hdr` or OpenEXR file.
 - **Drawing on a GPU.** Pictures are drawn by the processor. The optional GPU part only moves particles and computes noise.
 
-Refraction in water, the sea, clouds and smoke, air flow, rocks, meshes of triangles, cloth, threads, leaves, skin, soap films, lather and the bamboo fountain are parts for your own scenes. Each has an example program, but the two built-in scenes do not use them.
+Refraction in water, the sea, clouds and smoke, air flow, rocks, meshes of triangles, cloth, threads and ropes, leaves, skin, soap films, lather, drops, water balloons, a slug and the bamboo fountain are parts for your own scenes, and each has an example program. A path tracer, environment maps, a new material model, adaptive sampling and a denoiser are parts of the library without an example of their own. The two built-in scenes use none of these.
 
 ## Take part
 
-Issues and pull requests are welcome, also those made with AI. [CONTRIBUTING.md](CONTRIBUTING.md) lists the checks to run, and [Releases](https://github.com/tuzuminami/symplect3d/releases) lists what changed. symplect3d is free to use under the [MIT License](LICENSE).
+Issues and pull requests are welcome, also those made with AI. [CONTRIBUTING.md](CONTRIBUTING.md) lists the checks to run, [AGENTS.md](AGENTS.md) and the [agent workflow](docs/agent-workflow.md) describe how to work with AI agents, and [Releases](https://github.com/tuzuminami/symplect3d/releases) lists what changed. symplect3d is free to use under the [MIT License](LICENSE).

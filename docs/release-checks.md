@@ -31,7 +31,7 @@ These already hold for the project. A failure blocks the release.
 | U03, L01 | Unwritable destinations | for example `--out` naming a file | exit 1, no success line or new QA report | `release_check.py`, CI |
 | M01 | Tests, including the image bits of `tests/scenes.rs` | `cargo test --locked` | exit 0 | CI on Linux (Rust 1.85.0 and stable), macOS and Windows |
 | M02 | Format, lint and rustdoc | `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps`, the last two also with `--features wgpu` | exit 0 | CI on Linux |
-| M01 | Python tests | `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_release_check.py` | exit 0 | CI on Linux |
+| M01 | Python tests | `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_farm.py scripts/test_pgo.py scripts/test_release_check.py scripts/test_review_sheet.py` | exit 0 | CI on Linux |
 
 ## Budgets
 
@@ -58,11 +58,13 @@ CI does not run these. Add each command, tool version and result under "Manual c
 
 ## Open items
 
-Keep a row until new evidence changes it. Status on 2026-12-28:
+Keep a row until new evidence changes it. Status on 2026-12-29:
 
 | ID | Item | Status |
 | --- | --- | --- |
 | M03 | Checks run on pull requests, but `main` does not require them to pass | not met |
 | S02 | Automatic monitoring of dependency advisories (Dependabot alerts are off) | not met |
 | R04 | All six output files compared between Linux and macOS for the current code | not measured |
-| S01, C04, S04 | Manual checks above for the current code | not measured |
+| S01 | `cargo audit` 0.23.0: no vulnerability; `paste` 1.0.15, used only through `wgpu`, is unmaintained (RUSTSEC-2024-0436) | met, with one warning |
+| C04 | `cargo semver-checks` against v0.2.0 (the tool was not installed) | not measured |
+| S04 | `gitleaks git .` 8.30.1 | met, no finding |

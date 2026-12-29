@@ -24,6 +24,19 @@ https://github.com/user-attachments/assets/f676bf66-6932-4edc-9169-6775276110dd
 
 **はじめての方**は、このまま読み進めてください。すぐ試すなら[最初の 1 枚を描く](#最初の-1-枚を描く)へ。<br>**詳しく知りたい方**は、[詳しいガイド](docs/guide.ja.md)へ。全コマンド、数式とコードの対応、実測値があります。
 
+## 目的別・最初の 1 コマンド
+
+リポジトリを clone したフォルダで実行します（[取得の手順](#最初の-1-枚を描く)）。絵は `out/` にできます。
+
+| やりたいこと | コマンド |
+| --- | --- |
+| 1 枚の絵ができるまでを段階ごとに見る | `cargo run --release --example render_stages` |
+| 内蔵シーンを Beauty と Clay で描く | `cargo run --release -- render --scene pole --samples 4 --out out/pole` |
+| 水風船が割れる瞬間を見る | `cargo run --release --example water_balloon -- --scene burst 960 540 4 out/balloon` |
+| ナメクジと、その通り道を見る | `cargo run --release --example garden_slug -- 1 960 540 4 out/slug` |
+| レンズのぼけ、ブルーム、HDR のファイルを試す | `cargo run --release --example lens_and_light` |
+| 自分のパソコンで描画にかかる時間を知る | `cargo run --release -- benchmark` |
+
 ## 1 回の計算から、2 枚の絵
 
 <p><picture>
@@ -265,6 +278,14 @@ cargo run --release -- render --scene pole --samples 4 --out out/pole
 
 `out/pole/` に Beauty と Clay の画像ができます。`--scene shore` にすると雪の海岸になります。動画、音、検査の方法は、[詳しいガイド](docs/guide.ja.md#3-導入手順と使い方クイックスタート)に続きます。
 
+### バージョン 0.3.0 で増えたもの
+
+- **描けるもの** — 割れる水風船（`water_balloon`）、粘液の上を這うナメクジ（`garden_slug`）、夜のレンズ（`lens_and_light`）の例を追加しました。`saved_states` はシミュレーションの状態をファイルに残し、フレームを好きな順に描けます。
+- **コマンドライン** — `symplect3d info`、`benchmark`、`autotune` でパソコンの情報と描画時間を調べられます。`render --threads` でスレッド数を指定でき、`--errors json` はエラーをプログラム向けに出力します。
+- **長い動画と確認作業** — [分散レンダリング](docs/distributed-rendering.md)は、共有フォルダを使う複数のマシンに描画を分けます。`scripts/review_sheet.py` は確認用にフレームを並べ、`scripts/pgo.py` は自分のマシン向けに少し速いバイナリを作れます。
+
+内蔵シーンの Beauty は、ハイライトと柔らかい影の修正により、0.2.0 とは見た目が変わりました。すべての変更と制約は[変更履歴](CHANGELOG.md)にあります（英語）。
+
 ## オーナーの作品
 
 オーナーが制作した 8 点です。**どれも内蔵シーンの出力ではありません**。内蔵シーンは、これよりずっと簡素です。雪の海岸と夕空は、オーナーが自作の専用レンダラーで制作した作品です。色の付いた絵と灰色の絵は、それぞれ別のフレームです。
@@ -288,13 +309,13 @@ cargo run --release -- render --scene pole --samples 4 --out out/pole
 ## まだできないこと
 
 - **砕ける波** — 海は、数式で動かす 1 枚の面です。砕ける波、水しぶき、泡は描けません。`lather` の例には一粒ずつの泡がありますが、海では使っていません。
-- **水の流れ** — 流体の計算は、箱の中の空気の流れと、それに運ばれる粒までです。水そのものの流れは解きません。
+- **水の流れ** — 流体の計算は、箱の中の空気の流れと、それに運ばれる粒までです。流れて飛び散る水は解きません。`liquid_threads` の例が扱うのは、しずくと細い液の糸だけです。
 - **壊れる岩** — 剛体の計算は、岩が転がり、ぶつかるところまでです。割れたり崩れたりはせず、積み上げた状態を静かに保つことも対象外です。
-- **既存のモデルの利用** — 3D モデルのファイルや写真の質感は読み込めません。形は Rust で書きます。
+- **既存のモデルの利用** — glTF、OBJ、USD などの 3D モデルやシーンのファイル、写真の質感は読み込めません。形は Rust で書きます。外から取り込めるのは光で、自分の場面では `envmap::EnvMap` が Radiance `.hdr` や OpenEXR の HDRI 環境光を読み込みます。
 - **GPU での描画** — 絵を描くのは CPU です。任意で使える GPU 機能は、粒子の移動とノイズの計算だけです。
 
-水の屈折、海、雲や煙、空気の流れ、岩、三角形の網、布、糸、葉、肌、液体の膜、泡、ししおどしは、自分の場面に組み込むための部品です。それぞれに見本のプログラムがありますが、2 つの内蔵シーンでは使っていません。
+水の屈折、海、雲や煙、空気の流れ、岩、三角形の網、布、糸とロープ、葉、肌、液体の膜、泡、しずく、水風船、ナメクジ、ししおどしは、自分の場面に組み込むための部品で、それぞれに見本のプログラムがあります。パストレーサー、環境マップ、新しい材質モデル、適応サンプリング、ノイズ除去は、専用の見本がないライブラリ機能です。2 つの内蔵シーンは、どれも使っていません。
 
 ## 参加とライセンス
 
-Issue とプルリクエストを歓迎します。AI を使って作ったものも歓迎です。事前の検査は [CONTRIBUTING.md](CONTRIBUTING.md) に、変更の履歴は [Releases](https://github.com/tuzuminami/symplect3d/releases) にあります。symplect3d は [MIT License](LICENSE) で自由に使えます。
+Issue とプルリクエストを歓迎します。AI を使って作ったものも歓迎です。事前の検査は [CONTRIBUTING.md](CONTRIBUTING.md) に、AI エージェントとの進め方は [AGENTS.md](AGENTS.md) と[エージェント向けの作業手順](docs/agent-workflow.md)に、変更の履歴は [Releases](https://github.com/tuzuminami/symplect3d/releases) にあります。symplect3d は [MIT License](LICENSE) で自由に使えます。

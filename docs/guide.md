@@ -1,6 +1,6 @@
 English | [日本語](guide.ja.md) | [简体中文](guide.zh-CN.md) | [Back to the introduction](../README.md)
 
-# symplect3d guide (v0.2.0)
+# symplect3d guide (v0.3.0)
 
 > **symplect3d** is a CUDA-independent Rust library and CLI for procedural 3D scenes, paired Beauty and Clay renders, and synthesized natural ambience.
 
@@ -10,9 +10,9 @@ The details behind the [introduction](../README.md): measured environments, ever
 
 - [1. Overview & Philosophy](#1-overview--philosophy)
 - [2. Prerequisites & Verified Environments](#2-prerequisites--verified-environments)
-  <br>[Measured on macOS · 2026-12-28 JST](#measured-on-macos--2026-12-28-jst) · [Linux and Windows](#linux-and-windows) · [Smoke renders · 640×360](#smoke-renders--640360)
+  <br>[Measured on macOS · 2026-12-29 JST](#measured-on-macos--2026-12-29-jst) · [Linux and Windows](#linux-and-windows) · [Smoke renders · 640×360](#smoke-renders--640360)
 - [3. Installation & Quick Start](#3-installation--quick-start)
-  <br>[Build and inspect the scenes](#build-and-inspect-the-scenes) · [Draw one picture in seven stages](#draw-one-picture-in-seven-stages) · [Render both scenes and export QA JSON](#render-both-scenes-and-export-qa-json) · [Check both pairs with OpenCV](#check-both-pairs-with-opencv) · [Benchmark and check reproducibility](#benchmark-and-check-reproducibility) · [Preview a one-frame cut](#preview-a-one-frame-cut) · [Simulate cloth](#simulate-cloth) · [Swing threads in the wind](#swing-threads-in-the-wind) · [Shade skin](#shade-skin) · [Pour liquids down skin](#pour-liquids-down-skin) · [Blow leaves through a typhoon](#blow-leaves-through-a-typhoon) · [Simulate a shishi-odoshi and hear the knocks](#simulate-a-shishi-odoshi-and-hear-the-knocks) · [Draw water to the horizon](#draw-water-to-the-horizon) · [Look into clear water](#look-into-clear-water) · [Lay a cloud on the ground](#lay-a-cloud-on-the-ground) · [Send a powder cloud down a slope](#send-a-powder-cloud-down-a-slope) · [Roll rocks down a slope](#roll-rocks-down-a-slope) · [Blur what moves](#blur-what-moves) · [Haze the horizon](#haze-the-horizon) · [Place tens of thousands of rocks](#place-tens-of-thousands-of-rocks) · [Draw a draped sheet smoothly](#draw-a-draped-sheet-smoothly) · [Slide lather down a wall](#slide-lather-down-a-wall) · [Follow the motion between two frames](#follow-the-motion-between-two-frames) · [Run a kernel on the GPU](#run-a-kernel-on-the-gpu) · [Synthesize natural ambience and encode a preview](#synthesize-natural-ambience-and-encode-a-preview) · [CLI reference](#cli-reference) · [Rust library usage](#rust-library-usage) · [Regions, layers and saved states](#regions-layers-and-saved-states)
+  <br>[Build and inspect the scenes](#build-and-inspect-the-scenes) · [Draw one picture in seven stages](#draw-one-picture-in-seven-stages) · [Render both scenes and export QA JSON](#render-both-scenes-and-export-qa-json) · [Check both pairs with OpenCV](#check-both-pairs-with-opencv) · [Benchmark and check reproducibility](#benchmark-and-check-reproducibility) · [Preview a one-frame cut](#preview-a-one-frame-cut) · [Simulate cloth](#simulate-cloth) · [Swing threads in the wind](#swing-threads-in-the-wind) · [Shade skin](#shade-skin) · [Pour liquids down skin](#pour-liquids-down-skin) · [Blow leaves through a typhoon](#blow-leaves-through-a-typhoon) · [Simulate a shishi-odoshi and hear the knocks](#simulate-a-shishi-odoshi-and-hear-the-knocks) · [Draw water to the horizon](#draw-water-to-the-horizon) · [Look into clear water](#look-into-clear-water) · [Lay a cloud on the ground](#lay-a-cloud-on-the-ground) · [Send a powder cloud down a slope](#send-a-powder-cloud-down-a-slope) · [Roll rocks down a slope](#roll-rocks-down-a-slope) · [Blur what moves](#blur-what-moves) · [Haze the horizon](#haze-the-horizon) · [Place tens of thousands of rocks](#place-tens-of-thousands-of-rocks) · [Draw a draped sheet smoothly](#draw-a-draped-sheet-smoothly) · [Slide lather down a wall](#slide-lather-down-a-wall) · [Follow the motion between two frames](#follow-the-motion-between-two-frames) · [Simulate water balloons](#simulate-water-balloons) · [Let a slug crawl](#let-a-slug-crawl) · [Let liquid drip and pull threads](#let-liquid-drip-and-pull-threads) · [Twist a rope](#twist-a-rope) · [Let autumn leaves fall](#let-autumn-leaves-fall) · [Look through a lens](#look-through-a-lens) · [Render from saved states](#render-from-saved-states) · [Run a kernel on the GPU](#run-a-kernel-on-the-gpu) · [Synthesize natural ambience and encode a preview](#synthesize-natural-ambience-and-encode-a-preview) · [CLI reference](#cli-reference) · [Rust library usage](#rust-library-usage) · [Regions, layers and saved states](#regions-layers-and-saved-states)
 - [4. The Math and Where It Lives in the Code](#4-the-math-and-where-it-lives-in-the-code)
   <br>[4.1 Seven stages of one picture](#41-seven-stages-of-one-picture) · [4.2 Distance fields and sphere tracing](#42-distance-fields-and-sphere-tracing) · [4.3 Smooth union](#43-smooth-union) · [4.4 Soft shadows](#44-soft-shadows) · [4.5 Noise and clouds](#45-noise-and-clouds) · [4.6 Waves](#46-waves) · [4.7 The integrator and the name](#47-the-integrator-and-the-name) · [4.8 Cloth and threads](#48-cloth-and-threads) · [4.9 Light under the skin](#49-light-under-the-skin) · [4.10 Shishi-odoshi](#410-shishi-odoshi) · [4.11 Tone curve](#411-tone-curve) · [4.12 Dither](#412-dither) · [4.13 Light through water](#413-light-through-water) · [4.14 Waves of the sea](#414-waves-of-the-sea) · [4.15 Light in smoke](#415-light-in-smoke) · [4.16 Air that keeps its volume](#416-air-that-keeps-its-volume) · [4.17 Rocks in contact](#417-rocks-in-contact) · [4.18 Motion blur](#418-motion-blur) · [4.19 Finding the first triangle](#419-finding-the-first-triangle) · [4.20 Colors of a soap film](#420-colors-of-a-soap-film) · [4.21 Motion on the screen](#421-motion-on-the-screen)
 - [5. Architecture & Core Invariants (AI Agent Contract)](#5-architecture--core-invariants-ai-agent-contract)
@@ -42,9 +42,9 @@ The whole path of a frame:
 
 Rust and Cargo **1.85+** (Edition 2021) build the library and CLI. Optional tools include Python **3.10+** with OpenCV and NumPy for diagnostics, plus FFmpeg with libx265 and FFprobe for video.
 
-### Measured on macOS · 2026-12-28 JST
+### Measured on macOS · 2026-12-29 JST
 
-All numbers in this chapter come from the code of v0.2.0 on one Mac. Other jobs were running during the measurements.
+All numbers in this chapter come from the code of v0.3.0 on one Mac. The Mac was mostly idle during the timings (load average about 2).
 
 | Item | Measured on this Mac |
 | --- | --- |
@@ -52,14 +52,14 @@ All numbers in this chapter come from the code of v0.2.0 on one Mac. Other jobs 
 | CPU / GPU / RAM | Apple M3 Pro · 5 performance + 6 efficiency cores · 14-core GPU · 18 GB RAM |
 | Rust / Cargo | `1.101.0` · Clippy and the tests also pass on `1.85.1` |
 | Python / OpenCV / NumPy | `Python 3.10.11` / `OpenCV 5.1.0` / `NumPy 2.2.6` |
-| `cargo test --locked` | **401 passed, 0 failed**, 4 ignored · 183 library + 2 command line + 182 integration + 1 example + 33 documentation · 0 compiler warnings |
-| `SYMPLECT3D_REQUIRE_GPU=1 cargo test --locked --features wgpu` | **417 passed, 0 failed** · includes 11 GPU tests on the Apple M3 Pro through Metal |
+| `cargo test --locked` | **815 passed, 0 failed**, 11 ignored · 280 library + 26 command line + 448 integration + 7 examples + 54 documentation · 0 compiler warnings |
+| `SYMPLECT3D_REQUIRE_GPU=1 cargo test --locked --features wgpu` | **833 passed, 0 failed**, 11 ignored · includes the 13 tests of `tests/gpu.rs` on the Apple M3 Pro through Metal |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` (Clippy, rustdoc), also with `--features wgpu` |
-| `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_release_check.py` | **36 passed, 0 failed** |
-| Wind audio · `sunset_pole_clouds` · 3.00 s | `12.4 ms` · 48 kHz / 24-bit / stereo PCM WAV · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
-| Wind audio · `snow_shore_macro` · 3.00 s | `12.4 ms` · RMS `-17.27 dBFS` · Peak `-3.00 dBFS` |
+| `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_farm.py scripts/test_pgo.py scripts/test_release_check.py scripts/test_review_sheet.py` | **98 passed, 0 failed** |
+| Wind audio · `sunset_pole_clouds` · 3.00 s | `11.0 ms` · 48 kHz / 24-bit / stereo PCM WAV · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
+| Wind audio · `snow_shore_macro` · 3.00 s | `11.0 ms` · RMS `-17.27 dBFS` · Peak `-3.00 dBFS` |
 
-Both WAV files have the same bytes as those of v0.1.3.
+Both WAV files have the same bytes as those of v0.2.0.
 
 ### Linux and Windows
 
@@ -69,18 +69,18 @@ On any platform, `cargo test --lib portable` checks that sines, exponentials and
 
 ### Smoke renders · 640×360
 
-The settings are `--pass both --frame 0 --frames 1 --fps 30 --samples 1`. `scripts/bench.py` alternated this build with v0.1.3, 11 runs for each number of Rayon threads, and the table gives medians as render time / CPU time in ms. Render time covers ray tracing, shading and geometry hashing. CPU time sums work across all threads for the entire process, including QA and PNG output.
+The settings are `--pass both --frame 0 --frames 1 --fps 30 --samples 1`. `scripts/bench.py` alternated this build with v0.2.0, 11 runs for each number of Rayon threads, and the table gives medians as render time / CPU time in ms. Render time covers ray tracing, shading and geometry hashing. CPU time sums work across all threads for the entire process, including QA and PNG output.
 
-| Scene and threads | v0.1.3 | v0.2.0 |
+| Scene and threads | v0.2.0 | v0.3.0 |
 | --- | --- | --- |
-| `sunset_pole_clouds` · 1 | 114.8 / 120.9 | 116.1 / 122.0 |
-| `sunset_pole_clouds` · 2 | 58.8 / 122.8 | 59.6 / 124.6 |
-| `sunset_pole_clouds` · 4 | 36.1 / 145.6 | 36.8 / 143.8 |
-| `snow_shore_macro` · 1 | 277.5 / 280.7 | 265.7 / 270.6 |
-| `snow_shore_macro` · 2 | 154.5 / 279.3 | 157.2 / 279.2 |
-| `snow_shore_macro` · 4 | 95.8 / 379.7 | 97.8 / 368.1 |
+| `sunset_pole_clouds` · 1 | 103.6 / 108.6 | 47.6 / 52.6 |
+| `sunset_pole_clouds` · 2 | 53.7 / 111.8 | 25.3 / 55.6 |
+| `sunset_pole_clouds` · 4 | 29.5 / 121.4 | 13.7 / 59.6 |
+| `snow_shore_macro` · 1 | 231.2 / 237.0 | 111.2 / 117.2 |
+| `snow_shore_macro` · 2 | 142.4 / 252.8 | 59.8 / 124.4 |
+| `snow_shore_macro` · 4 | 66.5 / 265.6 | 34.2 / 139.7 |
 
-The pictures of the two versions differ on purpose: v0.2.0 corrects the reflected sky, which changes pixels of Beauty in both scenes ([#19](https://github.com/tuzuminami/symplect3d/issues/19)). The Clay PNGs are byte-identical to those of v0.1.3, and both `geometry_hash` values are unchanged.
+In these runs, v0.3.0 takes 47 to 52% less CPU time than v0.2.0. The pictures of the two versions differ on purpose: v0.3.0 draws the highlight of the sun with GGX, gives metals no diffuse light from the sky and the ground, and keeps soft shadows from jumping over thin parts ([#91](https://github.com/tuzuminami/symplect3d/issues/91), [#95](https://github.com/tuzuminami/symplect3d/issues/95)). At 640×360, frame 0, 2.2% of the Beauty pixels of the pole scene and 9.6% of those of the shore differ by more than 2 of 255 levels. The Clay PNG of the shore is byte-identical to that of v0.2.0, that of the pole scene differs in 0.003% of its pixels by 1 level, and both `geometry_hash` values are unchanged.
 
 | Metric at 2 threads | `sunset_pole_clouds` | `snow_shore_macro` |
 | --- | --- | --- |
@@ -89,18 +89,18 @@ The pictures of the two versions differ on purpose: v0.2.0 corrects the reflecte
 | `clay_max_chroma_diff` | `0` | `0` |
 | `clay_non_neutral_px` | `0` | `0` |
 | `clay_pct_neutral` | `100.0%` | `100.0%` |
-| `clay_edge_overlap_ratio` | `0.9671` | `0.8096` |
-| `sobel_gradient_correlation` | `0.910735` | `0.562612` |
-| `beauty_mean_luma` | `202.369` | `173.436` |
+| `clay_edge_overlap_ratio` | `0.9660` | `0.8249` |
+| `sobel_gradient_correlation` | `0.913211` | `0.547504` |
+| `beauty_mean_luma` | `202.024` | `173.103` |
 | `clay_mean_luma` | `124.997` | `137.001` |
-| `beauty_clipped_white_pct` | `0.0000%` | `0.7535%` |
+| `beauty_clipped_white_pct` | `0.0000%` | `0.8494%` |
 | `geometry_hash` | `d3ae9c45d33a497d` | `a1bea83164558379` |
 | `engine_matches_images` | `true` | `true` |
 | Rust + OpenCV | **PASS** | **PASS** |
 
 ## 3. Installation & Quick Start
 
-Timings and load averages quoted in the sections below that mention a shared host were measured on an earlier version, on a Linux virtual machine, and were not measured again for this version. Section 2 has the values for this version.
+Several sections below quote timings and load averages from the shared Linux virtual machine that was used for v0.1.2 (Debian 13, Linux 6.12, x86-64, Intel Xeon, 8 vCPUs, 15 GiB RAM, no hardware GPU). They say so where they do, and they were not measured again since. Section 2 and the numbers that name the Apple M3 Pro come from the Mac.
 
 ### Build and inspect the scenes
 
@@ -199,7 +199,9 @@ python3 scripts/bench.py --baseline ../older/target/release/symplect3d --json ./
 
 The script renders both scenes and compares the SHA-256 of both PNGs and the QA JSON across every run and thread count. With `--baseline` it alternates two builds, which must also match each other. It prints median and minimum render times plus CPU time, which varies least on a shared host. Pass a filename to `--json`. Exit codes are `0` for identical output, `1` for a mismatch, failed render or report write failure and `2` for invalid arguments.
 
-On this host `RUSTFLAGS="-C target-cpu=native"` produced the same files as the portable build. In five alternating runs per build with two workers at 640×360, median CPU time fell 10.5% for the shore and 8.2% for the pole. Keep the portable default when distributing binaries.
+The program can also measure this computer on its own. `symplect3d benchmark` times small frames of both scenes and estimates the time of a planned one (`--estimate W,H,SPP`), and `symplect3d autotune` recommends a number of threads without changing any setting. `--json <path>` writes the results of either. [`scripts/pgo.py`](../scripts/pgo.py) builds with profile-guided optimization and checks that the output keeps the same bytes.
+
+On the v0.1.2 Linux VM `RUSTFLAGS="-C target-cpu=native"` produced the same files as the portable build. In five alternating runs per build with two workers at 640×360, median CPU time fell 10.5% for the shore and 8.2% for the pole. Keep the portable default when distributing binaries.
 
 ### Preview a one-frame cut
 
@@ -222,7 +224,7 @@ RAYON_NUM_THREADS=2 cargo run --release --example cloth_drape -- 64 60 ./out/clo
 
 The example drops squares of silk, linen, wool and wet cotton onto a ball in gusty wind for 60 frames. It prints the median and fastest time per frame and a hash of the raw state, then writes one OBJ mesh per fabric. The hash must not depend on the thread count. The arguments are vertices per side, frames and an optional output directory. The built-in scenes do not render cloth yet.
 
-On this shared host the median time per frame of a 64×64 sheet was 3.3–3.5 ms with 16 substeps, wind noise included. Sheets of 65,536 vertices or more use the Rayon workers. At 256×256 the medians were 54–79 ms on one thread and 33–148 ms on four, with a load average near 20 on 8 vCPUs. The fastest frames took 46 ms and 26 ms. Three short phases per substep wait for the slowest worker, so run large sheets with one thread on a busy machine.
+On the v0.1.2 Linux VM the median time per frame of a 64×64 sheet was 3.3–3.5 ms with 16 substeps, wind noise included. Sheets of 65,536 vertices or more use the Rayon workers. At 256×256 the medians were 54–79 ms on one thread and 33–148 ms on four, with a load average near 20 on 8 vCPUs. The fastest frames took 46 ms and 26 ms. Three short phases per substep wait for the slowest worker, so run large sheets with one thread on a busy machine.
 
 ### Swing threads in the wind
 
@@ -232,7 +234,7 @@ RAYON_NUM_THREADS=2 cargo run --release --example thread_curtain -- 200 45 ./out
 
 The example hangs wool, silk, cotton, nylon and hair from a rail and blows them against a ball. In the same wind hair leans much further than wool. It prints the median and fastest time per frame for each fiber and a hash of the raw state, which must not depend on the thread count. With a directory it also renders the last frame as Beauty and Clay, writes the QA JSON and fails if any kind of fiber is invisible. Fibers finer than a pixel are drawn one pixel wide. The arguments are the total number of strands, frames, an optional output directory, width, height and samples per pixel. The built-in scenes do not use threads yet.
 
-On this shared host, one frame for 2,000 strands of 49 vertices took a median of 43–49 ms on one thread, 26–43 ms on two and 12–34 ms on four, with 16 substeps and wind noise included (three runs per fiber and thread count). The fastest frames took 42, 21 and 11 ms. State hashes, PNGs and QA JSON matched at 1, 2 and 4 threads.
+On the v0.1.2 Linux VM, one frame for 2,000 strands of 49 vertices took a median of 43–49 ms on one thread, 26–43 ms on two and 12–34 ms on four, with 16 substeps and wind noise included (three runs per fiber and thread count). The fastest frames took 42, 21 and 11 ms. State hashes, PNGs and QA JSON matched at 1, 2 and 4 threads.
 
 ### Shade skin
 
@@ -242,7 +244,7 @@ RAYON_NUM_THREADS=2 cargo run --release --example skin_fingers -- 960 540 4 ./ou
 
 The example lights four fingers from the side and renders Beauty and Clay. The colors of the light, blushing, medium and dark skin follow from melanin and blood alone. Red light leaks past the terminator and glows through the thin webs between the fingers. The arguments are width, height, samples per pixel and an optional directory for both PNGs and the QA JSON. The program prints the QA report and fails if no skin is visible, because two empty images also agree at 0 px. The built-in scenes do not use skin yet.
 
-On this shared host, solving the tables took about 5 ms per skin. A 640×360 frame at one sample took a median of 442 ms on one thread, 206 ms on two and 126 ms on four under load (5 runs each). The fastest runs took 225, 114 and 71 ms. The PNGs matched byte for byte.
+On the v0.1.2 Linux VM, solving the tables took about 5 ms per skin. A 640×360 frame at one sample took a median of 442 ms on one thread, 206 ms on two and 126 ms on four under load (5 runs each). The fastest runs took 225, 114 and 71 ms. The PNGs matched byte for byte.
 
 ### Pour liquids down skin
 
@@ -252,7 +254,7 @@ RAYON_NUM_THREADS=2 cargo run --release --example shower_film -- 30 960 540 4 ./
 
 The example pours the same amount of water, mucus and shampoo from two jets onto three strips of bumpy skin that lean back by 20 degrees. After a second the water has run off as a thin sheet, while mucus and shampoo still creep down as thick blobs. The program prints the median and fastest time per frame, the remaining volume and a hash of the raw state, which must not depend on the thread count. It renders the last frame as Beauty and Clay, prints the QA report and fails if a strip is missing. The arguments are frames, width, height, samples per pixel and an optional directory for both PNGs and the QA JSON. The built-in scenes do not use films yet.
 
-On this shared host, with a load average near 15 on 8 vCPUs, one frame of 72×144 cells took a median of 38 ms for water and 159–169 ms for the two thick liquids on one thread, 28 ms and 100–116 ms on two, and 24 ms and 91–93 ms on four (24 frames each). The fastest frames took 30 and 87 ms on one thread and 16 and 48 ms on four. With cells of 0.5 mm, water took about 230 substeps per frame and the thick blobs about 700. State hashes, PNGs and QA JSON matched at 1, 2 and 4 threads.
+On the v0.1.2 Linux VM, with a load average near 15 on 8 vCPUs, one frame of 72×144 cells took a median of 38 ms for water and 159–169 ms for the two thick liquids on one thread, 28 ms and 100–116 ms on two, and 24 ms and 91–93 ms on four (24 frames each). The fastest frames took 30 and 87 ms on one thread and 16 and 48 ms on four. With cells of 0.5 mm, water took about 230 substeps per frame and the thick blobs about 700. State hashes, PNGs and QA JSON matched at 1, 2 and 4 threads.
 
 ### Blow leaves through a typhoon
 
@@ -262,7 +264,7 @@ RAYON_NUM_THREADS=2 cargo run --release --example typhoon_leaves -- 600 30 ./out
 
 The example blows maple, camphor and bamboo leaves past a post in an 18 m/s wind with strong gusts. It prints the median and fastest time per frame for each kind and a hash of the raw state, which must not depend on the thread count. With a directory it also renders the last frame as Beauty and Clay, writes the QA JSON and fails if no leaf is visible. The arguments are the total number of leaves, frames, an optional output directory, width, height and samples per pixel. The built-in scenes do not use leaves yet.
 
-On this shared host, one frame for 10,000 leaves took about 27 ms of CPU time at every thread count, with 64 substeps and wind noise included. The default of 16 substeps took about 9 ms. The fastest frames took 12.7 ms on one thread, 12.3 ms on two and 3.5 ms on four. Other jobs kept the load average near 11 on 8 vCPUs, so the medians of nine runs per thread count varied widely, from 21–35 ms on one thread, 24–36 ms on two and 7–25 ms on four. State hashes, PNGs and QA JSON matched at every thread count.
+On the v0.1.2 Linux VM, one frame for 10,000 leaves took about 27 ms of CPU time at every thread count, with 64 substeps and wind noise included. The default of 16 substeps took about 9 ms. The fastest frames took 12.7 ms on one thread, 12.3 ms on two and 3.5 ms on four. Other jobs kept the load average near 11 on 8 vCPUs, so the medians of nine runs per thread count varied widely, from 21–35 ms on one thread, 24–36 ms on two and 7–25 ms on four. State hashes, PNGs and QA JSON matched at every thread count.
 
 ### Simulate a shishi-odoshi and hear the knocks
 
@@ -364,6 +366,65 @@ cargo run --release --example moving_shapes -- ./out/moving
 
 Rigid shapes and a camera move. The program writes two frames, their motion, and a second picture of the next frame whose pattern slides by 3 pixels, a fault for the diagnostics to find. It prints the error of the predicted positions.
 
+### Simulate water balloons
+
+```bash
+cargo run --release --example water_balloon -- --scene burst 960 540 4 out/balloon
+cargo run --release --example water_balloon -- --bench
+```
+
+`balloon::Balloon` is a closed rubber membrane around water that keeps its volume. `--scene` selects `squash` (default), `rebound` or `burst`, and `--frames N` writes numbered pictures 1/240 s apart. Pictures are written only when a directory is given. `--bench` prints the milliseconds that the solver alone needs per 1/30 s frame, at 642 and at 2,562 vertices.
+
+### Let a slug crawl
+
+```bash
+cargo run --release --example garden_slug -- 1 960 540 4 out/slug
+```
+
+`slug::Slug` crawls on its mucus with waves of muscular contraction along the foot, and leaves a glossy trail of `film::Film`. The arguments are `[FRAMES] [WIDTH] [HEIGHT] [SAMPLES] [PNG_DIR]`. It prints the speed and a state hash, which does not depend on `RAYON_NUM_THREADS`.
+
+### Let liquid drip and pull threads
+
+```bash
+cargo run --release --example liquid_threads -- 960 540 4 out/threads
+```
+
+Water drips from the flat end of a glass rod, and a sticky, elastic thread stretches between two rods that move apart (`drip::Drip`). A fifth argument of `8` renders a short slow-motion sequence instead of one moment. A fallen drop is removed where it reaches the stone, and no splash is simulated.
+
+### Twist a rope
+
+```bash
+cargo run --release --example twisted_rope -- out/rope
+cargo run --release --example twisted_rope -- bench
+```
+
+Hangs a laid rope of 19 fibers over a round rod and renders it close up. `rope` and `Strands::step_with_contacts` keep the strands apart with friction. `bench` instead prints the median time of one step of a bundle of hanging strands, without and with contacts.
+
+### Let autumn leaves fall
+
+```bash
+cargo run --release --example autumn_leaves -- 420 60 out/leaves
+```
+
+Leaves pile up in contact with each other while more fall against a low sun, with outlines, veins and translucency from `foliage`. The arguments are `[LEAVES] [FRAMES] [PNG_DIR] [WIDTH] [HEIGHT] [SAMPLES]`. It prints the time per frame and a hash of the raw state.
+
+### Look through a lens
+
+```bash
+cargo run --release --example lens_and_light
+```
+
+Glass marbles and lamps at night, traced once without and once with a thin lens. Tone curves, bloom (`post`) and the files with more than 8 bits (`hdr`) all come from the linear radiance of these two renders. The default is 1280×720 with 64 samples, written to `out/lens_and_light`.
+
+### Render from saved states
+
+```bash
+cargo run --release --example saved_states -- simulate 60
+cargo run --release --example saved_states -- render --frame 45 --out out/from_state
+```
+
+Simulates a falling sheet of silk once and keeps its state at every frame in a file, in `out/states` or the folder that `SAVED_STATES` names. Each frame is then drawn from its own file, in any order and on any machine. [Render one sequence on several machines](distributed-rendering.md) does this with `scripts/farm.py`.
+
 ### Run a kernel on the GPU
 
 ```bash
@@ -424,10 +485,12 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 
 | Command | Options | Output |
 | --- | --- | --- |
-| `info` | — | Version, backend, worker count, CUDA status and, with the feature `wgpu`, GPU adapters |
+| `info` | `--json` | Version, backend, worker count, CUDA status and, with the feature `wgpu`, GPU adapters. The JSON adds the build, CPU and memory |
 | `list-scenes` | — | Scene names and descriptions |
-| `render` | `--scene`, `--pass`, `--width`, `--height`, `--region`, `--frame`, `--frames`, `--fps`, `--samples`, `--shutter`, `--out`, `--qa-json`, `--motion` | PNG frames, optional reports and motion |
+| `render` | `--scene`, `--pass`, `--width`, `--height`, `--region`, `--frame`, `--frames`, `--fps`, `--samples`, `--shutter`, `--out`, `--qa-json`, `--motion`, `--threads`, `--progress` | PNG frames, optional reports and motion |
 | `audio` | `--scene`, `--duration`, `--out` | 48 kHz / 24-bit / stereo WAV |
+| `benchmark` | `--width`, `--height`, `--runs`, `--threads`, `--estimate`, `--json` | Render times on this computer and an estimate for a planned frame |
+| `autotune` | `--width`, `--height`, `--runs`, `--json` | A recommended number of threads; no setting is changed |
 
 - `--scene` accepts `sunset_pole_clouds` (`pole`, default) and `snow_shore_macro` (`shore`). `--pass` accepts `beauty`, `clay`, `both` (default), `split` and `timeline`.
 - Dimensions, frame count, fps and samples must be positive integers. Limits are 32,768 per side, 67,108,864 pixels per frame and 16,777,216 samples per pixel. Frame indices start at 0 and must fit `u32`.
@@ -435,6 +498,7 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 - `--shutter` takes degrees that divide 360, such as 180 for half a frame. Every sample of a pixel then sees its own moment. With 1 sample there is no blur. A moving shape appears as up to as many sharp copies as there are samples, the camera stands still, and all moments are prepared at once.
 - `--motion <path.flo>` writes the motion of each pixel to the next frame as a Middlebury `.flo` file, with `_mask.png` (0 unknown, 64 outside, 128 hidden, 255 visible) and `_ids.png` (surface IDs). With several frames, each name gains its frame number. Water and sky have no motion.
 - `--duration` must be positive and finite, round to at least one stereo sample frame and fit a 32-bit RIFF file. Use `--help` for defaults or `--version` for the release number.
+- `--threads` sets the worker threads of `render`; the files do not depend on it. `--progress` prints one line of JSON on stderr after each frame. Every command accepts `--errors json` after its name, which prints an error as one line of JSON on stderr with a stable code.
 - Exit codes are `0` for success, `1` for a rendering, QA or I/O failure and `2` for invalid arguments. Closing stdout early, for example with `| head`, does not stop a render.
 - PNGs, reports and WAVs appear under their names only when they are complete. A failed or interrupted run leaves no partial file and keeps any previous one. If a finished file cannot be renamed into place, the run fails and the error names the hidden `.symplect3d-*.tmp` file with the new contents. A killed process can also leave such a file. Delete it once no run is using the directory, and do not use such a name for an output. `render` stops if two of its outputs are the same file through symbolic links or, on Linux and macOS, hard links, or if it cannot check an output.
 - A replaced file keeps its permission bits, but not its access control list (ACL) or extended attributes. On Linux, a private file that an ACL shares with one user then becomes readable for its whole group. Set such limits as the default ACL of the directory instead, which new files inherit. Links, devices, files with several hard links, files whose owner or group differs from that of a new file, and files beside which no new file can be created, such as those in a read-only directory, are written in place without this protection.
@@ -1023,7 +1087,7 @@ For low-frequency 2D noise along a ray, create one `math::Fbm2Memo` per ray insi
 
 `cloth::Cloth` simulates a rectangular sheet of a `cloth::Fabric`. The presets `SILK`, `LINEN`, `COTTON` and `WOOL` hold representative SI values that do not depend on the grid, and `Fabric::wet` soaks any fabric. `Cloth::step_with` takes the air velocity and the collider as closures, so `WindField::sample` and any scene SDF fit directly. Each substep solves stretch and bending along whole yarns with direct solvers and shear with one Gauss–Seidel sweep. The solver works on fixed blocks of eight yarns and uses only exactly rounded operations, so the thread count cannot change a bit. A failed step leaves the state unchanged. The cloth does not collide with itself, and colliders count as static within a step. Raise `substeps` in strong wind, or the yarns stretch too far. In a gusty wind of 5 m/s a 1 m sheet of 41×41 vertices stretched by up to 32% with the default 16 substeps and 14% with 64.
 
-`strand::Strands` simulates threads, hair and wires made of one `strand::Fiber`. The presets `HAIR`, `SILK`, `COTTON`, `WOOL` and `NYLON` hold representative SI values, and `Fiber::solid` derives a round filament from its diameter, density and Young's modulus. Strands may differ in length but have the same number of vertices. `Strands::step_with` takes the air velocity and the collider as closures and solves stretch and bending with the direct solvers of the cloth. Segments can turn far within a substep, so the stretch solve repeats until every length or tension is within 1%. A geometric pass bounds what is left in a storm. With 49 vertices and 16 substeps, threads 0.7 m long stretched by at most 2.1% in gusty winds of 5 and 30 m/s. Hitting a ball at 5 m/s stretched single segments by up to 12% for a moment, or 3% with 64 substeps. The air acts on a round cylinder whose drag coefficient depends on the Reynolds number. The solver works on fixed groups of eight strands and uses only exactly rounded operations, so the thread count cannot change a bit. A failed step leaves the state unchanged. Only vertices touch colliders, so keep the segments shorter than the curves they wrap around. Strands do not twist, curl at rest or collide with each other.
+`strand::Strands` simulates threads, hair and wires made of one `strand::Fiber`. The presets `HAIR`, `SILK`, `COTTON`, `WOOL` and `NYLON` hold representative SI values, and `Fiber::solid` derives a round filament from its diameter, density and Young's modulus. Strands may differ in length but have the same number of vertices. `Strands::step_with` takes the air velocity and the collider as closures and solves stretch and bending with the direct solvers of the cloth. Segments can turn far within a substep, so the stretch solve repeats until every length or tension is within 1%. A geometric pass bounds what is left in a storm. With 49 vertices and 16 substeps, threads 0.7 m long stretched by at most 2.1% in gusty winds of 5 and 30 m/s. Hitting a ball at 5 m/s stretched single segments by up to 12% for a moment, or 3% with 64 substeps. The air acts on a round cylinder whose drag coefficient depends on the Reynolds number. The solver works on fixed groups of eight strands and uses only exactly rounded operations, so the thread count cannot change a bit. A failed step leaves the state unchanged. Only vertices touch colliders, so keep the segments shorter than the curves they wrap around. `Strands::step_with` models no contact between strands and no twist. `Strands::step_with_contacts` adds contact with friction, `Strands::step_twisted` adds twist, and `rope` lays a rope. The rest shape is always straight.
 
 To draw strands, pass `Strands::segments` to `sdf::CapsuleTree`. It finds the nearest of thousands of capsules with a common radius and returns the bits of a search through all of them. `CapsuleTree::distance_below` skips most of the tree when another surface is closer.
 
@@ -1033,11 +1097,11 @@ To draw strands, pass `Strands::segments` to `sdf::CapsuleTree`. It finds the ne
 
 `bvh::Bvh` finds the nearest box, triangle or placed copy along a ray, and `bvh::ray_triangle` leaves no gaps between neighboring triangles. `Cloth::refined_mesh` gives a finer mesh of a sheet for such drawing. `foam::FilmReflectance` gives the color of a soap film, and `foam::Lather` moves the bubbles of a lather on a wall. `motion::try_render_motion` computes the motion of each pixel to the next frame from `Scene::position_at`.
 
-`film::Film` covers a flat patch with a thin layer of one `film::Liquid` on a grid of square cells. The presets `WATER`, `SALIVA`, `MUCUS` and `SHAMPOO` hold representative SI values, and `Liquid::simple` builds a liquid whose viscosity does not depend on shear. The patch has its own frame with X to the right, Y up along the surface and Z out of it, so the direction of gravity makes it a wall, a floor or a ceiling. `Film::set_relief` adds gentle bumps, `Film::pour` adds liquid at once, and the closure of `Film::step_with` returns the thickness that lands per second. Edges are walls unless `Drains` opens them. The solver averages velocity over the depth and includes gravity, surface tension, inertia and the drag of the wall. Tests match the falling film of Nusselt and Ellis within 0.1%, the draining wall of Jeffreys within 1%, the front of a sheet on a dry wall after Huppert within 3% and the levelling of ripples within 1%. It chooses its own substeps and conserves volume up to rounding. With surface tension their number grows with the square of the cells per meter and with the root of the greatest thickness, so use cells of 1 mm or more for thick liquids. Only exactly rounded operations are used, so the thread count cannot change a bit. A failed step leaves the state unchanged. The liquid wets everything, so it does not bead, drip off or pull strings.
+`film::Film` covers a flat patch with a thin layer of one `film::Liquid` on a grid of square cells. The presets `WATER`, `SALIVA`, `MUCUS` and `SHAMPOO` hold representative SI values, and `Liquid::simple` builds a liquid whose viscosity does not depend on shear. The patch has its own frame with X to the right, Y up along the surface and Z out of it, so the direction of gravity makes it a wall, a floor or a ceiling. `Film::set_relief` adds gentle bumps, `Film::pour` adds liquid at once, and the closure of `Film::step_with` returns the thickness that lands per second. Edges are walls unless `Drains` opens them. The solver averages velocity over the depth and includes gravity, surface tension, inertia and the drag of the wall. Tests match the falling film of Nusselt and Ellis within 0.1%, the draining wall of Jeffreys within 1%, the front of a sheet on a dry wall after Huppert within 3% and the levelling of ripples within 1%. It chooses its own substeps and conserves volume up to rounding. With surface tension their number grows with the square of the cells per meter and with the root of the greatest thickness, so use cells of 1 mm or more for thick liquids. Only exactly rounded operations are used, so the thread count cannot change a bit. A failed step leaves the state unchanged. In `film` the liquid wets everything, so it does not bead. Drops that fall and threads between two surfaces are modeled separately by `drip::Drip`.
 
 To draw a film, add `Film::sample` to the height of the surface below it. It returns a smooth thickness and its slope at any position of the patch.
 
-`leaf::Leaves` simulates a swarm of one `leaf::Leaf` species, each leaf a rigid elliptical plate with six degrees of freedom. The presets `MAPLE`, `GINKGO`, `CAMPHOR` and `BAMBOO` hold representative SI values. `Leaves::step_with` takes the air velocity and the collider as closures, like the cloth. Leaves are scattered, so pass `WindField::sample` rather than `at_time`. The air follows the quasi-steady model of Andersen, Pesavento and Wang (2005), extended to three dimensions with the added mass of an elliptical disc. Light discs flutter and heavy ones tumble. Against three aluminium plates measured in water, the mean speed across agreed within 20%, and the sinking speed and spin within a factor of two. The default of 16 substeps per frame suits winds up to about 10 m/s. Use 64 in a storm, or light leaves tumble too slowly. The solver works on fixed groups of eight leaves and uses only exactly rounded operations, so the thread count cannot change a bit. A failed step leaves the state unchanged. Leaves do not bend, shed vortices or collide with each other. `Leaves::to_blade` maps a world position into the frame of a leaf, where `sdf::sd_leaf_y` or any other SDF can give it a shape.
+`leaf::Leaves` simulates a swarm of one `leaf::Leaf` species, each leaf a rigid elliptical plate with six degrees of freedom. The presets `MAPLE`, `GINKGO`, `CAMPHOR` and `BAMBOO` hold representative SI values. `Leaves::step_with` takes the air velocity and the collider as closures, like the cloth. Leaves are scattered, so pass `WindField::sample` rather than `at_time`. The air follows the quasi-steady model of Andersen, Pesavento and Wang (2005), extended to three dimensions with the added mass of an elliptical disc. Light discs flutter and heavy ones tumble. Against three aluminium plates measured in water, the mean speed across agreed within 20%, and the sinking speed and spin within a factor of two. The default of 16 substeps per frame suits winds up to about 10 m/s. Use 64 in a storm, or light leaves tumble too slowly. The solver works on fixed groups of eight leaves and uses only exactly rounded operations, so the thread count cannot change a bit. A failed step leaves the state unchanged. `Leaves::step_with` has no contact between leaves; `Leaves::step_with_contacts` adds it, and `foliage` gives their outlines, veins and translucency. Leaves do not bend or shed vortices. `Leaves::to_blade` maps a world position into the frame of a leaf, where `sdf::sd_leaf_y` or any other SDF can give it a shape.
 
 `gpu::Gpu` runs WGSL kernels and needs the cargo feature `wgpu`. `Gpu::open` picks a hardware GPU and compares its noise with the CPU at 1,024 points before any use. If there is no such GPU it returns an error, and the caller can use the CPU for the same bits. `Gpu::step_particles` matches `ParticleField::step` bit for bit and keeps the particles on the GPU between steps, so pass many time values at once. `Gpu::fbm3` evaluates noise at many points.
 
@@ -1069,7 +1133,7 @@ Use `angle()`, `water_level()` and `outflow()` for drawing. `poured()` counts th
   <img src="images/plates/modules-light.svg" width="100%" alt="Matrix of the modules. Rows use columns. The groups are Base, Shape, Motion, Sound and Picture, and almost every dot lies to the left of its own group.">
 </picture></p>
 
-Rows use columns. Read a row to see what a module depends on.
+Rows use columns. Read a row to see what a module depends on. The figure shows the modules of v0.2.0; the table below also lists those added since.
 
 | Module | Responsibility |
 |---|---|
@@ -1104,6 +1168,20 @@ Rows use columns. Read a row to see what a module depends on.
 | `src/render.rs` | Lockstep `try_render_dual` / `render_dual`, `TimelineSchedule` (1-frame Beauty⇔Clay hard cuts), PNG & split output |
 | `src/audio.rs` | 48 kHz 24-bit stereo procedural natural ASMR synthesizer, impact sounds (`ring`) & WAV writer |
 | `src/qa.rs` | Rust-native parity/chroma/luminance verifier & JSON report exporter |
+| `src/balloon.rs` | `Balloon`, a rubber membrane around water that keeps its volume, and bursting |
+| `src/drip.rs` | `Drip`: drops that neck and fall, and threads of liquid between two surfaces |
+| `src/slug.rs` | `Slug` crawling on its mucus and `TrailPatch` for the trail |
+| `src/rope.rs` | Contact and friction between strands, twist and laid ropes |
+| `src/foliage.rs` | Outlines, veins and translucency of leaves |
+| `src/mesh.rs` | `TriangleMesh` with smooth normals, thin shells and choppy water surfaces |
+| `src/material/bsdf.rs` | `Bsdf`, layered clearcoat, sheen, conductor, dielectric and glass |
+| `src/path.rs` | Deterministic path tracer with next-event estimation and multiple importance sampling |
+| `src/envmap.rs` | `EnvMap`: equirectangular HDRI light from `.hdr` and part of OpenEXR |
+| `src/sampling.rs` | Sample points within a pixel and when to stop sampling it |
+| `src/denoise.rs` | Edge-stopping À-Trous filter for renders with few samples |
+| `src/hdr.rs` | Linear images, buffers for compositing, 16-bit PNG, Radiance HDR and OpenEXR |
+| `src/post.rs` | Exposure and bloom before the tone curve, for Beauty only |
+| `src/machine.rs` | Private to the command line: `info`, `benchmark` and `autotune` |
 | `src/output.rs` | Private writer that renames each PNG, report and WAV into place when it is complete |
 | `src/scenes/` | Runnable example scenes (`sunset_pole_clouds`, `snow_shore_macro`) |
 | `examples/cloth_drape.rs` | Drops four fabrics onto a ball, prints timings and state hashes, and writes OBJ meshes |
@@ -1127,6 +1205,18 @@ Rows use columns. Read a row to see what a module depends on.
 | `examples/lather.rs` | Draws lather sliding down a tiled wall, or one soap bubble |
 | `examples/moving_shapes.rs` | Writes two frames and their exact motion, with a sliding pattern to detect |
 | `examples/figure_data.rs` | Writes the curves, contours and meshes of the figures as JSON, computed with the public API |
+| `examples/water_balloon.rs` | Two water balloons hit a tiled floor, as Beauty and Clay |
+| `examples/garden_slug.rs` | A slug crawls over a wet stone and leaves a trail |
+| `examples/liquid_threads.rs` | Water drips from a glass rod and a sticky thread stretches |
+| `examples/twisted_rope.rs` | A laid rope of 19 fibers over a rod, or the cost of contacts |
+| `examples/autumn_leaves.rs` | Leaves pile up and fall against a low sun |
+| `examples/lens_and_light.rs` | A thin lens, tone curves, bloom and files with more than 8 bits |
+| `examples/saved_states.rs` | Saves a simulation per frame and renders from the files |
+| `examples/kernel_bench.rs` | Times one step of each simulation and hashes the result |
+| `scripts/farm.py` | Splits a sequence into jobs for several machines |
+| `scripts/pgo.py` | Profile-guided build that checks the output bytes |
+| `scripts/review_sheet.py` | Contact sheets and crops for reviewing renders offline |
+| `scripts/release_check.py` | Automated release checks |
 | `scripts/qa_diagnostics.py` | OpenCV (`cv2`) quantitative QA & diagnostic map generator |
 | `scripts/bench.py` | Render benchmark and byte-for-byte reproducibility check across runs, thread counts and builds |
 | `docs/figures/build.py` | Redraws the plates and the seven stages of the README and this guide |
@@ -1144,7 +1234,7 @@ Rows use columns. Read a row to see what a module depends on.
 
 ## 6. AI Workflow & Orchestration Tips
 
-Try one of the [13 prompt recipes](../prompts/recipes.md). Each pairs a shot with Rust examples and a moment to inspect, such as the frame when a drop breaks free.
+Agents that change this repository start from [AGENTS.md](../AGENTS.md) and the [agent workflow](agent-workflow.md). Try one of the [13 prompt recipes](../prompts/recipes.md). Each pairs a shot with Rust examples and a moment to inspect, such as the frame when a drop breaks free.
 
 ### 6.1 Hierarchical multi-agent orchestration
 
@@ -1152,7 +1242,7 @@ Give the orchestrator (for example, Grok Bot, Muse, Dot, Antigravity or MuseWond
 
 ### 6.2 Visual review with OpenCV
 
-Give a multimodal reviewer such as Claude Opus 5.6 the original pair, all three maps and full-resolution crops of the wire anchors and shoreline. A shared miss can leave a sky gap in both passes while geometry parity still reads 0 px. Inspect the hit buffer when both images show the same defect. For moving scenes, additional depth maps or optical flow can help isolate a flicker.
+Give a multimodal reviewer such as Claude Opus 5.6 the original pair, all three maps and full-resolution crops of the wire anchors and shoreline. A shared miss can leave a sky gap in both passes while geometry parity still reads 0 px. Inspect the hit buffer when both images show the same defect. For moving scenes, additional depth maps or optical flow can help isolate a flicker. [`scripts/review_sheet.py`](../scripts/review_sheet.py) builds the contact sheets and crops for such a review from the PNGs alone.
 
 ### 6.3 Milestone QA and iteration
 
@@ -1167,8 +1257,9 @@ Give a multimodal reviewer such as Claude Opus 5.6 the original pair, all three 
 
 - **v0.1.0** shipped the CPU renderer, physical fields, two scenes, audio, timeline CLI, OpenCV diagnostics and documentation in three languages.
 - **v0.2.0** adds curved light in clear water, seas, smoke and clouds, air flow, rigid bodies, motion blur, meshes of triangles and many placed copies, lather and the motion on the screen to the library, with examples for each.
-- **Under way:** speedups that change no bit ([#1](https://github.com/tuzuminami/symplect3d/issues/1)), drops and strings of liquid ([#3](https://github.com/tuzuminami/symplect3d/issues/3)), leaves ([#4](https://github.com/tuzuminami/symplect3d/issues/4)), tangles of strands ([#2](https://github.com/tuzuminami/symplect3d/issues/2)), a command line that machines can read ([#65](https://github.com/tuzuminami/symplect3d/issues/65)) and sharing work over several machines ([#66](https://github.com/tuzuminami/symplect3d/issues/66)).
-- **Considered later:** water balloons ([#2](https://github.com/tuzuminami/symplect3d/issues/2)) and breaking waves. These are intentions, without a date.
+- **v0.3.0** adds water balloons, a slug, drops and threads, ropes, leaves in contact, a path tracer with environment maps, layered materials, adaptive sampling, denoising, HDR output, a command line that machines can read and rendering on several machines. It also changes how Beauty is lit ([CHANGELOG](../CHANGELOG.md)).
+- **Under way:** speedups that change no bit ([#1](https://github.com/tuzuminami/symplect3d/issues/1)).
+- **Considered later:** breaking waves. These are intentions, without a date.
 
 ## Contributing
 

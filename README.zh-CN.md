@@ -24,6 +24,19 @@ https://github.com/user-attachments/assets/f676bf66-6932-4edc-9169-6775276110dd
 
 **第一次来？** 请继续往下读，或直接前往[绘制第一张图](#绘制第一张图)。<br>**想了解细节？** 请看[详细指南](docs/guide.zh-CN.md)，其中有全部命令、公式与代码的对应关系以及实测数据。
 
+## 按目的挑选第一条命令
+
+在克隆下来的仓库目录中运行（[获取方法](#绘制第一张图)）。图像写入 `out/`。
+
+| 想做什么 | 命令 |
+| --- | --- |
+| 分阶段查看一张画面是怎样完成的 | `cargo run --release --example render_stages` |
+| 把内置场景绘制成 Beauty 和 Clay | `cargo run --release -- render --scene pole --samples 4 --out out/pole` |
+| 观看水气球破裂 | `cargo run --release --example water_balloon -- --scene burst 960 540 4 out/balloon` |
+| 观看蛞蝓和它留下的痕迹 | `cargo run --release --example garden_slug -- 1 960 540 4 out/slug` |
+| 试用镜头景深、泛光和 HDR 文件 | `cargo run --release --example lens_and_light` |
+| 了解在自己的电脑上渲染需要多长时间 | `cargo run --release -- benchmark` |
+
 ## 一次计算，两张画面
 
 <p><picture>
@@ -265,6 +278,14 @@ cargo run --release -- render --scene pole --samples 4 --out out/pole
 
 `out/pole/` 中会生成 Beauty 和 Clay 图像。改用 `--scene shore` 则是雪中的海岸。影像、声音和检查方法请接着看[详细指南](docs/guide.zh-CN.md#3-安装与快速开始)。
 
+### 0.3.0 版新增内容
+
+- **可绘制的内容** — 新增会破裂的水气球（`water_balloon`）、在黏液上爬行的蛞蝓（`garden_slug`）和夜景镜头（`lens_and_light`）示例。`saved_states` 把模拟状态保存到文件，帧可以按任意顺序绘制。
+- **命令行** — `symplect3d info`、`benchmark` 和 `autotune` 用于查看电脑信息和渲染耗时，`render --threads` 指定线程数，`--errors json` 以便于程序读取的方式报告错误。
+- **长影像与复查** — [分布式渲染](docs/distributed-rendering.md)把序列分给共享同一文件夹的多台机器。`scripts/review_sheet.py` 把各帧并排以便复查，`scripts/pgo.py` 可以为本机构建速度略快的二进制。
+
+由于修正了高光和软阴影，内置场景的 Beauty 画面与 0.2.0 有所不同。全部改动及其限制见[更新日志](CHANGELOG.md)（英文）。
+
 ## 项目所有者的作品
 
 所有者创作的 8 幅作品。**它们都不是内置场景的输出**，内置场景要简单得多。雪中海岸与傍晚天空由所有者用自制的专用渲染器创作。彩色画面与灰色画面分别取自不同的帧。
@@ -288,13 +309,13 @@ cargo run --release -- render --scene pole --samples 4 --out out/pole
 ## 目前还做不到的事
 
 - **破碎的浪** — 海面是用公式驱动的一个曲面。画不出破碎的浪、飞溅的水花和泡沫。`lather` 示例中有独立的气泡，但海面没有使用。
-- **水的流动** — 流体计算只涉及箱内空气的流动，以及被它带动的颗粒。不求解水本身的流动。
+- **水的流动** — 流体计算只涉及箱内空气的流动，以及被它带动的颗粒。不求解会流动、飞溅的水。`liquid_threads` 示例只处理液滴和细液丝。
 - **碎裂的岩石** — 刚体计算只做到岩石滚动和碰撞。岩石不会开裂或崩塌，让堆叠保持纹丝不动也不在目标之内。
-- **使用现成的模型** — 不能读取 3D 模型文件或照片纹理。形状用 Rust 编写。
+- **使用现成的模型** — 不能读取 glTF、OBJ、USD 等 3D 模型或场景文件，也不能读取照片纹理。形状用 Rust 编写。可以从外部引入的是光：在自己的场景中，`envmap::EnvMap` 能读取 Radiance `.hdr` 或 OpenEXR 的 HDRI 环境贴图。
 - **用 GPU 绘制** — 画面由 CPU 绘制。可选的 GPU 功能只负责粒子移动和噪声计算。
 
-水的折射、海、云和烟、空气流动、岩石、三角形网格、布料、线绳、树叶、皮肤、液膜、泡沫和惊鹿，都是供你自己的场景使用的部件。它们各有示例程序，但两个内置场景并未使用。
+水的折射、海、云和烟、空气流动、岩石、三角形网格、布料、线与绳索、树叶、皮肤、液膜、泡沫、液滴、水气球、蛞蝓和惊鹿，都是供你自己的场景使用的部件，各有示例程序。路径追踪器、环境贴图、新的材质模型、自适应采样和降噪器是库的功能，没有专门的示例。两个内置场景都没有使用它们。
 
 ## 参与和许可
 
-欢迎提交 Issue 和 Pull Request，使用 AI 制作的也同样欢迎。提交前的检查见 [CONTRIBUTING.md](CONTRIBUTING.md)，变更记录见 [Releases](https://github.com/tuzuminami/symplect3d/releases)。symplect3d 采用 [MIT License](LICENSE)，可自由使用。
+欢迎提交 Issue 和 Pull Request，使用 AI 制作的也同样欢迎。提交前的检查见 [CONTRIBUTING.md](CONTRIBUTING.md)，与 AI 智能体协作的方法见 [AGENTS.md](AGENTS.md) 和[智能体工作流程](docs/agent-workflow.md)，变更记录见 [Releases](https://github.com/tuzuminami/symplect3d/releases)。symplect3d 采用 [MIT License](LICENSE)，可自由使用。
