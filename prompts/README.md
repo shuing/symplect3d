@@ -2,28 +2,33 @@
 
 English | [日本語](README.ja.md) | [简体中文](README.zh-CN.md)
 
-This directory collects the requests that were given to AI agents to make the symplect3d samples, and templates to try something similar yourself.
+The sample names below open [13 reproducible prompt recipes](recipes.md). These are new briefs. The original requests in the next column are the surviving Japanese texts with omissions marked.
 
 For the request the repository itself started from, see the [abstract version](origin/README.md). It is a short rewrite, not the original text.
 
 ## Pictures and requests
 
-| Picture | Sample | Original request | Template |
+| Picture | Sample and recipe | Original request | Template |
 |---|---|---|---|
-| <img src="../docs/images/gallery/01-shoreline.jpg" width="240" alt="Shoreline close-up"> | 01 Shoreline close-up | [water](originals/water.md) | [template](templates/shoreline.md) |
-| <img src="../docs/images/gallery/02-coast.jpg" width="240" alt="Coast"> | 02 Coast | [water](originals/water.md) | — |
-| <img src="../docs/images/gallery/03-tropical.jpg" width="240" alt="Clear tropical shallows"> | 03 Clear tropical shallows | [water](originals/water.md) | [template](templates/clear-shallows.md) |
-| <img src="../docs/images/gallery/04-shampoo.jpg" width="240" alt="Shampoo foam and drops"> | 04 Shampoo foam and drops | [motion](originals/motion.md) | [template](templates/foam-and-drops.md) |
-| <img src="../docs/images/gallery/05-rocks.jpg" width="240" alt="Rolling rocks"> | 05 Rolling rocks | [motion](originals/motion.md) | — |
-| <img src="../docs/images/gallery/06-avalanche.jpg" width="240" alt="Snow avalanche"> | 06 Snow avalanche | [motion](originals/motion.md) | [template](templates/avalanche.md) |
-| <img src="../docs/images/gallery/07-glacier.jpg" width="240" alt="Glacier calving"> | 07 Glacier calving | [water](originals/water.md) | [template](templates/glacier-calving.md) |
-| <img src="../docs/images/gallery/08-cloth.jpg" width="240" alt="Falling cloth"> | 08 Falling cloth | [solvers](originals/solvers.md) | [template](templates/cloth.md) |
-| <img src="../docs/images/gallery/10-translucent.jpg" width="240" alt="Translucent skin and wax"> | 10 Translucent skin and wax | [solvers](originals/solvers.md) | — |
-| <img src="../docs/images/gallery/11-waterfall.jpg" width="240" alt="Waterfall"> | 11 Waterfall | [survey excerpt](originals/waterfall-survey.md) | — |
+| <img src="../docs/images/gallery/01-shoreline.jpg" width="240" alt="Shoreline close-up"> | [01 Shoreline close-up](recipes.md#01-shoreline-close-up) | [water](originals/water.md) | [template](templates/shoreline.md) |
+| <img src="../docs/images/gallery/02-coast.jpg" width="240" alt="Coast"> | [02 Rocky coast](recipes.md#02-rocky-coast) | [water](originals/water.md) | — |
+| <img src="../docs/images/gallery/03-tropical.jpg" width="240" alt="Clear tropical shallows"> | [03 Tropical shallows](recipes.md#03-tropical-shallows) | [water](originals/water.md) | [template](templates/clear-shallows.md) |
+| <img src="../docs/images/gallery/04-shampoo.jpg" width="240" alt="Shampoo foam and drops"> | [04 Shampoo foam and drops](recipes.md#04-shampoo-foam-and-drops) | [motion](originals/motion.md) | [template](templates/foam-and-drops.md) |
+| <img src="../docs/images/gallery/05-rocks.jpg" width="240" alt="Rolling rocks"> | [05 Rolling rocks](recipes.md#05-rolling-rocks) | [motion](originals/motion.md) | — |
+| <img src="../docs/images/gallery/06-avalanche.jpg" width="240" alt="Snow avalanche"> | [06 Powder avalanche](recipes.md#06-powder-avalanche) | [motion](originals/motion.md) | [template](templates/avalanche.md) |
+| <img src="../docs/images/gallery/07-glacier.jpg" width="240" alt="Glacier calving"> | [07 Glacier calving](recipes.md#07-glacier-calving) | [water](originals/water.md) | [template](templates/glacier-calving.md) |
+| <img src="../docs/images/gallery/08-cloth.jpg" width="240" alt="Falling cloth"> | [08 Falling silk](recipes.md#08-falling-silk) | [solvers](originals/solvers.md) | [template](templates/cloth.md) |
+| — | [09 Windblown leaves](recipes.md#09-windblown-leaves) | [solvers](originals/solvers.md) | — |
+| <img src="../docs/images/gallery/10-translucent.jpg" width="240" alt="Translucent skin and wax"> | [10 Translucent skin and wax](recipes.md#10-translucent-skin-and-wax) | [solvers](originals/solvers.md) | — |
+| <img src="../docs/images/gallery/11-waterfall.jpg" width="240" alt="Waterfall"> | [11 Garden waterfall](recipes.md#11-garden-waterfall) | — | — |
 
-Every original request also refers to the [common rules](originals/common-rules.md). No request that is kept names the waterfall. It started from the [survey of overlooked uses](originals/waterfall-survey.md), and was made after a question from the owner about such a use. There is no picture for 09 (leaves): a 4K frame took 14.6 s, so the video would have taken about 73 minutes and was not made.
+**More recipes from the Rust examples** [Bursting water balloons](recipes.md#bursting-water-balloons) · [Garden slug](recipes.md#garden-slug)
+
+Every original request also refers to the [common rules](originals/common-rules.md). No request that is kept names the waterfall. It started from the [survey of overlooked uses](originals/waterfall-survey.md), and was made after a question from the owner about such a use. Only stills were made for 09. At 14.6 s per 4K frame, the film would have taken about 73 minutes.
 
 ## How to use
+
+For a recipe, copy its text block. For the longer templates with setup commands, follow these steps.
 
 1. Pick a [template](templates/), in [English](templates/shoreline.md) or [Japanese](templates/shoreline.ja.md).
 2. Paste everything below the line into your AI agent, and change sizes, subjects and limits as you like.

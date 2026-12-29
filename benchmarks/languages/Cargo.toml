@@ -1,0 +1,21 @@
+[package]
+name = "symplect3d-languages"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.85"
+description = "The hottest kernels of symplect3d in Rust, C++ and ISPC, compared bit for bit"
+license = "MIT"
+publish = false
+
+# Keeps this package out of the crate above. Its build script runs clang and ispc if they are
+# installed, and neither may become a requirement of the engine.
+[workspace]
+
+[dependencies]
+symplect3d = { path = "../.." }
+
+# The settings of the engine
+[profile.release]
+opt-level = 3
+codegen-units = 1
+lto = "fat"

@@ -1144,6 +1144,8 @@ Rows use columns. Read a row to see what a module depends on.
 
 ## 6. AI Workflow & Orchestration Tips
 
+Try one of the [13 prompt recipes](../prompts/recipes.md). Each pairs a shot with Rust examples and a moment to inspect, such as the frame when a drop breaks free.
+
 ### 6.1 Hierarchical multi-agent orchestration
 
 Give the orchestrator (for example, Grok Bot, Muse, Dot, Antigravity or MuseWonder) the creative brief, output paths, CPU budget and review criteria. Assign bounded implementation and cross-review tasks to coding agents such as Codex and Claude Code. Have each return the command, frame number, report and images so another reviewer can reproduce the result.

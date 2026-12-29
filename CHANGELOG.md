@@ -9,6 +9,8 @@ The Beauty images of both built-in scenes differ from those of v0.2.0. Their Cla
 ### Added
 
 - `SnowShoreMacroScene::contact_shadows` turns on soft shadows of the sun and ambient occlusion on the ground, the boulders and the water, in Beauty and Clay. It is off by default, and the images are then those without it. At 960×540 it made a frame take about four to five times as long. A struct literal of `SnowShoreMacroScene` now needs this field.
+- `Subsurface::shade_with_back_shadow` takes the sun visibility of the far side on its own, so a translucent body whose front is in shadow can still pass the light behind it. `shade` gives the same bits as before.
+- `Cloth::refined_mesh_with_weave` returns the mesh of `refined_mesh` with a `ClothWeave`: the place of every vertex on the flat sheet (`uvs`) and the direction of the warp yarns (`tangents`), for textures and anisotropic shading. It takes 20 bytes per vertex more. `refined_mesh` and `ClothMesh` are unchanged.
 
 ### Changed
 
@@ -16,7 +18,7 @@ The Beauty images of both built-in scenes differ from those of v0.2.0. Their Cla
 
 ### Fixed
 
-- `LightingRig::shade_beauty`: the sun's highlight on smooth surfaces was too dim, so that a roughness of 0.05 gave a lower peak than 0.1, and it lacked the Smith shadowing and masking term, so that rough metals returned more light than they received at grazing angles. It now uses GGX with the height-correlated Smith visibility.
+- `LightingRig::shade_beauty`: the sun's highlight on smooth surfaces was too dim, so that a roughness of 0.05 gave a lower peak than 0.1, and it lacked the Smith shadowing and masking term, so that rough metals returned more light than they received at grazing angles. It now uses GGX with the height-correlated Smith visibility. `Subsurface::shade` draws the highlight of its surface film with it, so that highlight changes too.
 - Metals no longer take diffuse light from the sky and the ground, so rough metal is darker than before.
 - `sdf::soft_shadow` stepped at least 2 cm and could jump over a thinner occluder, such as a plate of 2 mm.
 
