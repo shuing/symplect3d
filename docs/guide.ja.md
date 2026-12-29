@@ -1157,6 +1157,7 @@ $`\mathbf p`$: 画素の中心。$`\mathbf X_{t'}`$: その画素に今写って
 | `src/refraction.rs` | `ClearMedium`。水などの透明な媒質の屈折、フレネル反射、吸収 |
 | `src/caustics.rs` | 波立つ水面の下の底に集まる光 |
 | `src/sea.rs` | FFT で作る、さまざまな長さの波 `Sea` |
+| `src/shore.rs` | 水が岩に当たる場所の気泡、泡、しぶきを上限付きのトレーサーで追い、岩の濡れも計算する `Whitewater` |
 | `src/medium.rs` | `DensityGrid` と `Medium`。単一散乱と影をもつ煙、粉じん、雲 |
 | `src/fluid.rs` | `FluidGrid`。箱の中で体積を保ち、粒を運ぶ空気 |
 | `src/rigid.rs` | `RigidWorld`。接触、摩擦、反発をもつ凸形の剛体 |

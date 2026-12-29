@@ -1157,6 +1157,7 @@ Rows use columns. Read a row to see what a module depends on. The figure shows t
 | `src/refraction.rs` | `ClearMedium`: refraction, Fresnel reflection and absorption in water and other clear media |
 | `src/caustics.rs` | Light gathered on a floor below a wavy surface |
 | `src/sea.rs` | `Sea` waves of many lengths, built with an FFT |
+| `src/shore.rs` | `Whitewater`, bounded tracers of bubbles, foam and spray where water hits rock, and the wetness of the rock |
 | `src/medium.rs` | `DensityGrid` and `Medium`: smoke, dust and cloud, with single scattering and shadows |
 | `src/fluid.rs` | `FluidGrid`, air that keeps its volume and carries grains in a box |
 | `src/rigid.rs` | `RigidWorld`, convex rigid bodies with contact, friction and bounce |
