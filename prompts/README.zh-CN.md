@@ -2,7 +2,7 @@
 
 [English](README.md) | [日本語](README.ja.md) | 简体中文
 
-点击示例名称即可打开[全部 13 个复现用提示词](recipes.zh-CN.md)。它们是新写的。旁边一栏收录了留存的日文原始请求文，并标明删节处。
+点击示例名称即可打开[全部 14 个复现用提示词](recipes.zh-CN.md)。它们是新写的。旁边一栏收录了留存的日文原始请求文，并标明删节处。
 
 仓库本身起点的需求文见[抽象版](origin/README.zh-CN.md)。它是简短改写版，并非原文。
 
@@ -23,6 +23,8 @@
 | <img src="../docs/images/gallery/11-waterfall.jpg" width="240" alt="瀑布"> | [11 庭园瀑布](recipes.zh-CN.md#11-庭园瀑布) | — | — |
 
 **基于公开 Rust 示例的复现用提示词**　[水气球破裂](recipes.zh-CN.md#水气球破裂) · [庭园蛞蝓](recipes.zh-CN.md#庭园蛞蝓)
+
+**依据另行制作的 15 秒影片的复现用提示词**　[雨中木甲板上的蛞蝓](recipes.zh-CN.md#雨中木甲板上的蛞蝓)
 
 所有请求都同时适用[通用规则](originals/common-rules.md)。没有保留任何指定“瀑布”的请求文。它起源于[被忽视用途的调查](originals/waterfall-survey.md)，是在所有者就这类用途提问之后制作的。09 只制作了静帧。4K 单帧耗时 14.6 秒，整部影片预计需要约 73 分钟，因此未制作视频。
 

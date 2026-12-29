@@ -62,7 +62,7 @@ https://github.com/user-attachments/assets/f676bf66-6932-4edc-9169-6775276110dd
 
 以 symplect3d 为基础制作的 8 个示例。绘制、判断可见物体、写出文件和检查由引擎完成；而质感与运动大多是为各个示例单独编写的，**这些源代码不在本仓库中**。
 
-浏览 [10 张静帧与留存的请求文](prompts/README.zh-CN.md)，或试试 [13 个可直接复制的复现用提示词](prompts/recipes.zh-CN.md)，包括水气球破裂和庭园蛞蝓。
+浏览 [10 张静帧与留存的请求文](prompts/README.zh-CN.md)，或试试 [14 个可直接复制的复现用提示词](prompts/recipes.zh-CN.md)，包括水气球破裂、庭园蛞蝓和[雨中木甲板上的蛞蝓](prompts/recipes.zh-CN.md#雨中木甲板上的蛞蝓)。
 
 ## 一张画面是怎样完成的
 

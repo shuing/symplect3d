@@ -2,7 +2,7 @@
 
 English | [日本語](README.ja.md) | [简体中文](README.zh-CN.md)
 
-The sample names below open [13 reproducible prompt recipes](recipes.md). These are new briefs. The original requests in the next column are the surviving Japanese texts with omissions marked.
+The sample names below open [14 reproducible prompt recipes](recipes.md). These are new briefs. The original requests in the next column are the surviving Japanese texts with omissions marked.
 
 For the request the repository itself started from, see the [abstract version](origin/README.md). It is a short rewrite, not the original text.
 
@@ -23,6 +23,8 @@ For the request the repository itself started from, see the [abstract version](o
 | <img src="../docs/images/gallery/11-waterfall.jpg" width="240" alt="Waterfall"> | [11 Garden waterfall](recipes.md#11-garden-waterfall) | — | — |
 
 **More recipes from the Rust examples** [Bursting water balloons](recipes.md#bursting-water-balloons) · [Garden slug](recipes.md#garden-slug)
+
+**Recipe from a separate 15-second film** [Slug on a rainy deck](recipes.md#slug-on-a-rainy-deck)
 
 Every original request also refers to the [common rules](originals/common-rules.md). No request that is kept names the waterfall. It started from the [survey of overlooked uses](originals/waterfall-survey.md), and was made after a question from the owner about such a use. Only stills were made for 09. At 14.6 s per 4K frame, the film would have taken about 73 minutes.
 

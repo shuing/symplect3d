@@ -1234,7 +1234,7 @@ $`\mathbf p`$：像素中心。$`\mathbf X_{t'}`$：该像素当前显示的点�
 
 ## 6. AI 工作流与多智能体编排经验
 
-修改本仓库的智能体请从 [AGENTS.md](../AGENTS.md) 和[智能体工作流程](agent-workflow.md)（均为英文）开始。[13 个复现用提示词](../prompts/recipes.zh-CN.md)为每个镜头配有 Rust 示例和目视检查的关键时刻，例如水滴脱离的一帧。
+修改本仓库的智能体请从 [AGENTS.md](../AGENTS.md) 和[智能体工作流程](agent-workflow.md)（均为英文）开始。[14 个复现用提示词](../prompts/recipes.zh-CN.md)为每个镜头配有 Rust 示例和目视检查的关键时刻，例如水滴脱离的一帧。
 
 ### 6.1 分层多智能体编排
 
