@@ -47,9 +47,6 @@ const BATCH: usize = 64;
 /// than this share of the smaller one.
 const DEPTH_JUMP: f32 = 0.1;
 
-/// A target this close to the center of a pixel, in pixels, reads that pixel alone.
-const SNAP: f32 = 1e-3;
-
 /// What the next frame shows of the point of a pixel. The number of a variant is its grey
 /// value in [MotionField::save_visibility_png].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,7 +157,9 @@ pub struct MotionOptions {
 pub enum Validity {
     /// The motion is unknown.
     Unknown = 0,
-    /// The point leaves the picture or region, or a bilinear read at its target would.
+    /// The point leaves the picture or region, or a bilinear read at its target would. Such
+    /// a read uses the pixels at the floor and the ceiling of the target, so even a
+    /// rounding error of the flow can put a pixel at the border here.
     Outside = 64,
     /// The other frame does not show the point: it is occluded or its surface is gone.
     Hidden = 128,
@@ -440,12 +439,15 @@ impl Grid {
     }
 }
 
-/// The first and last pixel that a bilinear read at `at`, in pixels from the first center,
-/// uses along an axis of `len` pixels. None if it reads outside.
-fn footprint(at: f32, len: u32) -> Option<[usize; 2]> {
-    let low = (at + SNAP).floor();
-    let high = if at - low > SNAP { low + 1.0 } else { low };
-    (low >= 0.0 && high < len as f32).then_some([low as usize, high as usize])
+/// The first and last pixel that a bilinear read uses along an axis of `len` pixels, `flow`
+/// pixels from the center of `pixel`: the floor and the ceiling of the target. None if
+/// either lies outside. The sum is taken in integers, so that rounding cannot move the
+/// target onto a neighboring center.
+fn footprint(pixel: usize, flow: f32, len: u32) -> Option<[usize; 2]> {
+    let pixel = pixel as i64;
+    let low = pixel + flow.floor() as i64;
+    let high = pixel + flow.ceil() as i64;
+    (low >= 0 && high < i64::from(len)).then_some([low as usize, high as usize])
 }
 
 /// [Validity] of each pixel of `field`, from the surfaces of its frame and of the other one.
@@ -472,8 +474,8 @@ fn validity(
             Visibility::Visible => {
                 let (x, y) = (i % w, i / w);
                 let flow = field.flow[i];
-                let across = footprint(x as f32 + flow.x, field.width);
-                let down = footprint(y as f32 + flow.y, field.height);
+                let across = footprint(x, flow.x, field.width);
+                let down = footprint(y, flow.y, field.height);
                 let (Some(across), Some(down)) = (across, down) else {
                     return Validity::Outside;
                 };
@@ -519,8 +521,8 @@ struct Row<'a> {
 /// A point that the other frame may show.
 struct Query {
     pixel: usize,
-    /// The surface and its distance along the ray, or None for the sky, where the ray must
-    /// meet nothing.
+    /// The surface and its distance along the ray, or None for the sky and for a direction,
+    /// where the ray must meet nothing.
     surface: Option<(u16, f32)>,
 }
 
@@ -529,6 +531,12 @@ fn check(hit: &Hit) -> io::Result<()> {
         return Err(bad_scene("invalid primary hit"));
     }
     Ok(())
+}
+
+/// `v` with length 1. Dividing by the largest component first keeps the squares of a huge
+/// or tiny vector within the range of f32.
+fn unit(v: Vec3) -> Vec3 {
+    (v / v.abs().max_element()).normalize()
 }
 
 /// Where the camera shows `target`, as in [Camera::project].
@@ -636,6 +644,10 @@ impl<S: Scene + ?Sized> Pass<'_, S> {
                     "non-finite position in the next frame"
                 }));
             }
+            let target = match target {
+                BackgroundTarget::Direction(dir) => BackgroundTarget::Direction(unit(dir)),
+                point => point,
+            };
             row.visibility[pixel] = Visibility::Outside;
             let Some(seen) = project(then_camera, target, width, height) else {
                 continue;
@@ -649,13 +661,16 @@ impl<S: Scene + ?Sized> Pass<'_, S> {
             if !(inside && seen.x < width as f32 && seen.y < height as f32) {
                 continue;
             }
-            let (dir, distance) = match target {
+            let (dir, surface) = match target {
                 BackgroundTarget::Point(point) => {
                     let way: Vec3 = point - then_camera.position;
                     let distance = way.length();
-                    (way / distance, distance)
+                    let surface = hit.as_ref().map(|hit| (hit.surface_id, distance));
+                    (way / distance, surface)
                 }
-                BackgroundTarget::Direction(dir) => (dir.normalize(), f32::INFINITY),
+                // Every surface lies in front of something infinitely far away, so the ray
+                // must meet nothing.
+                BackgroundTarget::Direction(dir) => (dir, None),
             };
             let ray = Ray {
                 origin: then_camera.position,
@@ -665,10 +680,7 @@ impl<S: Scene + ?Sized> Pass<'_, S> {
                 return Err(bad_scene("non-finite camera ray"));
             }
             row.visibility[pixel] = Visibility::Hidden;
-            queries.push(Query {
-                pixel,
-                surface: hit.as_ref().map(|hit| (hit.surface_id, distance)),
-            });
+            queries.push(Query { pixel, surface });
             back.push(ray);
         }
 
@@ -699,18 +711,19 @@ mod tests {
     use super::footprint;
 
     #[test]
-    fn a_bilinear_read_uses_one_or_two_pixels_inside_the_picture() {
-        for (at, expected) in [
-            (3.0, Some([3, 3])),
-            (3.5, Some([3, 4])),
-            (2.9999, Some([3, 3])),
-            (3.0001, Some([3, 3])),
-            (-0.0001, Some([0, 0])),
-            (9.0, Some([9, 9])),
-            (-0.5, None),
-            (9.2, None),
+    fn a_bilinear_read_uses_the_floor_and_the_ceiling_of_its_target() {
+        for (pixel, flow, expected) in [
+            (3, 0.0, Some([3, 3])),
+            (3, 0.5, Some([3, 4])),
+            (3, -0.0001, Some([2, 3])),
+            (3, 0.0001, Some([3, 4])),
+            (3, -1e-30, Some([2, 3])),
+            (0, -1.0 / 2048.0, None),
+            (0, -0.5, None),
+            (9, 0.0, Some([9, 9])),
+            (9, 0.0001, None),
         ] {
-            assert_eq!(footprint(at, 10), expected, "{at}");
+            assert_eq!(footprint(pixel, flow, 10), expected, "{pixel} {flow}");
         }
     }
 }

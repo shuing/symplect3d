@@ -632,7 +632,8 @@ pub enum BackgroundTarget {
     /// distance, or meets nothing for a pixel without a surface.
     Point(Vec3),
     /// A direction toward something infinitely far away, such as the sky. It moves only as
-    /// the camera turns.
+    /// the camera turns. It is visible if the ray along it meets nothing. Its length does
+    /// not matter.
     Direction(Vec3),
 }
 

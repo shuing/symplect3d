@@ -570,6 +570,11 @@ fn validity_leaves_out_edges_and_hidden_pixels() {
             Visibility::Unknown => Validity::Unknown,
             Visibility::Outside => Validity::Outside,
             Visibility::Hidden => Validity::Hidden,
+            // A still pixel of the first column keeps a rounding error of its projection. If
+            // it points left, a read uses a column outside the picture.
+            Visibility::Visible if i % 64 == 0 && output.forward.flow[i].x < 0.0 => {
+                Validity::Outside
+            }
             Visibility::Visible => {
                 assert!(matches!(value, Validity::Boundary | Validity::Valid));
                 continue;
@@ -815,4 +820,198 @@ fn a_direction_has_no_parallax_but_a_point_has() {
     // Without the option, nothing is known.
     let plain = motion_of(&Passing, config(64, 48));
     assert!(plain.visibility.iter().all(|&v| v == Visibility::Unknown));
+}
+
+/// A wall across the view of a camera at the origin that looks along +Z, for the
+/// counterexamples of a review.
+struct Wall {
+    width: u32,
+    height: u32,
+    vfov: f32,
+    /// Depth of the wall at time 0 and after it. None shows the sky.
+    depth: [Option<f32>; 2],
+    /// After time 0, the columns before this one show surface 2 and the others surface 1.
+    patch: u32,
+    /// The points that this column shows move to where the camera shows them at this X.
+    aim: Option<(u32, f32)>,
+    /// The background target of every pixel is the direction of its ray times this. The
+    /// scene then has no surface positions.
+    direction: Option<f32>,
+}
+
+impl Wall {
+    fn output(&self) -> MotionOutput {
+        output_of(self, config(self.width, self.height), None, ALL)
+    }
+
+    fn seen_x(&self, point: Vec3) -> f32 {
+        let camera = self.camera(0.0);
+        camera.project(point, self.width, self.height).unwrap().x
+    }
+}
+
+impl Scene for Wall {
+    fn name(&self) -> &'static str {
+        "wall"
+    }
+
+    fn description(&self) -> &'static str {
+        "A wall across the view"
+    }
+
+    fn camera(&self, _time: f32) -> Camera {
+        Camera::look_at(Vec3::ZERO, Vec3::Z, Vec3::Y, self.vfov)
+    }
+
+    fn trace_primary(&self, ray: &Ray, time: f32) -> Option<Hit> {
+        let later = time > 0.0;
+        let depth = self.depth[usize::from(later)]?;
+        let along = ray.dir.dot(self.camera(time).forward);
+        if along <= 0.0 {
+            return None;
+        }
+        let t = depth / along;
+        let position = ray.at(t);
+        let patch = later && (self.seen_x(position) as u32) < self.patch;
+        Some(Hit {
+            t,
+            position,
+            normal: Vec3::NEG_Z,
+            surface_id: if patch { 2 } else { 1 },
+        })
+    }
+
+    fn shade_beauty(&self, _ray: &Ray, _hit: Option<&Hit>, _time: f32) -> Vec3 {
+        Vec3::ZERO
+    }
+
+    fn shade_clay(&self, _ray: &Ray, _hit: Option<&Hit>, _time: f32) -> f32 {
+        0.0
+    }
+
+    fn position_at(&self, hit: &Hit, _from: f32, _to: f32) -> Option<Vec3> {
+        if self.direction.is_some() {
+            return None;
+        }
+        let from = hit.position;
+        let Some((column, target)) = self.aim else {
+            return Some(from);
+        };
+        if self.seen_x(from) as u32 != column {
+            return Some(from);
+        }
+        // Bisect along world X, which moves the picture X in one direction only.
+        let at = |x: f32| Vec3::new(x, from.y, from.z);
+        let (mut low, mut high) = (-2.0 * from.z, 2.0 * from.z);
+        let rising = self.seen_x(at(high)) > self.seen_x(at(low));
+        for _ in 0..100 {
+            let middle = 0.5 * (low + high);
+            let seen = self.seen_x(at(middle));
+            if seen == target {
+                return Some(at(middle));
+            }
+            if (seen < target) == rising {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        panic!("no point projects to {target}");
+    }
+
+    fn background_position_at(
+        &self,
+        ray: &Ray,
+        _hit: Option<&Hit>,
+        _from: f32,
+        _to: f32,
+    ) -> Option<BackgroundTarget> {
+        self.direction
+            .map(|scale| BackgroundTarget::Direction(ray.dir * scale))
+    }
+}
+
+#[test]
+fn a_read_just_left_of_the_first_column_is_outside() {
+    let scene = Wall {
+        width: 64,
+        height: 64,
+        vfov: 90.0,
+        depth: [Some(1.0); 2],
+        patch: 0,
+        aim: Some((0, 0.5 - 1.0 / 2048.0)),
+        direction: None,
+    };
+    let output = scene.output();
+    let mask = output.forward_validity.unwrap();
+    let at = 32 * 64;
+    assert_eq!(output.forward.flow[at].x, -1.0 / 2048.0);
+    assert_eq!(output.forward.visibility[at], Visibility::Visible);
+    assert_eq!(mask.values[at], Validity::Outside);
+    assert_eq!(mask.values[at + 1], Validity::Valid);
+}
+
+#[test]
+fn a_read_next_to_an_edge_far_to_the_right_uses_both_pixels() {
+    // The target of column 32000 lies 1/512 before the center of column 32767, so a read
+    // uses column 32766, which lies at the edge of the patch. In f32 the target is only one
+    // step from that center.
+    let target = 32767.0 - 1.0 / 512.0_f32;
+    let scene = Wall {
+        width: 32768,
+        height: 3,
+        vfov: 0.0105,
+        depth: [Some(1.0); 2],
+        patch: 32766,
+        aim: Some((32000, target + 0.5)),
+        direction: None,
+    };
+    let output = scene.output();
+    let mask = output.forward_validity.unwrap();
+    let at = 32768 + 32000;
+    assert_eq!(output.forward.flow[at].x, target - 32000.0);
+    assert_eq!(output.forward.visibility[at], Visibility::Visible);
+    assert_eq!(mask.values[at], Validity::Boundary);
+}
+
+#[test]
+fn a_direction_of_any_length_meets_what_is_in_front_of_it() {
+    for scale in [1.0, 1e20, 1e38, 1e-30] {
+        let sky = Wall {
+            width: 64,
+            height: 48,
+            vfov: 90.0,
+            depth: [None, None],
+            patch: 0,
+            aim: None,
+            direction: Some(scale),
+        };
+        let wall_later = Wall {
+            depth: [None, Some(4.0)],
+            ..sky
+        };
+        for (scene, expected) in [(sky, Visibility::Visible), (wall_later, Visibility::Hidden)] {
+            let motion = scene.output().forward;
+            for (flow, &visibility) in motion.flow.iter().zip(&motion.visibility) {
+                assert_eq!(visibility, expected, "{scale}");
+                assert!(flow.length() < 1e-2, "{scale} {flow}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_nearer_surface_hides_a_direction_even_with_the_same_id() {
+    let scene = Wall {
+        width: 64,
+        height: 48,
+        vfov: 90.0,
+        depth: [Some(5.0), Some(4.0)],
+        patch: 0,
+        aim: None,
+        direction: Some(1.0),
+    };
+    let motion = scene.output().forward;
+    assert!(motion.surface_id.iter().all(|&id| id == 1));
+    assert!(motion.visibility.iter().all(|&v| v == Visibility::Hidden));
 }
