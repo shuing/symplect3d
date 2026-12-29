@@ -49,7 +49,7 @@ cargo clippy --locked --all-targets --features wgpu -- -D warnings
 Use Python 3.10 with the OpenCV and NumPy versions from Checks.
 
 ```bash
-python -m unittest -v scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_release_check.py scripts/test_pgo.py scripts/test_farm.py scripts/test_review_sheet.py
+python -m unittest -v scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_release_check.py scripts/test_pgo.py scripts/test_farm.py scripts/test_review_sheet.py scripts/test_provenance.py scripts/test_compare_artifacts.py
 ```
 
 ## Before handoff
@@ -62,5 +62,6 @@ python -m unittest -v scripts/test_qa_diagnostics.py scripts/test_bench.py scrip
   changes, inspect the sheets from `scripts/review_sheet.py` where available.
   Record findings before sharing the rationale.
 - Separate measurements, estimates and unverified items. Disclose AI roles and
-  human review in the PR. Confirm all five Checks jobs for the latest revision
-  before merge. Record any unavailable check as pending.
+  human review in the PR. Confirm all four Checks jobs for the latest revision
+  before merge. [macOS](.github/workflows/macos.yml) runs only after merges and
+  daily. Record any unavailable check as pending.

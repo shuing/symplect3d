@@ -63,7 +63,7 @@
 
 ### Linux と Windows
 
-この版では、Linux での測定をやり直していません。GitHub Actions が、プルリクエストのたびに [`.github/workflows`](../.github/workflows) の検査を実行します。内容は、Linux x86-64 の Rust 1.85.0 と stable での整形、テスト、ドキュメント生成、Clippy、macOS と Windows でのテスト、Linux での Python テストです。これらの実行環境に GPU はありません。Linux ARM64 と Intel Mac は未検証です。
+この版では、Linux での測定をやり直していません。GitHub Actions が、プルリクエストのたびに [`.github/workflows`](../.github/workflows) の検査を実行します。内容は、Linux x86-64 の Rust 1.85.0 と stable での整形、テスト、ドキュメント生成、Clippy、Windows でのテスト、Linux での Python テストです。macOS でのテストは、`main` へのマージ後と 1 日 1 回実行します。これらの実行環境に GPU はありません。Linux ARM64 と Intel Mac は未検証です。
 
 どの環境でも `cargo test --lib portable` を実行すると、正弦、指数関数、べき乗が基準値と同じビットを返すか確認できます。
 
@@ -292,6 +292,14 @@ cargo run --release --example clear_water -- 1280 720 16 ./out/clear
 ```
 
 岩と 2 本の杭が、波立つ澄んだ水の下にあり、水は砂の土手へ浅くなっていきます。底には光の模様が映ります。波の形を確かめられるように Clay では水面を不透明な灰色で描き、出力先には水の奥を Clay で描いた `clay_behind.png` も保存します。引数は幅、高さ、サンプル数、出力先（省略可）です。
+
+### 潮だまりに波を打ち込む
+
+```bash
+cargo run --release --example rock_pool -- --width 960 --height 540 --start 0 --frames 8 --fps 3 --diagnostics --out ./out/rock_pool
+```
+
+波が岩の潮だまりの縁に当たってしぶきを上げ、切れ目から流れ込み、引きながら泡、気泡、濡れた岩を残します。すべてを 1 つの `shore::Whitewater` が動かします。泡の起伏としぶきの粒は Beauty と Clay が共有する形状で、泡の白さ、水中の気泡、濡れは Beauty の陰影だけを変えます。このコマンドは 1/3 秒おきの 8 時点について `beauty_NNNN.png`、`clay_NNNN.png`、`qa_NNNN.json` を書き出します。`--diagnostics` を付けると、`particles_NNNN.png`（気泡は青、泡は黄、しぶきは赤）と `wetness_NNNN.png`（乾いた岩は橙、濡れた岩は青）も書き出します。この 2 つは Beauty と Clay の組にも QA にも含まれません。既存のファイルは置き換えますが、出力先がシンボリックリンクか、書き込めないファイルならエラーになります。Unix では、ハードリンクと、所有者やグループが異なるファイルもエラーになります。オプションを省くと 640×360 を 1 フレーム描きます。フレームレートは 60 の約数にしてください。波は数式で与えたもので、流体計算ではありません。
 
 ### 地面に雲を置く
 
@@ -1161,6 +1169,7 @@ $`\mathbf p`$: 画素の中心。$`\mathbf X_{t'}`$: その画素に今写って
 | `src/refraction.rs` | `ClearMedium`。水などの透明な媒質の屈折、フレネル反射、吸収 |
 | `src/caustics.rs` | 波立つ水面の下の底に集まる光 |
 | `src/sea.rs` | FFT で作る、さまざまな長さの波 `Sea` |
+| `src/shore.rs` | 水が岩に当たる場所の気泡、泡、しぶきを上限付きのトレーサーで追い、岩の濡れも計算する `Whitewater` |
 | `src/medium.rs` | `DensityGrid` と `Medium`。単一散乱と影をもつ煙、粉じん、雲 |
 | `src/fluid.rs` | `FluidGrid`。箱の中で体積を保ち、粒を運ぶ空気 |
 | `src/rigid.rs` | `RigidWorld`。接触、摩擦、反発をもつ凸形の剛体 |
@@ -1199,6 +1208,7 @@ $`\mathbf p`$: 画素の中心。$`\mathbf X_{t'}`$: その画素に今写って
 | `examples/open_water.rs` | `WaveField` を `HeightMap` で水平線まで描く例 |
 | `examples/open_sea.rs` | `Sea` を `HeightMap` で水平線まで描く例 |
 | `examples/clear_water.rs` | 波立つ澄んだ水の下の岩と杭を、底の光の模様とともに描く例 |
+| `examples/rock_pool.rs` | 潮だまりに打ち込む波を、しぶき、泡、気泡、濡れた岩とともに描き、診断用の画像も出す例 |
 | `examples/ground_cloud.rs` | 物体のまわりの地面に雲を描く例 |
 | `examples/powder_slope.rs` | 粒の雲を斜面に流して描く例 |
 | `examples/rolling_rocks.rs` | 斜面に岩を転がし、Beauty と Clay を描く例 |
@@ -1216,6 +1226,7 @@ $`\mathbf p`$: 画素の中心。$`\mathbf X_{t'}`$: その画素に今写って
 | `examples/autumn_leaves.rs` | 葉が積もり、低い太陽を背に落ちる |
 | `examples/lens_and_light.rs` | 薄肉レンズ、トーンカーブ、ブルーム、8 ビットを超えるファイル |
 | `examples/saved_states.rs` | フレームごとの状態を保存し、ファイルから描画 |
+| `examples/impact_take.rs` | 2 個のブロックの衝突を 1 ステップ 1 ファイルに保存し、任意の順番で描く例 |
 | `examples/kernel_bench.rs` | 各シミュレーションの 1 ステップを計時し、結果をハッシュ化 |
 | `scripts/farm.py` | 連番を複数のマシン向けのジョブに分割 |
 | `scripts/pgo.py` | 出力のバイト一致を確認するプロファイル最適化ビルド |

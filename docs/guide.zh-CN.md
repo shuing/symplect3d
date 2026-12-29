@@ -63,7 +63,7 @@
 
 ### Linux 与 Windows
 
-本版本没有在 Linux 上重新测量。GitHub Actions 会在每个 Pull Request 上运行 [`.github/workflows`](../.github/workflows) 中的检查：在 Linux x86-64 上使用 Rust 1.85.0 和 stable 进行格式、测试、文档和 Clippy 检查，在 macOS 和 Windows 上运行测试，并在 Linux 上运行 Python 测试。这些运行环境没有 GPU。Linux ARM64 和 Intel Mac 尚未测试。
+本版本没有在 Linux 上重新测量。GitHub Actions 会在每个 Pull Request 上运行 [`.github/workflows`](../.github/workflows) 中的检查：在 Linux x86-64 上使用 Rust 1.85.0 和 stable 进行格式、测试、文档和 Clippy 检查，在 Windows 上运行测试，并在 Linux 上运行 Python 测试。macOS 上的测试在合并到 `main` 后以及每天运行一次。这些运行环境没有 GPU。Linux ARM64 和 Intel Mac 尚未测试。
 
 在任一平台运行 `cargo test --lib portable`，即可检查正弦、指数和幂函数返回的比特是否与参考值相同。
 
@@ -292,6 +292,14 @@ cargo run --release --example clear_water -- 1280 720 16 ./out/clear
 ```
 
 岩石和两根木桩位于起伏的清水之下，水向沙岸渐渐变浅，水底映着光的花纹。为了便于观察波形，Clay 把水面画成不透明的灰色；输出目录中还会保存 `clay_behind.png`，即水面以下内容的 Clay 视图。参数依次为宽、高、采样数和可选的输出目录。
+
+### 让海浪冲进岩石潮池
+
+```bash
+cargo run --release --example rock_pool -- --width 960 --height 540 --start 0 --frames 8 --fps 3 --diagnostics --out ./out/rock_pool
+```
+
+海浪撞上岩石潮池的边缘，激起飞沫，从缺口涌入，退去时留下泡沫、气泡和湿润的岩石。这一切由同一个 `shore::Whitewater` 驱动。泡沫的起伏和飞沫的水滴是 Beauty 与 Clay 共用的几何；泡沫的白色、水下气泡和湿润程度只影响 Beauty 的着色。该命令为间隔 1/3 秒的 8 个时刻写出 `beauty_NNNN.png`、`clay_NNNN.png` 和 `qa_NNNN.json`。加上 `--diagnostics` 还会写出 `particles_NNNN.png`（气泡为蓝色，泡沫为黄色，飞沫为红色）和 `wetness_NNNN.png`（橙色为干，蓝色为湿），它们不属于这对图像，也不参与 QA。已有文件会被替换，但如果输出位置是符号链接或无法写入的文件，程序会报错。在 Unix 上，硬链接以及所有者或用户组不同的文件也会报错。不带选项时渲染一帧 640×360 的图像。帧率必须能整除 60。海浪由公式给出，不是流体求解。
 
 ### 在地面上铺一团云
 
@@ -1161,6 +1169,7 @@ $`\mathbf p`$：像素中心。$`\mathbf X_{t'}`$：该像素当前显示的点�
 | `src/refraction.rs` | `ClearMedium`，水等透明介质中的折射、菲涅耳反射和吸收 |
 | `src/caustics.rs` | 起伏水面下汇聚到水底的光 |
 | `src/sea.rs` | 用 FFT 生成的多种波长的波浪 `Sea` |
+| `src/shore.rs` | `Whitewater`，用数量有上限的示踪粒子表示水撞击岩石处的气泡、泡沫和飞沫，并计算岩石的湿润程度 |
 | `src/medium.rs` | `DensityGrid` 与 `Medium`：带单次散射和阴影的烟、尘与云 |
 | `src/fluid.rs` | `FluidGrid`，盒中保持体积、携带颗粒的空气 |
 | `src/rigid.rs` | `RigidWorld`，带接触、摩擦和反弹的凸刚体 |
@@ -1199,6 +1208,7 @@ $`\mathbf p`$：像素中心。$`\mathbf X_{t'}`$：该像素当前显示的点�
 | `examples/open_water.rs` | 用 `HeightMap` 把 `WaveField` 画到地平线 |
 | `examples/open_sea.rs` | 用 `HeightMap` 把 `Sea` 画到地平线 |
 | `examples/clear_water.rs` | 绘制起伏清水下的岩石与木桩，以及水底的光斑 |
+| `examples/rock_pool.rs` | 绘制冲进岩石潮池的海浪，包括飞沫、泡沫、气泡和湿润的岩石，并输出诊断视图 |
 | `examples/ground_cloud.rs` | 绘制铺在地面、环绕物体的云 |
 | `examples/powder_slope.rs` | 让颗粒云沿斜坡流下并绘制 |
 | `examples/rolling_rocks.rs` | 让岩石滚下斜坡并渲染 Beauty 与 Clay |
@@ -1216,6 +1226,7 @@ $`\mathbf p`$：像素中心。$`\mathbf X_{t'}`$：该像素当前显示的点�
 | `examples/autumn_leaves.rs` | 叶子堆积并在低垂的太阳前飘落 |
 | `examples/lens_and_light.rs` | 薄透镜、色调曲线、泛光和超过 8 位的文件 |
 | `examples/saved_states.rs` | 按帧保存模拟状态并从文件渲染 |
+| `examples/impact_take.rs` | 把两个方块的碰撞按步保存到文件，并以任意顺序绘制 |
 | `examples/kernel_bench.rs` | 对每种模拟的一步计时并对结果取哈希 |
 | `scripts/farm.py` | 把序列拆成多台机器的任务 |
 | `scripts/pgo.py` | 检查输出字节一致的 PGO 构建 |
