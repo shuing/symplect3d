@@ -1,4 +1,12 @@
 //! Physically-based procedural materials, weathering, and lighting rig.
+//!
+//! [Bsdf] is a layered surface model with matching evaluation, sampling and density.
+//! [LightingRig::shade_beauty] and the built-in scenes keep using [Material] directly.
+
+mod bsdf;
+mod tables;
+
+pub use bsdf::{Bsdf, BsdfSample};
 
 use glam::Vec3;
 
