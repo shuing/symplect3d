@@ -1,0 +1,661 @@
+// SPDX-License-Identifier: MIT
+//! Geometry of layered cloth: closest features, separating slabs, a box tree for pairs and
+//! the inspection of finished meshes.
+//!
+//! A pair is a vertex and a triangle or two edges. Both sides are convex, so the direction
+//! between their closest points gives two parallel planes with one side beyond each. While
+//! every corner stays beyond its plane, the two cannot touch, at any time of a straight
+//! motion. This is what the solver uses to shorten moves, and what the inspection uses to
+//! prove that two triangles are apart.
+
+use glam::{DVec3, Vec3};
+
+use crate::backend::ComputeBackend;
+
+/// Fewer items than this stay on the calling thread.
+const PARALLEL_ITEMS: usize = 4096;
+const RUN: usize = 256;
+
+/// `kernel(i)` for every `i` below `count`, in order. The threads only share out the work.
+pub(super) fn map<B, T, F>(backend: &B, count: usize, kernel: F) -> Vec<T>
+where
+    B: ComputeBackend + ?Sized,
+    T: Send,
+    F: Fn(usize) -> T + Sync + Send,
+{
+    if count < PARALLEL_ITEMS {
+        return (0..count).map(kernel).collect();
+    }
+    // Fewer than 2^32 runs, because all callers have `u32` indices.
+    let runs = backend.par_rows(count.div_ceil(RUN) as u32, |run| {
+        let first = run as usize * RUN;
+        let run: Vec<T> = (first..(first + RUN).min(count)).map(&kernel).collect();
+        run
+    });
+    runs.into_iter().flatten().collect()
+}
+
+/// A vertex and a triangle, or two edges. Side A is the first one or two vertices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Pair {
+    pub vertices: [u32; 4],
+    /// 1 for a vertex and a triangle, 2 for two edges.
+    pub split: u8,
+}
+
+/// The closest points of a pair, `sum(weight * corner)`, seen as a vector from side B to
+/// side A, with the slab between the two sides.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Gap {
+    /// Positive and summing to 1 on side A, negative and summing to -1 on side B.
+    pub weights: [f64; 4],
+    /// Unit vector towards side A, or zero if the closest points coincide.
+    pub normal: DVec3,
+    pub distance: f64,
+}
+
+/// Where on the segment from `a` to `b` the point closest to `p` lies.
+fn on_segment(p: DVec3, a: DVec3, b: DVec3) -> f64 {
+    let ab = b - a;
+    let length = ab.length_squared();
+    if length > 0.0 {
+        ((p - a).dot(ab) / length).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+fn point_triangle([p, a, b, c]: [DVec3; 4]) -> [f64; 4] {
+    let normal = (b - a).cross(c - a);
+    let area = normal.length_squared();
+    if area > 0.0 {
+        let v = normal.dot((p - a).cross(c - a)) / area;
+        let w = normal.dot((b - a).cross(p - a)) / area;
+        if v >= 0.0 && w >= 0.0 && v + w <= 1.0 {
+            return [1.0, v + w - 1.0, -v, -w];
+        }
+    }
+    // Outside the prism over the triangle, the closest point is on its border. Trying all
+    // three edges also covers needles, where the signs above are mostly rounding.
+    let ab = on_segment(p, a, b);
+    let bc = on_segment(p, b, c);
+    let ca = on_segment(p, c, a);
+    closest_of(
+        [p, a, b, c],
+        [
+            [1.0, ab - 1.0, -ab, 0.0],
+            [1.0, 0.0, bc - 1.0, -bc],
+            [1.0, -ca, 0.0, ca - 1.0],
+        ],
+    )
+}
+
+fn edge_edge([a, b, c, d]: [DVec3; 4]) -> [f64; 4] {
+    let (u, v, w) = (b - a, d - c, a - c);
+    let (uu, uv, vv) = (u.dot(u), u.dot(v), v.dot(v));
+    let (uw, vw) = (u.dot(w), v.dot(w));
+    let det = uu * vv - uv * uv;
+    if det > 1e-12 * uu * vv {
+        let s = (uv * vw - vv * uw) / det;
+        let t = (uu * vw - uv * uw) / det;
+        if (0.0..=1.0).contains(&s) && (0.0..=1.0).contains(&t) {
+            return [1.0 - s, s, t - 1.0, -t];
+        }
+    }
+    // The squared distance is convex, so without a minimum inside, an end takes part.
+    let (ta, tb) = (on_segment(a, c, d), on_segment(b, c, d));
+    let (sc, sd) = (on_segment(c, a, b), on_segment(d, a, b));
+    closest_of(
+        [a, b, c, d],
+        [
+            [1.0, 0.0, ta - 1.0, -ta],
+            [0.0, 1.0, tb - 1.0, -tb],
+            [1.0 - sc, sc, -1.0, 0.0],
+            [1.0 - sd, sd, 0.0, -1.0],
+        ],
+    )
+}
+
+pub(super) fn blend(corners: &[DVec3; 4], weights: &[f64; 4]) -> DVec3 {
+    corners[0] * weights[0]
+        + corners[1] * weights[1]
+        + corners[2] * weights[2]
+        + corners[3] * weights[3]
+}
+
+/// The first of the candidates with the smallest distance.
+fn closest_of<const N: usize>(corners: [DVec3; 4], candidates: [[f64; 4]; N]) -> [f64; 4] {
+    let mut best = candidates[0];
+    let mut least = blend(&corners, &best).length_squared();
+    for candidate in &candidates[1..] {
+        let distance = blend(&corners, candidate).length_squared();
+        if distance < least {
+            (best, least) = (*candidate, distance);
+        }
+    }
+    best
+}
+
+impl Pair {
+    pub fn corners(&self, at: &[DVec3]) -> [DVec3; 4] {
+        self.vertices.map(|v| at[v as usize])
+    }
+
+    pub fn gap(&self, at: &[DVec3]) -> Gap {
+        gap(self.corners(at), self.split)
+    }
+}
+
+fn gap(corners: [DVec3; 4], split: u8) -> Gap {
+    let weights = if split == 1 {
+        point_triangle(corners)
+    } else {
+        edge_edge(corners)
+    };
+    let between = blend(&corners, &weights);
+    let distance = between.length();
+    Gap {
+        weights,
+        normal: if distance > 0.0 {
+            between / distance
+        } else {
+            DVec3::ZERO
+        },
+        distance,
+    }
+}
+
+/// The closed box of some points.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Bounds {
+    min: DVec3,
+    max: DVec3,
+}
+
+impl Bounds {
+    const EMPTY: Self = Self {
+        min: DVec3::INFINITY,
+        max: DVec3::NEG_INFINITY,
+    };
+
+    /// Finite points only, so the order of the arguments of `min` does not matter.
+    fn of(points: impl IntoIterator<Item = DVec3>) -> Self {
+        points.into_iter().fold(Self::EMPTY, |b, p| Self {
+            min: b.min.min(p),
+            max: b.max.max(p),
+        })
+    }
+
+    pub fn grown(self, by: f64) -> Self {
+        Self {
+            min: self.min - DVec3::splat(by),
+            max: self.max + DVec3::splat(by),
+        }
+    }
+
+    fn union(self, other: Self) -> Self {
+        Self {
+            min: self.min.min(other.min),
+            max: self.max.max(other.max),
+        }
+    }
+
+    fn meets(&self, other: &Self) -> bool {
+        self.min.cmple(other.max).all() && other.min.cmple(self.max).all()
+    }
+}
+
+/// A binary tree over boxes for overlap queries.
+pub(super) struct Tree {
+    /// In depth-first order: the first child of an inner node directly follows it.
+    nodes: Vec<Node>,
+    /// Boxes with their indices, in the order of the leaves.
+    leaves: Vec<(Bounds, u32)>,
+}
+
+struct Node {
+    bounds: Bounds,
+    /// The second child, or 0 for a leaf.
+    second: u32,
+    first_leaf: u32,
+    leaves: u32,
+}
+
+impl Tree {
+    pub fn new(boxes: impl Iterator<Item = Bounds>) -> Self {
+        let mut tree = Self {
+            nodes: Vec::new(),
+            leaves: boxes.zip(0..).collect(),
+        };
+        if !tree.leaves.is_empty() {
+            tree.split(0, tree.leaves.len());
+        }
+        tree
+    }
+
+    pub fn over<const N: usize>(at: &[DVec3], primitives: &[[u32; N]]) -> Self {
+        Self::new(primitives.iter().map(|p| bounds_of(at, p)))
+    }
+
+    fn split(&mut self, first: usize, end: usize) {
+        let range = &mut self.leaves[first..end];
+        let bounds = range.iter().fold(Bounds::EMPTY, |b, l| b.union(l.0));
+        let node = self.nodes.len();
+        self.nodes.push(Node {
+            bounds,
+            second: 0,
+            first_leaf: first as u32,
+            leaves: (end - first) as u32,
+        });
+        if range.len() <= 4 {
+            return;
+        }
+        let centers = Bounds::of(range.iter().map(|l| l.0.min + l.0.max));
+        let size = centers.max - centers.min;
+        let axis = if size.x >= size.y && size.x >= size.z {
+            0
+        } else if size.y >= size.z {
+            1
+        } else {
+            2
+        };
+        // The index breaks ties, so the two halves are the same sets on every platform.
+        let half = range.len() / 2;
+        range.select_nth_unstable_by(half, |a, b| {
+            let center = |l: &(Bounds, u32)| l.0.min[axis] + l.0.max[axis];
+            center(a).total_cmp(&center(b)).then(a.1.cmp(&b.1))
+        });
+        self.split(first, first + half);
+        self.nodes[node].second = self.nodes.len() as u32;
+        self.split(first + half, end);
+    }
+
+    /// Replaces `hits` by the indices of all boxes that meet `query`, in rising order.
+    pub fn query(&self, query: &Bounds, hits: &mut Vec<u32>) {
+        hits.clear();
+        let mut stack = [0_u32; 64];
+        let mut waiting = usize::from(!self.nodes.is_empty());
+        while waiting > 0 {
+            waiting -= 1;
+            let index = stack[waiting];
+            let node = &self.nodes[index as usize];
+            if !node.bounds.meets(query) {
+                continue;
+            }
+            if node.second == 0 {
+                let first = node.first_leaf as usize;
+                let leaves = &self.leaves[first..first + node.leaves as usize];
+                hits.extend(leaves.iter().filter(|l| l.0.meets(query)).map(|l| l.1));
+            } else {
+                // The halves differ by at most one, so 2^32 boxes have under 32 levels.
+                stack[waiting] = node.second;
+                stack[waiting + 1] = index + 1;
+                waiting += 2;
+            }
+        }
+        hits.sort_unstable();
+    }
+}
+
+pub(super) fn bounds_of<const N: usize>(at: &[DVec3], primitive: &[u32; N]) -> Bounds {
+    Bounds::of(primitive.iter().map(|&v| at[v as usize]))
+}
+
+/// The three edges of every triangle without repeats, smaller index first, sorted.
+pub(super) fn edges_of(triangles: &[[u32; 3]]) -> Vec<[u32; 2]> {
+    let mut edges: Vec<_> = triangles
+        .iter()
+        .flat_map(|&[a, b, c]| [[a, b], [b, c], [c, a]])
+        .map(|[a, b]| [a.min(b), a.max(b)])
+        .collect();
+    edges.sort_unstable();
+    edges.dedup();
+    edges
+}
+
+/// Whether every edge has one triangle on either side with the same orientation.
+pub(super) fn is_closed(triangles: &[[u32; 3]]) -> bool {
+    let mut edges: Vec<_> = triangles
+        .iter()
+        .flat_map(|&[a, b, c]| [[a, b], [b, c], [c, a]])
+        .map(|[a, b]| ([a.min(b), a.max(b)], a < b))
+        .collect();
+    edges.sort_unstable();
+    !edges.is_empty()
+        && edges.len() % 2 == 0
+        && edges
+            .chunks(2)
+            .all(|e| e[0].0 == e[1].0 && e[0].1 != e[1].1)
+        && edges.windows(3).all(|e| e[0].0 != e[2].0)
+}
+
+/// Proves that two convex sets of two or three corners are apart: some pair of features has
+/// a slab with all corners of one set beyond one plane and all of the other beyond the
+/// other, by more than the rounding of the test itself.
+fn separated(a: &[DVec3], b: &[DVec3]) -> bool {
+    let largest = |set: &[DVec3]| {
+        set.iter().fold(0.0_f64, |m, p| {
+            m.max(p.x.abs().max(p.y.abs()).max(p.z.abs()))
+        })
+    };
+    let margin = 16.0 * f64::EPSILON * largest(a).max(largest(b));
+    let apart = |corners: [DVec3; 4], split: u8| {
+        let n = gap(corners, split).normal;
+        let low = |set: &[DVec3]| set.iter().fold(f64::INFINITY, |m, p| m.min(n.dot(*p)));
+        let high = |set: &[DVec3]| set.iter().fold(f64::NEG_INFINITY, |m, p| m.max(n.dot(*p)));
+        low(a) - high(b) > margin || low(b) - high(a) > margin
+    };
+    let sides = |set: &[DVec3]| if set.len() == 3 { 3 } else { 1 };
+    let vertices = |points: &[DVec3], face: &[DVec3]| {
+        face.len() == 3
+            && points
+                .iter()
+                .any(|&p| apart([p, face[0], face[1], face[2]], 1))
+    };
+    vertices(a, b)
+        || vertices(b, a)
+        || (0..sides(a)).any(|i| {
+            let (p, q) = (a[i], a[(i + 1) % a.len()]);
+            (0..sides(b)).any(|j| apart([p, q, b[j], b[(j + 1) % b.len()]], 2))
+        })
+}
+
+fn checked(positions: &[Vec3], triangles: &[[u32; 3]]) -> Result<Vec<DVec3>, &'static str> {
+    if !positions.iter().all(|p| p.is_finite()) {
+        return Err("mesh positions must be finite");
+    }
+    let in_range = |&i: &u32| (i as usize) < positions.len();
+    if triangles.len() >= 1 << 31 || !triangles.iter().flatten().all(in_range) {
+        return Err("a mesh triangle has an index out of range");
+    }
+    Ok(positions.iter().map(|p| p.as_dvec3()).collect())
+}
+
+/// Number of pairs of a triangle of the first and a triangle of the second mesh that are
+/// not proven to be apart, for checks of finished frames.
+///
+/// Two triangles are apart if a plane lies between them. The test looks for one between
+/// each pair of features in `f64` and asks for more room than its own rounding, so a result
+/// of 0 means that no triangles touch or cross. Triangles that only touch, or come within
+/// about 1e-15 of their coordinates, are counted.
+///
+/// Fails for positions that are not finite and for indices out of range.
+pub fn count_mesh_intersections(
+    (positions, triangles): (&[Vec3], &[[u32; 3]]),
+    (other_positions, other_triangles): (&[Vec3], &[[u32; 3]]),
+) -> Result<usize, &'static str> {
+    let a = checked(positions, triangles)?;
+    let b = checked(other_positions, other_triangles)?;
+    let tree = Tree::over(&b, other_triangles);
+    let mut hits = Vec::new();
+    let mut count = 0;
+    for triangle in triangles {
+        tree.query(&bounds_of(&a, triangle), &mut hits);
+        let corners = triangle.map(|i| a[i as usize]);
+        count += hits
+            .iter()
+            .filter(|&&j| {
+                !separated(
+                    &corners,
+                    &other_triangles[j as usize].map(|i| b[i as usize]),
+                )
+            })
+            .count();
+    }
+    Ok(count)
+}
+
+/// Number of pairs of triangles of one mesh that cross each other, in the way of
+/// [count_mesh_intersections]. For triangles that share a corner, the two sides opposite to
+/// it are tested. Triangles that share two corners can only fold flat onto each other,
+/// which does not count.
+pub fn count_self_intersections(
+    positions: &[Vec3],
+    triangles: &[[u32; 3]],
+) -> Result<usize, &'static str> {
+    let at = checked(positions, triangles)?;
+    let tree = Tree::over(&at, triangles);
+    let mut hits = Vec::new();
+    let mut count = 0;
+    for (i, triangle) in (0_u32..).zip(triangles) {
+        tree.query(&bounds_of(&at, triangle), &mut hits);
+        for other in hits.iter().filter(|&&j| j > i) {
+            let other = &triangles[*other as usize];
+            let rest = |of: &[u32; 3], without: &[u32; 3]| -> Vec<DVec3> {
+                let own = of.iter().filter(|v| !without.contains(v));
+                own.map(|&v| at[v as usize]).collect()
+            };
+            let (a, b) = (rest(triangle, other), rest(other, triangle));
+            let whole = |t: &[u32; 3]| t.map(|v| at[v as usize]);
+            let apart = match (a.len(), b.len()) {
+                (3, 3) => separated(&a, &b),
+                (2, 2) => separated(&a, &whole(other)) && separated(&b, &whole(triangle)),
+                _ => true,
+            };
+            count += usize::from(!apart);
+        }
+    }
+    Ok(count)
+}
+
+/// Number of points inside a closed mesh, by the winding number of the mesh around each.
+/// The mesh may consist of several closed parts. The result means nothing for open ones.
+/// A point on the surface may count either way.
+///
+/// Fails for positions that are not finite and for indices out of range.
+pub fn count_points_inside(
+    points: &[Vec3],
+    (positions, triangles): (&[Vec3], &[[u32; 3]]),
+) -> Result<usize, &'static str> {
+    let at = checked(positions, triangles)?;
+    let points = checked(points, &[])?;
+    let tree = Tree::over(&at, triangles);
+    let mut hits = Vec::new();
+    let inside = |&&p: &&DVec3| {
+        // Everything that a ray towards +X can reach.
+        let ray = Bounds {
+            min: p,
+            max: DVec3::new(f64::INFINITY, p.y, p.z),
+        };
+        tree.query(&ray, &mut hits);
+        let turns: i64 = hits
+            .iter()
+            .map(|&i| crossing(p, triangles[i as usize], &at))
+            .sum();
+        turns != 0
+    };
+    Ok(points.iter().filter(inside).count())
+}
+
+/// 1 if the ray from `p` towards +X leaves through the triangle, -1 if it enters, or 0.
+fn crossing(p: DVec3, triangle: [u32; 3], at: &[DVec3]) -> i64 {
+    // The side of an edge on which `p` lies, seen along X. Both triangles at an edge get
+    // opposite signs, since they evaluate the same terms. On the edge itself, `p` counts as
+    // moved by a tiny step along Y and a far smaller one along Z.
+    let side = |i: u32, j: u32| {
+        let (a, b) = (at[i.min(j) as usize], at[i.max(j) as usize]);
+        let (dy, dz) = (b.y - a.y, b.z - a.z);
+        let area = dy * (p.z - a.z) - dz * (p.y - a.y);
+        let sign = [area, -dz, dy]
+            .into_iter()
+            .find(|&v| v != 0.0)
+            .map_or(0, |v| if v > 0.0 { 1 } else { -1 });
+        if i < j {
+            sign
+        } else {
+            -sign
+        }
+    };
+    let [a, b, c] = triangle;
+    let sign = side(a, b);
+    if sign == 0 || side(b, c) != sign || side(c, a) != sign {
+        return 0;
+    }
+    let [a, b, c] = triangle.map(|i| at[i as usize]);
+    let ahead = (b - a).cross(c - a).dot(a - p);
+    if (sign > 0 && ahead > 0.0) || (sign < 0 && ahead < 0.0) {
+        sign
+    } else {
+        0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Numbers from -1 to 1.
+    fn noise() -> impl FnMut() -> f64 {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1_u64 << 52) as f64 - 1.0
+        }
+    }
+
+    #[test]
+    fn closest_points_beat_a_dense_search_and_give_a_slab() {
+        let mut next = noise();
+        for round in 0..400 {
+            let mut corners = [DVec3::ZERO; 4].map(|_| DVec3::new(next(), next(), next()));
+            match round % 4 {
+                // Needles, parallel edges and points in the plane of the triangle.
+                1 => corners[3] = corners[2] + (corners[2] - corners[1]) * 1e-9,
+                2 => corners[3] = corners[2] + (corners[1] - corners[0]),
+                3 => corners.iter_mut().for_each(|c| c.z = 0.0),
+                _ => {}
+            }
+            for split in [1, 2] {
+                let found = gap(corners, split);
+                let (a, b) = found.weights.split_at(split as usize);
+                assert!(a.iter().all(|&w| (0.0..=1.0).contains(&w)));
+                assert!(b.iter().all(|&w| (-1.0..=0.0).contains(&w)));
+                assert!((a.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+                assert!((b.iter().sum::<f64>() + 1.0).abs() < 1e-12);
+                for i in 0..=24 {
+                    for j in 0..=24 {
+                        let (s, t) = (f64::from(i) / 24.0, f64::from(j) / 24.0);
+                        let weights = if split == 1 {
+                            [1.0, s - 1.0, -s * (1.0 - t), -s * t]
+                        } else {
+                            [1.0 - s, s, t - 1.0, -t]
+                        };
+                        let distance = blend(&corners, &weights).length();
+                        assert!(found.distance <= distance + 1e-9, "round {round}");
+                    }
+                }
+                // Every corner lies beyond the plane of its side.
+                if found.distance > 1e-6 {
+                    let along = corners.map(|c| found.normal.dot(c));
+                    let (a, b) = along.split_at(split as usize);
+                    let low = a.iter().fold(f64::INFINITY, |m, &v| m.min(v));
+                    let high = b.iter().fold(f64::NEG_INFINITY, |m, &v| m.max(v));
+                    assert!(low - high > found.distance - 1e-7, "round {round}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_tree_finds_the_same_boxes_as_a_search_of_all() {
+        let mut next = noise();
+        let boxes: Vec<_> = (0..300)
+            .map(|_| Bounds::of([DVec3::new(next(), next(), next())]).grown(0.1 * next().abs()))
+            .collect();
+        let tree = Tree::new(boxes.iter().copied());
+        let mut hits = Vec::new();
+        for query in &boxes {
+            tree.query(query, &mut hits);
+            let all: Vec<u32> = (0..300)
+                .filter(|&i| boxes[i as usize].meets(query))
+                .collect();
+            assert_eq!(hits, all);
+        }
+        Tree::new(std::iter::empty()).query(&boxes[0], &mut hits);
+        assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn inspection_tells_crossing_touching_and_separate_triangles_apart() {
+        let flat = [Vec3::ZERO, Vec3::X, Vec3::Z];
+        let one = [[0, 1, 2]];
+        let count = |other: [Vec3; 3]| {
+            let forward = count_mesh_intersections((&flat, &one), (&other, &one)).unwrap();
+            let back = count_mesh_intersections((&other, &one), (&flat, &one)).unwrap();
+            assert_eq!(forward, back);
+            forward
+        };
+        let raised = |y: f32| flat.map(|p| p + Vec3::Y * y);
+        assert_eq!(count(raised(1e-6)), 0);
+        assert_eq!(count(raised(0.0)), 1);
+        // An edge through the interior, with every corner far from the other triangle.
+        let (low, high) = (Vec3::new(0.2, -1.0, 0.2), Vec3::new(0.2, 1.0, 0.2));
+        assert_eq!(count([low, high, Vec3::new(0.2, 1.0, 0.9)]), 1);
+        assert_eq!(count([low, high, high * 2.0].map(|p| p + Vec3::X)), 0);
+        // In one plane, with boxes that overlap.
+        assert_eq!(count(flat.map(|p| Vec3::new(1.0 - p.x, 0.0, 1.1 - p.z))), 0);
+        assert_eq!(count(flat.map(|p| Vec3::new(1.0 - p.x, 0.0, 0.9 - p.z))), 1);
+
+        assert!(count_mesh_intersections((&[Vec3::NAN; 3], &one), (&flat, &one)).is_err());
+        assert!(count_mesh_intersections((&flat, &one), (&flat, &[[0, 1, 3]])).is_err());
+    }
+
+    #[test]
+    fn self_inspection_sees_triangles_that_share_a_corner() {
+        let mut fan = [
+            Vec3::ZERO,
+            Vec3::new(1.0, 0.0, -0.5),
+            Vec3::new(1.0, 0.0, 0.5),
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(1.0, 0.1, 0.0),
+        ];
+        let triangles = [[0, 1, 2], [0, 3, 4]];
+        assert_eq!(count_self_intersections(&fan, &triangles), Ok(0));
+        fan[4].y = -0.1;
+        assert_eq!(count_self_intersections(&fan, &triangles), Ok(1));
+        // A shared edge is no intersection.
+        assert_eq!(
+            count_self_intersections(&fan, &[[0, 1, 2], [2, 1, 3]]),
+            Ok(0)
+        );
+    }
+
+    #[test]
+    fn the_winding_number_counts_points_level_with_corners_and_edges() {
+        let corner = |i: u32| Vec3::new((i & 1) as f32, ((i >> 1) & 1) as f32, (i >> 2) as f32);
+        let cube: Vec<Vec3> = (0..8).map(corner).collect();
+        let triangles = [
+            [0, 2, 1],
+            [1, 2, 3],
+            [4, 5, 6],
+            [5, 7, 6],
+            [0, 1, 4],
+            [1, 5, 4],
+            [2, 6, 3],
+            [3, 6, 7],
+            [0, 4, 2],
+            [2, 4, 6],
+            [1, 3, 5],
+            [3, 7, 5],
+        ];
+        assert!(is_closed(&triangles));
+        assert!(!is_closed(&triangles[1..]));
+        assert!(!is_closed(&[]));
+        let steps = [-0.5_f32, 0.25, 0.5, 0.75, 1.5];
+        for x in steps {
+            for y in steps {
+                for z in steps {
+                    let p = Vec3::new(x, y, z);
+                    let inside = p.min_element() > 0.0 && p.max_element() < 1.0;
+                    let count = count_points_inside(&[p], (&cube, &triangles));
+                    assert_eq!(count, Ok(usize::from(inside)), "{p}");
+                }
+            }
+        }
+        // Level with two edges and four corners, but outside.
+        let beside = [Vec3::new(-1.0, 0.0, 0.0), Vec3::new(-1.0, 1.0, 1.0)];
+        assert_eq!(count_points_inside(&beside, (&cube, &triangles)), Ok(0));
+    }
+}

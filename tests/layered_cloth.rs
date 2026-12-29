@@ -1,0 +1,596 @@
+// SPDX-License-Identifier: MIT
+//! Layers of cloth over a moving body: no surface may ever cross another, and the motion has
+//! to follow the physics of the fabrics.
+
+use symplect3d::backend::{BackendCapabilities, ComputeBackend, CpuRayonBackend};
+use symplect3d::cloth::{
+    BodyCollider, ClothLayer, Fabric, LayeredClothConfig, LayeredClothReport, LayeredClothStep,
+    LayeredClothWorld, PinTarget, DENIM,
+};
+use symplect3d::glam::{DVec3, Vec2, Vec3};
+use symplect3d::math::portable::cos;
+
+/// Far softer than [DENIM], which is 22 to 35 times as stiff along its yarns.
+const SOFT: Fabric = Fabric {
+    weft_stiffness: 400.0,
+    warp_stiffness: 400.0,
+    shear_stiffness: 20.0,
+    bending_rigidity: 2e-6,
+    ..Fabric::COTTON
+};
+const DT: f32 = 1.0 / 60.0;
+/// Few iterations keep the tests short. Nothing may cross however few there are.
+const QUICK: LayeredClothConfig = LayeredClothConfig {
+    substeps: 3,
+    iterations: 8,
+    max_iterations: 400,
+    gravity: Vec3::new(0.0, -9.81, 0.0),
+    air_density: 1.2,
+    air_velocity: Vec3::ZERO,
+    clearance: 0.2e-3,
+};
+
+/// Implements only the required methods and inherits the serial kernel dispatch.
+struct Serial;
+
+impl ComputeBackend for Serial {
+    fn capabilities(&self) -> BackendCapabilities {
+        CpuRayonBackend.capabilities()
+    }
+    fn par_rows<T: Send, F: Fn(u32) -> T + Sync + Send>(&self, height: u32, row: F) -> Vec<T> {
+        (0..height).map(row).collect()
+    }
+}
+
+/// A level square sheet with its middle over the origin.
+fn sheet(count: usize, size: f32, height: f32, fabric: Fabric) -> ClothLayer {
+    let place = |uv: Vec2| Vec3::new(uv.x - 0.5 * size, height, uv.y - 0.5 * size);
+    ClothLayer::grid(count, count, Vec2::splat(size), fabric, place).unwrap()
+}
+
+/// A soft sheet and a stiff one over a body with the proportions of a chest.
+fn dressed(config: LayeredClothConfig) -> LayeredClothWorld {
+    let body = BodyCollider::ellipsoid(Vec3::ZERO, Vec3::new(0.12, 0.15, 0.1), 6).unwrap();
+    let layers = vec![sheet(11, 0.36, 0.153, SOFT), sheet(9, 0.32, 0.157, DENIM)];
+    LayeredClothWorld::new(config, layers, Some(body)).unwrap()
+}
+
+/// Between 0 and 1, starting at rest at 0.
+fn bounce(seconds: f32, frequency: f32) -> f32 {
+    0.5 - 0.5 * cos(seconds * frequency * std::f32::consts::TAU)
+}
+
+fn step(world: &mut LayeredClothWorld, body: &[Vec3], pins: &[PinTarget]) -> LayeredClothReport {
+    let body = Some(body);
+    let input = LayeredClothStep { dt: DT, body, pins };
+    world.step(&CpuRayonBackend, input).unwrap()
+}
+
+fn assert_nothing_crosses(world: &LayeredClothWorld, when: impl std::fmt::Debug) {
+    assert_eq!(world.count_body_penetrations(), 0, "body, {when:?}");
+    for a in 0..world.layers() {
+        for b in a..world.layers() {
+            let count = world.count_layer_intersections(a, b);
+            assert_eq!(count, 0, "layers {a} and {b}, {when:?}");
+        }
+    }
+}
+
+/// Two whole sheets that changed places would not cross either. So the way from the middle of
+/// the stiff sheet of [dressed] to the middle of the body also has to lead through the soft
+/// one, from its outer side to its inner side.
+fn assert_layers_keep_their_order(world: &LayeredClothWorld, when: impl std::fmt::Debug) {
+    let body = world.body().unwrap().positions();
+    let to = body.iter().map(|p| p.as_dvec3()).sum::<DVec3>() / body.len() as f64;
+    let soft = world.positions(0);
+    let volume = |a: DVec3, b: DVec3, c: DVec3, d: DVec3| (b - a).cross(c - a).dot(d - a);
+    for i in (3..6).flat_map(|row| (3..6).map(move |column| row * 9 + column)) {
+        let from = world.positions(1)[i];
+        let through = |t: &[u32; 3]| {
+            let [a, b, c] = t.map(|v| soft[v as usize]);
+            let side = volume(a, b, c, from) > 0.0;
+            let sides = [(a, b), (b, c), (c, a)].map(|(p, q)| volume(from, to, p, q) > 0.0);
+            let hit = side != (volume(a, b, c, to) > 0.0) && sides == [sides[0]; 3];
+            i32::from(hit) * if side { 1 } else { -1 }
+        };
+        let count: i32 = world.layer(0).triangles().iter().map(through).sum();
+        assert_eq!(count, 1, "vertex {i} changed sides, {when:?}");
+    }
+}
+
+fn mean(world: &LayeredClothWorld, layer: usize) -> DVec3 {
+    let positions = world.positions(layer);
+    positions.iter().sum::<DVec3>() / positions.len() as f64
+}
+
+fn fastest(world: &LayeredClothWorld) -> f64 {
+    (0..world.layers())
+        .flat_map(|layer| world.velocities(layer))
+        .fold(0.0, |most, v| most.max(v.length()))
+}
+
+/// Longest edge against its length in the flat sheet of `count * count` vertices.
+fn longest(world: &LayeredClothWorld, layer: usize, columns: usize, cell: [f64; 2]) -> f64 {
+    let positions = world.positions(layer);
+    let across = (0..positions.len()).filter(|i| (i + 1) % columns > 0);
+    let across = across.map(|i| positions[i].distance(positions[i + 1]) / cell[0]);
+    let down = columns..positions.len();
+    let down = down.map(|i| positions[i].distance(positions[i - columns]) / cell[1]);
+    across.chain(down).fold(0.0, f64::max)
+}
+
+#[test]
+fn a_soft_and_a_stiff_layer_never_cross_on_a_bouncing_body() {
+    let softest = SOFT.weft_stiffness.max(SOFT.warp_stiffness);
+    assert!(DENIM.weft_stiffness.min(DENIM.warp_stiffness) >= 20.0 * softest);
+    let mut world = dressed(QUICK);
+    let start = world.body().unwrap().positions();
+    let rest = [0, 1].map(|layer| mean(&world, layer).y);
+    // Up and down by 10 cm three times per second. The peak acceleration is 1.8 g, so the
+    // sheets also leave the body and land on it again.
+    let mut truncated = 0;
+    let mut heights = Vec::new();
+    for frame in 1..=120 {
+        let lift = Vec3::Y * 0.1 * bounce(frame as f32 * DT, 3.0);
+        let body: Vec<Vec3> = start.iter().map(|&p| p + lift).collect();
+        truncated += step(&mut world, &body, &[]).truncated_moves;
+        assert_nothing_crosses(&world, frame);
+        assert_layers_keep_their_order(&world, frame);
+        assert!(fastest(&world) < 5.0, "frame {frame}: {}", fastest(&world));
+        heights.push([0, 1].map(|layer| mean(&world, layer).y - rest[layer]));
+    }
+    // The sheets were in the way of each other and of the body all the time.
+    assert!(truncated > 1000, "{truncated}");
+    // One period is 20 frames. The body is highest in the middle of it. The sheets arrive
+    // there later, rise and fall by a similar distance, and still lie on the body.
+    for layer in 0..2 {
+        for period in heights.chunks(20).skip(1) {
+            let height = |i: &usize| period[*i][layer];
+            let by_height = |a: &usize, b: &usize| height(a).total_cmp(&height(b));
+            let top = (0..20).max_by(by_height).unwrap();
+            let low = (0..20).min_by(by_height).unwrap();
+            assert!((10..=17).contains(&top), "layer {layer}, top at {top}");
+            let travel = height(&top) - height(&low);
+            assert!((0.05..0.15).contains(&travel), "layer {layer}: {travel}");
+        }
+        assert!(mean(&world, layer).length() < 0.25);
+    }
+    for (layer, count, size) in [(0, 11, 0.36), (1, 9, 0.32)] {
+        let longest = longest(&world, layer, count, [size / (count - 1) as f64; 2]);
+        assert!(longest < 1.1, "layer {layer}: {longest}");
+    }
+
+    // Both sheets and the body can be drawn.
+    let smooth = |layer| world.layer_mesh(layer, 3).unwrap();
+    assert_eq!(smooth(0).triangles().len(), 2 * 10 * 10);
+    assert_eq!(smooth(1).triangles().len(), 2 * 8 * 8);
+    assert!(world.body_mesh(4).unwrap().is_ok());
+}
+
+#[test]
+fn a_gathered_sheet_pinned_to_the_body_follows_it_and_folds() {
+    let body = BodyCollider::ellipsoid(Vec3::ZERO, Vec3::new(0.12, 0.15, 0.1), 8).unwrap();
+    // The upper edge is as long as the sheet is wide, but laid in waves over 60% of it.
+    let (columns, rows) = (15, 13);
+    let size = Vec2::new(0.4, 0.3);
+    let place = |uv: Vec2| {
+        let wave = 0.02 * bounce(uv.x, 12.5);
+        Vec3::new((uv.x - 0.2) * 0.6, 0.1 - uv.y, 0.103 + wave)
+    };
+    let layer = ClothLayer::grid(columns, rows, size, SOFT, place).unwrap();
+    let mut world = LayeredClothWorld::new(QUICK, vec![layer], Some(body)).unwrap();
+    for column in 0..columns {
+        world.attach_to_body(0, column).unwrap();
+    }
+    let pins = world.positions(0)[..columns].to_vec();
+    let start = world.body().unwrap().positions();
+    let mut lag = 0.0_f64;
+    for frame in 1..=90 {
+        let phase = bounce(frame as f32 * DT, 2.5);
+        let shift = Vec3::new(0.02 * phase, 0.08 * phase, 0.0);
+        // In the end the body also changes its shape.
+        let squash = if frame > 60 { 0.08 * phase } else { 0.0 };
+        let grow = Vec3::new(1.0 + squash, 1.0 - squash, 1.0 + squash);
+        let body: Vec<Vec3> = start.iter().map(|&p| p * grow + shift).collect();
+        let report = step(&mut world, &body, &[]);
+        assert_nothing_crosses(&world, frame);
+        assert!(report.pin_error < 1e-6, "{report:?}");
+        assert!(fastest(&world) < 3.0, "frame {frame}: {}", fastest(&world));
+        if frame <= 60 {
+            for (now, pin) in world.positions(0).iter().zip(&pins) {
+                assert!(
+                    now.distance(*pin + shift.as_dvec3()) < 1e-6,
+                    "frame {frame}"
+                );
+            }
+            let hem = &world.positions(0)[columns * (rows - 1)..];
+            let hem = hem.iter().map(|p| p.y).sum::<f64>() / columns as f64;
+            lag = lag.max((hem - f64::from(shift.y) + 0.2).abs());
+        }
+    }
+    // The hem swings against the body, but the cloth is neither torn nor flat.
+    assert!(lag > 0.005, "{lag}");
+    let cell = [0.4 / 14.0, 0.3 / 12.0];
+    let longest = longest(&world, 0, columns, cell);
+    assert!(longest < 1.2, "{longest}");
+    let middle = &world.positions(0)[columns * 6..columns * 7];
+    let straight = middle[0].distance(middle[columns - 1]);
+    let along: f64 = middle.windows(2).map(|p| p[0].distance(p[1])).sum();
+    assert!(along > 1.1 * straight, "{along} {straight}");
+}
+
+#[test]
+fn a_fast_sheet_arrives_where_its_velocity_takes_it() {
+    let config = LayeredClothConfig {
+        gravity: Vec3::ZERO,
+        air_density: 0.0,
+        ..QUICK
+    };
+    let layer = sheet(5, 0.1, 0.0, SOFT);
+    let mut world = LayeredClothWorld::new(config, vec![layer], None).unwrap();
+    for vertex in 0..25 {
+        world.set_velocity(0, vertex, DVec3::X * 60.0).unwrap();
+    }
+    step(&mut world, &[], &[]);
+    assert!((mean(&world, 0).x - 1.0).abs() < 1e-6);
+    assert!((fastest(&world) - 60.0).abs() < 1e-6);
+}
+
+#[test]
+fn nothing_tunnels_however_large_the_step() {
+    let config = LayeredClothConfig {
+        substeps: 2,
+        max_iterations: 40,
+        ..QUICK
+    };
+    // The sheets would pass the whole body within one substep.
+    let mut world = dressed(config);
+    for (layer, count) in [(0, 121), (1, 81)] {
+        for vertex in 0..count {
+            let fall = DVec3::NEG_Y * if layer == 0 { 100.0 } else { 200.0 };
+            world.set_velocity(layer, vertex, fall).unwrap();
+        }
+    }
+    let start = world.body().unwrap().positions();
+    for frame in 0..3 {
+        step(&mut world, &start, &[]);
+        assert_nothing_crosses(&world, frame);
+    }
+    assert!(mean(&world, 0).y > -0.15);
+
+    // A sheet that jumped over another one would not cross it afterwards either.
+    let layers = vec![sheet(7, 0.12, 0.0, SOFT), sheet(7, 0.12, 0.01, DENIM)];
+    let mut world = LayeredClothWorld::new(config, layers, None).unwrap();
+    for vertex in 0..49 {
+        world.set_velocity(1, vertex, DVec3::NEG_Y * 200.0).unwrap();
+    }
+    step(&mut world, &[], &[]);
+    assert_nothing_crosses(&world, "two sheets");
+    let [lower, upper] = [0, 1].map(|layer| mean(&world, layer).y);
+    assert!(upper > lower, "{lower} {upper}");
+
+    // The body grows to twice its size and shrinks again, and jumps by more than its height.
+    let mut world = dressed(QUICK);
+    for frame in 1..=6 {
+        let (grow, up) = if frame % 2 == 1 {
+            (2.0, 0.4)
+        } else {
+            (1.0, 0.0)
+        };
+        let body: Vec<Vec3> = start.iter().map(|&p| p * grow + Vec3::Y * up).collect();
+        step(&mut world, &body, &[]);
+        assert_nothing_crosses(&world, frame);
+    }
+}
+
+#[test]
+fn refused_steps_leave_every_bit_unchanged() {
+    let mut world = dressed(QUICK);
+    world.pin(1, 0).unwrap();
+    let start = world.body().unwrap().positions();
+    step(&mut world, &start, &[]);
+    let before = (world.state_hash(), bits(&world));
+    let mut broken = start.clone();
+    broken[7].z = f32::NAN;
+    let mut far = start.clone();
+    far[7].z = 65.0;
+    let target = |layer, vertex, position| PinTarget {
+        layer,
+        vertex,
+        position,
+    };
+    let still = LayeredClothStep {
+        dt: DT,
+        ..LayeredClothStep::default()
+    };
+    let refused = [
+        LayeredClothStep { dt: -DT, ..still },
+        LayeredClothStep {
+            dt: f32::NAN,
+            ..still
+        },
+        LayeredClothStep {
+            dt: f32::INFINITY,
+            ..still
+        },
+        // So long that the cloth would fall out of the world.
+        LayeredClothStep { dt: 1e30, ..still },
+        LayeredClothStep {
+            body: Some(&broken),
+            ..still
+        },
+        LayeredClothStep {
+            body: Some(&far),
+            ..still
+        },
+        LayeredClothStep {
+            body: Some(&start[1..]),
+            ..still
+        },
+        LayeredClothStep {
+            pins: &[target(1, 0, Vec3::NAN)],
+            ..still
+        },
+        LayeredClothStep {
+            pins: &[target(1, 0, Vec3::X * 65.0)],
+            ..still
+        },
+        // Not pinned, no such vertex and no such layer.
+        LayeredClothStep {
+            pins: &[target(1, 1, Vec3::ZERO)],
+            ..still
+        },
+        LayeredClothStep {
+            pins: &[target(1, 81, Vec3::ZERO)],
+            ..still
+        },
+        LayeredClothStep {
+            pins: &[target(2, 0, Vec3::ZERO)],
+            ..still
+        },
+    ];
+    for (i, input) in refused.into_iter().enumerate() {
+        assert!(world.step(&CpuRayonBackend, input).is_err(), "input {i}");
+        assert_eq!((world.state_hash(), bits(&world)), before, "input {i}");
+    }
+    assert!(world.set_velocity(0, 0, DVec3::NAN).is_err());
+    let pause = LayeredClothStep { dt: 0.0, ..still };
+    assert!(world.step(&CpuRayonBackend, pause).is_ok());
+    assert_eq!((world.state_hash(), bits(&world)), before);
+    // The world still works.
+    step(&mut world, &start, &[]);
+    assert_ne!(world.state_hash(), before.0);
+}
+
+#[test]
+fn a_body_without_room_is_refused_after_all_iterations() {
+    // The sheet is held on all sides, and the body wants to go through it.
+    let body = BodyCollider::ellipsoid(Vec3::ZERO, Vec3::splat(0.05), 6).unwrap();
+    let mut layer = sheet(5, 0.2, 0.06, SOFT);
+    (0..25).for_each(|i| layer.pin(i));
+    let config = LayeredClothConfig {
+        max_iterations: 20,
+        ..QUICK
+    };
+    let mut world = LayeredClothWorld::new(config, vec![layer], Some(body)).unwrap();
+    let mut body = world.body().unwrap().positions();
+    body[0].y = 0.1;
+    let before = (world.state_hash(), bits(&world));
+    let input = LayeredClothStep {
+        dt: DT,
+        body: Some(&body),
+        pins: &[],
+    };
+    assert!(world.step(&CpuRayonBackend, input).is_err());
+    assert_eq!((world.state_hash(), bits(&world)), before);
+}
+
+fn bits(world: &LayeredClothWorld) -> Vec<u64> {
+    (0..world.layers())
+        .flat_map(|layer| [world.positions(layer), world.velocities(layer)])
+        .flatten()
+        .flat_map(|v| v.to_array())
+        .map(f64::to_bits)
+        .collect()
+}
+
+#[test]
+fn threads_and_backends_do_not_change_a_bit() {
+    // Enough vertices and pairs for the workers.
+    let config = LayeredClothConfig {
+        substeps: 1,
+        iterations: 6,
+        ..QUICK
+    };
+    let run = |backend: &dyn Fn(&mut LayeredClothWorld, LayeredClothStep)| {
+        let body = BodyCollider::ellipsoid(Vec3::ZERO, Vec3::new(0.12, 0.15, 0.1), 8).unwrap();
+        let layers = vec![sheet(24, 0.36, 0.153, SOFT), sheet(22, 0.32, 0.157, DENIM)];
+        let mut world = LayeredClothWorld::new(config, layers, Some(body)).unwrap();
+        let start = world.body().unwrap().positions();
+        for frame in 1..=2 {
+            let body: Vec<Vec3> = (start.iter())
+                .map(|&p| p * (1.0 + 0.02 * frame as f32) + Vec3::Y * 0.01 * frame as f32)
+                .collect();
+            let body = Some(&body[..]);
+            backend(
+                &mut world,
+                LayeredClothStep {
+                    dt: DT,
+                    body,
+                    pins: &[],
+                },
+            );
+        }
+        bits(&world)
+    };
+    let serial = run(&|world, input| {
+        let report = world.step(&Serial, input).unwrap();
+        assert!(
+            report.pairs > 4096 && report.truncated_moves > 0,
+            "{report:?}"
+        );
+    });
+    for threads in [1, 2, 4] {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads);
+        let pool = pool.build().unwrap();
+        let pooled = run(&|world, input| {
+            pool.install(|| world.step(&CpuRayonBackend, input))
+                .unwrap();
+        });
+        assert!(pooled == serial, "{threads} threads");
+    }
+}
+
+#[test]
+fn friction_holds_a_sheet_up_to_its_limit() {
+    let floor = [[-1.0, -1.0], [-1.0, 1.0], [1.0, -1.0], [1.0, 1.0]];
+    let floor = floor.map(|[x, z]| Vec3::new(x, 0.0, z));
+    // Gravity leans instead of the floor. The body has no limit of its own at first.
+    for (slope, of_body, friction) in [(0.3, 1.0, 0.5), (0.8, 1.0, 0.5), (0.8, 0.2, 0.2)] {
+        let body = BodyCollider::new(&floor, vec![[0, 1, 2], [2, 1, 3]]).unwrap();
+        let config = LayeredClothConfig {
+            air_density: 0.0,
+            gravity: Vec3::new(9.81 * slope, -9.81, 0.0),
+            ..QUICK
+        };
+        let layer = sheet(5, 0.1, 0.7e-3, DENIM);
+        let body = body.with_friction(of_body).unwrap();
+        let mut world = LayeredClothWorld::new(config, vec![layer], Some(body)).unwrap();
+        for _ in 0..30 {
+            step(&mut world, &floor, &[]);
+        }
+        let expected = 9.81 * f64::from(slope - friction).max(0.0) * 0.5;
+        let speed = world.velocities(0)[12].x;
+        assert!((speed - expected).abs() < 0.01, "{speed} {expected}");
+        // Half the thickness and the clearance.
+        assert!((mean(&world, 0).y - 0.625e-3).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn a_hanging_strip_stretches_like_a_rod() {
+    let length = 0.5;
+    let place = |uv: Vec2| Vec3::new(uv.x, -uv.y, 0.0);
+    let mut layer = ClothLayer::grid(3, 11, Vec2::new(0.1, length), SOFT, place).unwrap();
+    (0..3).for_each(|i| layer.pin(i));
+    let config = LayeredClothConfig {
+        iterations: 80,
+        ..QUICK
+    };
+    let mut world = LayeredClothWorld::new(config, vec![layer], None).unwrap();
+    for _ in 0..120 {
+        step(&mut world, &[], &[]);
+    }
+    let hem = world.positions(0)[30..].iter().map(|p| p.y).sum::<f64>() / 3.0;
+    let stretch = -hem - f64::from(length);
+    let load = SOFT.area_density * 9.81 * length;
+    let expected = f64::from(0.5 * load * length / SOFT.warp_stiffness);
+    assert!(
+        (stretch / expected - 1.0).abs() < 0.05,
+        "{stretch} {expected}"
+    );
+}
+
+#[test]
+fn layers_push_each_other_and_keep_their_momentum() {
+    let config = LayeredClothConfig {
+        gravity: Vec3::ZERO,
+        air_density: 0.0,
+        ..QUICK
+    };
+    let layers = vec![sheet(7, 0.12, 0.0, SOFT), sheet(7, 0.12, 0.01, DENIM)];
+    let mut world = LayeredClothWorld::new(config, layers, None).unwrap();
+    for vertex in 0..49 {
+        world.set_velocity(1, vertex, DVec3::NEG_Y).unwrap();
+    }
+    // Vertices at the border carry less. The corners differ a little from this.
+    let share = |i: usize| if i % 6 == 0 { 0.5 } else { 1.0 };
+    let velocity = |world: &LayeredClothWorld, layer: usize| {
+        let velocities = world.velocities(layer).iter().enumerate();
+        let sum = velocities.map(|(i, v)| *v * share(i % 7) * share(i / 7));
+        sum.sum::<DVec3>() / 36.0
+    };
+    let masses = [SOFT, DENIM].map(|f| f64::from(f.area_density));
+    for frame in 0..12 {
+        step(&mut world, &[], &[]);
+        assert_nothing_crosses(&world, frame);
+        let momentum = velocity(&world, 0) * masses[0] + velocity(&world, 1) * masses[1];
+        let error = (momentum + DVec3::Y * masses[1]).length();
+        assert!(error < 0.03 * masses[1], "frame {frame}: {momentum}");
+    }
+    // Without a rebound both move on together.
+    let common = -masses[1] / (masses[0] + masses[1]);
+    for layer in 0..2 {
+        let v = velocity(&world, layer).y;
+        assert!(
+            (v / common - 1.0).abs() < 0.15,
+            "layer {layer}: {v} {common}"
+        );
+    }
+}
+
+#[test]
+fn a_world_refuses_layers_that_start_in_contact() {
+    let ball = || BodyCollider::ellipsoid(Vec3::ZERO, Vec3::splat(0.1), 8).unwrap();
+    let world = |heights: &[f32], body| {
+        let layers = heights.iter().map(|&y| sheet(5, 0.3, y, SOFT)).collect();
+        LayeredClothWorld::new(QUICK, layers, body).err()
+    };
+    assert_eq!(world(&[0.11, 0.12], Some(ball())), None);
+    // Through the ball, on its pole and in the same place as another sheet.
+    assert!(world(&[0.05], Some(ball())).is_some());
+    assert!(world(&[0.1], Some(ball())).is_some());
+    assert!(world(&[0.11, 0.11], None).is_some());
+    assert!(world(&[], None).is_some());
+    // Inside the ball without crossing its surface.
+    let inner = vec![sheet(5, 0.05, 0.0, SOFT)];
+    assert!(LayeredClothWorld::new(QUICK, inner, Some(ball())).is_err());
+
+    for config in [
+        LayeredClothConfig {
+            substeps: 0,
+            ..QUICK
+        },
+        LayeredClothConfig {
+            iterations: 0,
+            ..QUICK
+        },
+        LayeredClothConfig {
+            max_iterations: 7,
+            ..QUICK
+        },
+        LayeredClothConfig {
+            gravity: Vec3::NAN,
+            ..QUICK
+        },
+        LayeredClothConfig {
+            air_density: -1.0,
+            ..QUICK
+        },
+        LayeredClothConfig {
+            clearance: f32::NAN,
+            ..QUICK
+        },
+    ] {
+        let layers = vec![sheet(5, 0.3, 0.0, SOFT)];
+        assert!(LayeredClothWorld::new(config, layers, None).is_err());
+    }
+    let place = |uv: Vec2| uv.extend(0.0);
+    let limp = Fabric {
+        thickness: -1.0,
+        ..SOFT
+    };
+    assert!(ClothLayer::grid(3, 3, Vec2::ONE, limp, place).is_err());
+    assert!(ClothLayer::grid(1, 3, Vec2::ONE, SOFT, place).is_err());
+    assert!(ClothLayer::grid(3, 3, Vec2::ZERO, SOFT, place).is_err());
+    assert!(ClothLayer::grid(3, 3, Vec2::ONE, SOFT, |_| Vec3::NAN).is_err());
+    let corners = [Vec3::ZERO, Vec3::X, Vec3::Y];
+    let mesh = |triangles| ClothLayer::from_mesh(&corners, &corners, triangles, SOFT);
+    assert!(mesh(vec![[0, 1, 2]]).is_ok());
+    assert!(mesh(vec![[0, 1, 3]]).is_err());
+    assert!(mesh(vec![[0, 1, 1]]).is_err());
+    assert!(mesh(vec![]).is_err());
+    assert!(BodyCollider::new(&corners, vec![[0, 1, 3]]).is_err());
+    assert!(BodyCollider::new(&[Vec3::NAN; 3], vec![[0, 1, 2]]).is_err());
+    assert!(ball().with_friction(-0.1).is_err());
+}
