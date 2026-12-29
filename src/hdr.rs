@@ -177,15 +177,20 @@ pub struct AovBuffers {
     pub depth: Vec<f32>,
     /// Variance of the Rec.709 luminance of Beauty between the samples of the pixel, with
     /// `samples - 1` in the denominator. Divide it by the samples for the variance of the
-    /// pixel itself. Zero for a single sample.
+    /// pixel itself, with [AdaptiveSampling](crate::sampling::AdaptiveSampling) by those of
+    /// [RenderLayers::sample_counts](crate::render::RenderLayers::sample_counts). Zero for a
+    /// single sample.
     pub variance: Vec<f32>,
+    /// Like [Self::variance], for the luminance of Clay. [Self::save_exr] leaves it out.
+    pub clay_variance: Vec<f32>,
 }
 
 impl AovBuffers {
     pub fn validate(&self) -> io::Result<()> {
         let n = pixel_count(self.width, self.height)?;
         let albedo = self.albedo.is_empty() || self.albedo.len() == n;
-        if !albedo || [self.normal.len(), self.depth.len(), self.variance.len()] != [n; 3] {
+        let numbers = [&self.depth, &self.variance, &self.clay_variance];
+        if !albedo || self.normal.len() != n || numbers.iter().any(|v| v.len() != n) {
             return Err(invalid("the buffers do not match the image dimensions"));
         }
         Ok(())

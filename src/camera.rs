@@ -8,6 +8,7 @@ use glam::{Vec2, Vec3};
 
 use crate::math::portable::{cos, sin, tan};
 use crate::math::Ray;
+use crate::sampling::RayCone;
 
 /// Camera with orthonormal basis and vertical field-of-view.
 #[derive(Debug, Clone, Copy)]
@@ -114,6 +115,17 @@ impl Camera {
         Ray {
             origin: self.position + offset,
             dir: (view - offset / lens.focus_distance).normalize(),
+        }
+    }
+
+    /// The beam of one pixel of a picture with `height` rows, for [RayCone::footprint] of the
+    /// hits of [Self::ray]. Its angle is that of a pixel in the middle of the picture. Those
+    /// at the border see a little less.
+    #[inline]
+    pub fn ray_cone(&self, height: u32) -> RayCone {
+        RayCone {
+            width: 0.0,
+            spread: 2.0 * self.tan_half_fov / height.max(1) as f32,
         }
     }
 
