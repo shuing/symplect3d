@@ -300,3 +300,207 @@ fn a_grey_plane_meets_the_sky_without_a_step() {
     );
     assert!(old > 5.0 && new < 1.0, "old {old}, new {new}");
 }
+
+fn under(sun_dir: Vec3) -> LightingRig {
+    LightingRig {
+        sun_color: Vec3::ONE,
+        sky_zenith: Vec3::ZERO,
+        sky_horizon: Vec3::ZERO,
+        ..sunless(sun_dir)
+    }
+}
+
+/// The part of the Beauty radiance that comes straight from the sun.
+fn direct(rig: &LightingRig, material: &Material, normal: Vec3, view: Vec3) -> Vec3 {
+    let shade = |shadow| rig.shade_beauty(material, normal, view, shadow, 1.0);
+    shade(1.0) - shade(0.0)
+}
+
+/// A direction `cos` above the level plane, `turn` radians around the vertical.
+#[allow(clippy::disallowed_methods)]
+fn above(cos: f64, turn: f64) -> Vec3 {
+    let sin = (1.0 - cos * cos).sqrt();
+    Vec3::new(
+        (sin * turn.cos()) as f32,
+        cos as f32,
+        (sin * turn.sin()) as f32,
+    )
+}
+
+fn metal(albedo: f32, roughness: f32) -> Material {
+    Material {
+        albedo: Vec3::splat(albedo),
+        roughness,
+        metallic: 1.0,
+        specular: 0.04,
+    }
+}
+
+#[test]
+fn a_metal_takes_no_diffuse_light_from_the_sky_and_the_ground() {
+    let rig = LightingRig {
+        ground_bounce: Vec3::new(0.3, 0.2, 0.1),
+        ..evening()
+    };
+    // At roughness 1 there is no sky reflection, so without the sun nothing is left.
+    let material = metal(0.8, 1.0);
+    let dielectric = Material {
+        metallic: 0.0,
+        ..material
+    };
+    let half = Material {
+        metallic: 0.5,
+        ..material
+    };
+    for normal in [Vec3::Y, Vec3::X, -Vec3::Y] {
+        let shade = |m: &Material| rig.shade_beauty(m, normal, above(0.6, 1.0), 0.0, 1.0);
+        assert_eq!(shade(&material), Vec3::ZERO, "{normal}");
+        let ambient = shade(&dielectric);
+        assert!(ambient.min_element() > 0.0, "{normal} {ambient}");
+        assert!((shade(&half) - ambient * 0.5).abs().max_element() < 1e-6);
+    }
+}
+
+#[test]
+#[allow(clippy::disallowed_methods)]
+fn the_highlight_is_ggx_with_the_height_correlated_smith_term() {
+    // A specular of 1 makes the Fresnel term 1, and black has no diffuse light.
+    let mut material = metal(0.0, 0.0);
+    (material.metallic, material.specular) = (0.0, 1.0);
+    for cos in [1.0, 0.8, 0.3, 0.05f64] {
+        let mut last = f64::INFINITY;
+        for roughness in [0.05, 0.1, 0.2, 0.4, 0.8, 1.0f32] {
+            material.roughness = roughness;
+            let rig = under(above(cos, 0.0));
+            let got = direct(&rig, &material, Vec3::Y, above(cos, std::f64::consts::PI));
+            // In the mirror direction D is 1/(π α²) and V is 1/(4 n·v λ).
+            let a2 = f64::from(roughness).powi(4);
+            let lambda = (cos * cos * (1.0 - a2) + a2).sqrt();
+            let expected = 0.25 / (std::f64::consts::PI * a2 * lambda);
+            let got = f64::from(got.x);
+            assert!(
+                (got - expected).abs() < 1e-4 * expected,
+                "{cos} {roughness}: {got} {expected}"
+            );
+            // Rougher surfaces have lower peaks.
+            assert!(got < last, "{cos} {roughness}: {got} {last}");
+            last = got;
+        }
+    }
+}
+
+/// The share of the light from a white surrounding that the sun's highlight term returns
+/// toward `view`, over a level surface. The light directions follow the GGX distribution.
+#[allow(clippy::disallowed_methods)]
+fn furnace(material: &Material, view: Vec3) -> f64 {
+    const N: u32 = 128;
+    let a2 = f64::from(material.roughness).powi(4);
+    let mut sum = 0.0;
+    for (i, j) in (0..N).flat_map(|i| (0..N).map(move |j| (i, j))) {
+        let u = (f64::from(i) + 0.5) / f64::from(N);
+        let turn = (f64::from(j) + 0.5) / f64::from(N) * std::f64::consts::TAU;
+        let ndh2 = (1.0 - u) / (1.0 + (a2 - 1.0) * u);
+        let h = above(ndh2.sqrt(), turn);
+        let l = h * 2.0 * view.dot(h) - view;
+        if view.dot(h) <= 0.0 || l.y <= 0.0 {
+            continue;
+        }
+        let d = a2 / (std::f64::consts::PI * (ndh2 * (a2 - 1.0) + 1.0).powi(2));
+        let pdf = d * ndh2.sqrt() / (4.0 * f64::from(view.dot(h)));
+        sum += f64::from(direct(&under(l), material, Vec3::Y, view).x) / pdf;
+    }
+    sum / f64::from(N * N)
+}
+
+#[test]
+fn a_white_metal_returns_no_more_light_than_it_gets() {
+    for cos in [1.0, 0.7, 0.3, 0.1, 0.05] {
+        let view = above(cos, 0.3);
+        let mut last = 1.0;
+        for roughness in [0.1, 0.25, 0.5, 0.75, 1.0] {
+            let white = furnace(&metal(1.0, roughness), view);
+            assert!(white <= 1.001, "{cos} {roughness}: {white}");
+            // One bounce on the microfacets loses more light the rougher they are. Closer to
+            // the horizon this no longer holds: at 0.05, 0.5 returns more than 0.25.
+            assert!(
+                cos < 0.1 || white <= last + 0.005,
+                "{cos} {roughness}: {white} {last}"
+            );
+            assert!(white > 0.25, "{cos} {roughness}: {white}");
+            last = white;
+            // A grey metal returns at least its share of that, and no more than all of it.
+            let grey = furnace(&metal(0.5, roughness), view);
+            assert!(
+                grey >= 0.5 * white - 1e-6 && grey <= white + 1e-6,
+                "{cos} {roughness}: {grey} {white}"
+            );
+        }
+        // A smooth metal mirrors nearly everything.
+        let smooth = furnace(&metal(1.0, 0.1), view);
+        assert!(smooth > 0.95, "{cos}: {smooth}");
+    }
+}
+
+#[test]
+fn the_sun_light_is_the_same_both_ways() {
+    let plastic = Material::matte(Vec3::new(0.4, 0.3, 0.2), 0.05);
+    for material in [plastic, metal(0.9, 0.05)] {
+        for roughness in [0.05, 0.3, 1.0] {
+            let material = Material {
+                roughness,
+                ..material
+            };
+            let v = above(0.05, 0.0);
+            for step in 1..=20 {
+                for turn in [0.0, 1.0, 3.0, std::f64::consts::PI] {
+                    let l = above(f64::from(step) * 0.05, turn);
+                    // The BRDF, without the cosine of the light.
+                    let there = direct(&under(l), &material, Vec3::Y, v) / l.y;
+                    let back = direct(&under(v), &material, Vec3::Y, l) / v.y;
+                    assert!(there.is_finite() && there.cmpge(Vec3::ZERO).all());
+                    let slack = 1e-3 * there.max_element() + 1e-6;
+                    assert!(
+                        (there - back).abs().max_element() <= slack,
+                        "{roughness} {l}: {there} {back}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn directions_without_a_highlight_give_finite_light() {
+    let directions = [
+        Vec3::ZERO,
+        Vec3::Y,
+        -Vec3::Y,
+        Vec3::X,
+        -Vec3::X,
+        Vec3::new(0.6, 0.8, 0.0),
+        Vec3::new(-0.6, -0.8, 0.0),
+        Vec3::new(1.0, 1e-7, 0.0),
+    ];
+    for roughness in [-1.0, 0.0, 0.05, 1.0, 2.0] {
+        for metallic in [0.0, 1.0, 1.5] {
+            let material = Material {
+                albedo: Vec3::splat(0.5),
+                roughness,
+                metallic,
+                specular: 0.04,
+            };
+            for normal in directions {
+                // Includes a sun opposite to the viewer, where there is no half vector.
+                for sun in directions {
+                    for view in directions {
+                        let shaded = under(sun).shade_beauty(&material, normal, view, 1.0, 1.0);
+                        assert!(
+                            shaded.is_finite(),
+                            "{roughness} {metallic} {normal} {sun} {view}: {shaded}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}

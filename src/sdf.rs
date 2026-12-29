@@ -667,10 +667,21 @@ where
 
 /// Soft shadow visibility factor in [0, 1] using cone-marching against an SDF.
 ///
-/// The steps follow the distance to the scene, but never exceed 3/10 of `t_max`. The shortest
-/// step is `t_max / 250`, at most 0.02, so thinner occluders can be missed. Rays that skim a
-/// surface advance by it, so a range up to 5 can need 250 steps, and a longer one 50 per unit
-/// of length. Raise `max_steps` if distant occluders go missing.
+/// The visibility is the least `k * distance / t` along the ray from `t_min` to `t_max`, and 0
+/// if the ray comes within `t_max / 50_000`, at most 1e-4, of a surface. `dir` must be a unit
+/// vector.
+///
+/// No step is longer than the distance to the scene, so a ray cannot jump over an occluder,
+/// however thin, if the distance field never exceeds the true distance. Steps are at most
+/// 3/10 of `t_max`. Where the ray passes something between two steps, one more distance is
+/// read at the nearest point that the two steps allow (after Aaltonen), to keep the
+/// penumbra free of rings. A step reads the field at most twice.
+///
+/// A ray that skims a surface takes short steps. If `max_steps` run out before `t_max`, the
+/// rest of the ray is not looked at and counts as clear, so raise `max_steps` if distant
+/// occluders go missing. Shadows of a [Bvh](crate::bvh::Bvh) or a
+/// [HeightMap](crate::heightmap::HeightMap) are not part of the field: return 0 if a ray
+/// toward the light hits them.
 pub fn soft_shadow<F>(
     origin: Vec3,
     dir: Vec3,
@@ -688,20 +699,49 @@ where
     if t > t_max {
         return res;
     }
-    // Fixed lengths would jump over small scenes and never reach the far end of large ones.
+    // A fixed length would not fit both small and large scenes.
     let contact = (t_max / 50_000.0).min(1e-4);
-    let shortest = (t_max / 250.0).min(0.02);
-    let longest = (t_max * 3.0 / 10.0).max(shortest);
+    let longest = t_max * 3.0 / 10.0;
+    // The distances at the last two points and the step from the last one, 0 before the first.
+    let (mut before, mut last, mut step) = (0.0f32, 0.0f32, 0.0f32);
     for _ in 0..max_steps {
         let h = sdf(origin + dir * t).dist;
-        if !h.is_finite() {
-            break;
-        }
         if h < contact {
             return 0.0;
         }
+        if !h.is_finite() {
+            break;
+        }
         res = min(k * h / t, res);
-        t += h.clamp(shortest, longest);
+        // The distance fell just now or one step before, so the ray is passing something.
+        if step > 0.0 && (h <= last || last <= before) {
+            // The empty balls around this point and the last one cross in a circle, `back`
+            // behind this point and `off` from the ray. A surface can come no closer.
+            let back = (h * h + step * step - last * last) / (2.0 * step);
+            let off_squared = h * h - back * back;
+            let at = t - back;
+            // Read the distance there only if it can darken the result. It decides, as the
+            // circle alone would draw penumbras that no surface casts.
+            if back > 0.0
+                && back <= step
+                && off_squared > 0.0
+                && at > 0.0
+                && k * off_squared.sqrt() / at < res
+            {
+                let between = sdf(origin + dir * at).dist;
+                if between < contact {
+                    return 0.0;
+                }
+                res = min(k * between / at, res);
+            }
+        }
+        let next = t + h.min(longest);
+        if next <= t {
+            // The surface is nearer than the rounding of `t`.
+            return 0.0;
+        }
+        (before, last, step) = (last, h, next - t);
+        t = next;
         if t > t_max {
             break;
         }
@@ -1154,30 +1194,14 @@ mod tests {
                 SdfSample::new(ball(p, scale), 1)
             })
         };
-        // The step lengths of v0.1.0, in m, which fit a range of 5 m.
-        let plain = |floor: Vec3| {
-            let (mut res, mut t) = (1.0_f32, 0.03);
-            for _ in 0..96 {
-                let h = ball(floor + sun * t, 1.0);
-                if h < 1e-4 {
-                    return 0.0;
-                }
-                res = res.min(10.0 * h / t);
-                t += h.clamp(0.02, 1.5);
-                if t > 5.0 {
-                    break;
-                }
-            }
-            res.clamp(0.0, 1.0)
-        };
         let (mut dark, mut lit) = (0, 0);
         for (i, j) in (0..32).flat_map(|i| (0..32).map(move |j| (i, j))) {
             let floor = Vec3::new(i as f32 * 0.15 - 3.1, 1e-3, j as f32 * 0.15 - 3.1);
-            let expected = plain(floor);
+            let expected = shadow(floor, 1.0);
             dark += u32::from(expected == 0.0);
             lit += u32::from(expected == 1.0);
             // Powers of two scale every length without rounding.
-            for exponent in 0..=14 {
+            for exponent in 1..=14 {
                 let actual = shadow(floor, 0.5_f32.powi(exponent));
                 assert_eq!(
                     actual.to_bits(),
@@ -1185,6 +1209,7 @@ mod tests {
                     "{floor} 2^-{exponent}"
                 );
             }
+            // The distance that counts as contact does not grow beyond 1e-4.
             for scale in [30.0, 1000.0] {
                 let actual = shadow(floor, scale);
                 assert!(
@@ -1194,6 +1219,117 @@ mod tests {
             }
         }
         assert!(dark > 100 && lit > 100, "{dark} {lit}");
+    }
+
+    #[test]
+    fn soft_shadows_stop_at_a_plate_thinner_than_the_old_least_step() {
+        let slab = |p: Vec3, x: f32| SdfSample::new((p.x - x).abs() - 0.001, 1);
+        // A 2 mm plate just ahead: steps of at least 2 cm went from 1 mm to 21 mm.
+        for center in [0.0035, 0.01, 0.015, 0.5, 1.0, 4.9] {
+            let shadow = soft_shadow(Vec3::ZERO, Vec3::X, 0.001, 5.0, 16.0, 64, |p| {
+                slab(p, center)
+            });
+            assert_eq!(shadow, 0.0, "{center}");
+        }
+
+        // The same plate, 1 m above a floor, casts a shadow without holes.
+        let half = Vec3::new(0.3, 0.001, 0.3);
+        let plate = |p: Vec3| SdfSample::new(sd_box(p - Vec3::Y, half), 1);
+        let suns = [
+            Vec3::Y,
+            Vec3::new(0.6, 0.8, 0.0),
+            Vec3::new(0.8, 0.36, 0.48),
+            Vec3::new(0.96, 0.28, 0.0),
+        ];
+        for sun in suns {
+            // Where the ray from the floor crosses the plate, well inside its rim.
+            for (i, j) in (0..41).flat_map(|i| (0..41).map(move |j| (i, j))) {
+                let cross = Vec3::new(i as f32 * 0.014 - 0.28, 1.0, j as f32 * 0.014 - 0.28);
+                let floor = cross - sun / sun.y;
+                let shadow = soft_shadow(floor, sun, 0.001, 5.0, 16.0, 64, plate);
+                assert_eq!(shadow, 0.0, "{sun} {floor}");
+            }
+        }
+    }
+
+    #[test]
+    fn soft_shadows_are_close_to_the_least_value_along_the_ray() {
+        let ball = |p: Vec3| sd_sphere(p - Vec3::new(0.0, 0.5, 0.0), 0.5);
+        let cube = |p: Vec3| sd_box(p - Vec3::new(0.0, 0.5, 0.0), Vec3::splat(0.4));
+        let thin = |p: Vec3| sd_box(p - Vec3::Y, Vec3::new(0.3, 0.001, 0.3));
+        let flat = |_: Vec3| f32::MAX;
+        let scenes: [&dyn Fn(Vec3) -> f32; 4] = [&ball, &cube, &thin, &flat];
+        let suns = [Vec3::new(0.48, 0.64, 0.6), Vec3::new(0.96, 0.28, 0.0)];
+        for (scene, sdf) in scenes.into_iter().enumerate() {
+            // Each scene stands on a floor.
+            let field = |p: Vec3| sdf(p).min(p.y);
+            for (sun, k) in suns.into_iter().flat_map(|s| [(s, 8.0), (s, 32.0)]) {
+                for (i, j) in (0..12).flat_map(|i| (0..12).map(move |j| (i, j))) {
+                    let floor = Vec3::new(i as f32 * 0.21 - 2.1, 2e-3, j as f32 * 0.21 - 1.4);
+                    let actual = soft_shadow(floor, sun, 0.01, 5.0, k, 256, |p| {
+                        SdfSample::new(field(p), 1)
+                    });
+                    let mut least = 1.0f32;
+                    for step in 0..=10_000 {
+                        let t = 0.01 + step as f32 * (4.99 / 10_000.0);
+                        least = least.min((k * field(floor + sun * t) / t).max(0.0));
+                    }
+                    // Every value the march reads lies on the ray, so it cannot be darker.
+                    let message = format!("{scene} {sun} {k} {floor}: {actual} {least}");
+                    assert!(actual >= least - 2e-3, "{message}");
+                    assert!(actual <= least + 0.04, "{message}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn soft_shadows_stay_between_0_and_1() {
+        let shadow = |dir: Vec3, range: (f32, f32), k: f32, steps: u32, sdf: fn(Vec3) -> f32| {
+            soft_shadow(Vec3::ZERO, dir, range.0, range.1, k, steps, |p| {
+                SdfSample::new(sdf(p), 1)
+            })
+        };
+        let fields: [fn(Vec3) -> f32; 9] = [
+            |_| 0.0,
+            |_| -1.0,
+            |_| 1e-3,
+            |_| f32::NAN,
+            |_| f32::INFINITY,
+            |_| f32::NEG_INFINITY,
+            |_| f32::MAX,
+            // A distance that grows or falls faster than the ray moves.
+            |p| 1e-3 + p.x * p.x * 100.0,
+            |p| (1.0 - p.x * 100.0).abs() + 1e-3,
+        ];
+        let ranges = [
+            (0.0, 0.0),
+            (0.0, 5.0),
+            (0.001, 5.0),
+            (5.0, 1.0),
+            (1.0, f32::MAX),
+            (0.001, f32::INFINITY),
+            (f32::NAN, 5.0),
+            (0.001, f32::NAN),
+            (-1.0, -0.5),
+        ];
+        for (field, sdf) in fields.into_iter().enumerate() {
+            for range in ranges {
+                for k in [0.0, 16.0, f32::INFINITY, f32::NAN] {
+                    for steps in [0, 1, 2, 64] {
+                        for dir in [Vec3::X, Vec3::ZERO] {
+                            let value = shadow(dir, range, k, steps, sdf);
+                            assert!(
+                                (0.0..=1.0).contains(&value),
+                                "{field} {range:?} {k} {steps} {dir}: {value}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        // A step too small to move the ray ends it, rather than running out of steps.
+        assert_eq!(shadow(Vec3::X, (1e6, 2e6), 16.0, u32::MAX, |_| 2e-4), 0.0);
     }
 
     #[test]

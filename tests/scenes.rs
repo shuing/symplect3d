@@ -24,11 +24,11 @@ fn scene_bits_never_change() {
     let expected = [
         (
             "sunset_pole_clouds",
-            [0xf163_789c_b77b_d92b, 0x40ec_e8c1_ca11_82fd],
+            [0x0398_7d55_f3ce_7ace, 0x00ad_68fd_8276_4f3b],
         ),
         (
             "snow_shore_macro",
-            [0x44aa_c942_046d_f54a, 0x519c_7b97_c881_4697],
+            [0xa2e3_74e7_4447_2762, 0xfe2e_1a60_92c5_9078],
         ),
     ];
     // The odd width leaves a rest behind any fixed group of rays.

@@ -4,6 +4,22 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+The Beauty images of both built-in scenes differ from those of v0.2.0. Their Clay images and `geometry_hash` are unchanged, except that the sunset scene's Clay can differ slightly where a shadow changed.
+
+### Added
+
+- `SnowShoreMacroScene::contact_shadows` turns on soft shadows of the sun and ambient occlusion on the ground, the boulders and the water, in Beauty and Clay. It is off by default, and the images are then those without it. At 960×540 it made a frame take about four to five times as long. A struct literal of `SnowShoreMacroScene` now needs this field.
+
+### Changed
+
+- `sdf::soft_shadow` never steps farther than the distance to the scene, and reads one more distance where a ray passes something between two steps. Penumbras have fewer rings. A ray that skims a surface needs more steps than before, so check `max_steps`; when they run out, the rest of the ray counts as clear. The sunset scene now uses 64 instead of 20.
+
+### Fixed
+
+- `LightingRig::shade_beauty`: the sun's highlight on smooth surfaces was too dim, so that a roughness of 0.05 gave a lower peak than 0.1, and it lacked the Smith shadowing and masking term, so that rough metals returned more light than they received at grazing angles. It now uses GGX with the height-correlated Smith visibility.
+- Metals no longer take diffuse light from the sky and the ground, so rough metal is darker than before.
+- `sdf::soft_shadow` stepped at least 2 cm and could jump over a thinner occluder, such as a plate of 2 mm.
+
 ## [0.2.0] - 2026-12-28
 
 symplect3d can now draw clear water with refraction and caustics, a sea that runs to the horizon, smoke and powder that surfaces stand in, moving air that carries grains, rocks that roll and collide, meshes of triangles and tens of thousands of copies of them, lather, and motion blur, and it can report the exact screen motion from one frame to the next. Each of these has an example in this repository. The Beauty images of both built-in scenes differ from those of v0.1.3 because of a fix to the sky reflection. Their Clay images and `geometry_hash` are unchanged.
