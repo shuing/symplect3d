@@ -51,7 +51,12 @@ pub(super) struct Gap {
     pub weights: [f64; 4],
     /// Unit vector towards side A, or zero if the closest points coincide.
     pub normal: DVec3,
+    /// Between the two points. Rounding can miss the closest ones, so the sides may be
+    /// nearer to each other than this, but never farther apart.
     pub distance: f64,
+    /// The width of the slab across `normal` that has the two sides on its two sides, or 0
+    /// without one. They are never nearer to each other than this.
+    pub apart: f64,
 }
 
 /// Where on the segment from `a` to `b` the point closest to `p` lies.
@@ -95,20 +100,34 @@ fn edge_edge([a, b, c, d]: [DVec3; 4]) -> [f64; 4] {
     let (uu, uv, vv) = (u.dot(u), u.dot(v), v.dot(v));
     let (uw, vw) = (u.dot(w), v.dot(w));
     let det = uu * vv - uv * uv;
-    if det > 1e-12 * uu * vv {
+    let mut inside = None;
+    if det > 1e-8 * uu * vv {
         let s = (uv * vw - vv * uw) / det;
         let t = (uu * vw - uv * uw) / det;
         if (0.0..=1.0).contains(&s) && (0.0..=1.0).contains(&t) {
             return [1.0 - s, s, t - 1.0, -t];
         }
+    } else {
+        // The difference above is mostly rounding for edges that are almost parallel. The
+        // cross product keeps its digits, and such edges can still pass each other closely
+        // with all four ends far away.
+        let normal = u.cross(v);
+        let det = normal.length_squared();
+        if det > 0.0 {
+            let s = (v.cross(w).dot(normal) / det).clamp(0.0, 1.0);
+            let t = on_segment(a + u * s, c, d);
+            inside = Some([1.0 - s, s, t - 1.0, -t]);
+        }
     }
     // The squared distance is convex, so without a minimum inside, an end takes part.
     let (ta, tb) = (on_segment(a, c, d), on_segment(b, c, d));
     let (sc, sd) = (on_segment(c, a, b), on_segment(d, a, b));
+    let first = [1.0, 0.0, ta - 1.0, -ta];
     closest_of(
         [a, b, c, d],
         [
-            [1.0, 0.0, ta - 1.0, -ta],
+            inside.unwrap_or(first),
+            first,
             [0.0, 1.0, tb - 1.0, -tb],
             [1.0 - sc, sc, -1.0, 0.0],
             [1.0 - sd, sd, 0.0, -1.0],
@@ -154,15 +173,53 @@ fn gap(corners: [DVec3; 4], split: u8) -> Gap {
     };
     let between = blend(&corners, &weights);
     let distance = between.length();
+    let mut normal = if distance > 0.0 {
+        between / distance
+    } else {
+        DVec3::ZERO
+    };
+    let mut apart = slab(&corners, split, normal);
+    // The slab is as wide as the distance, unless rounding has missed the closest points or
+    // turned the short way between them. The normal of both edges or of the triangle has
+    // more digits then.
+    if apart < 0.999 * distance {
+        let [a, b, c, d] = corners;
+        let across = if split == 1 {
+            (c - b).cross(d - b)
+        } else {
+            (b - a).cross(d - c)
+        };
+        let across = across.normalize_or_zero();
+        for direction in [across, -across] {
+            let width = slab(&corners, split, direction);
+            if width > apart {
+                (normal, apart) = (direction, width);
+            }
+        }
+    }
     Gap {
         weights,
-        normal: if distance > 0.0 {
-            between / distance
-        } else {
-            DVec3::ZERO
-        },
+        normal,
         distance,
+        apart,
     }
+}
+
+/// The ends of the slab across `normal` between the two sides: the lowest corner of side A
+/// and the highest one of side B. There is a slab if the first is greater.
+pub(super) fn slab_ends(along: &[f64; 4], split: u8) -> (f64, f64) {
+    let (a, b) = along.split_at(split as usize);
+    (
+        a.iter().fold(f64::INFINITY, |m, &v| m.min(v)),
+        b.iter().fold(f64::NEG_INFINITY, |m, &v| m.max(v)),
+    )
+}
+
+/// How far a unit vector proves the two sides to be apart. Every point of a side is a mean
+/// of its corners, so this holds for any direction, however it was found.
+fn slab(corners: &[DVec3; 4], split: u8, normal: DVec3) -> f64 {
+    let (low, high) = slab_ends(&corners.map(|c| normal.dot(c)), split);
+    (low - high).max(0.0)
 }
 
 /// The closed box of some points.
@@ -179,7 +236,7 @@ impl Bounds {
     };
 
     /// Finite points only, so the order of the arguments of `min` does not matter.
-    fn of(points: impl IntoIterator<Item = DVec3>) -> Self {
+    pub fn of(points: impl IntoIterator<Item = DVec3>) -> Self {
         points.into_iter().fold(Self::EMPTY, |b, p| Self {
             min: b.min.min(p),
             max: b.max.max(p),
@@ -193,14 +250,14 @@ impl Bounds {
         }
     }
 
-    fn union(self, other: Self) -> Self {
+    pub fn union(self, other: Self) -> Self {
         Self {
             min: self.min.min(other.min),
             max: self.max.max(other.max),
         }
     }
 
-    fn meets(&self, other: &Self) -> bool {
+    pub fn meets(&self, other: &Self) -> bool {
         self.min.cmple(other.max).all() && other.min.cmple(self.max).all()
     }
 }
@@ -546,13 +603,37 @@ mod tests {
                         assert!(found.distance <= distance + 1e-9, "round {round}");
                     }
                 }
-                // Every corner lies beyond the plane of its side.
+                // Every corner lies beyond the plane of its side. The proof is exactly what the
+                // corners give, because the distance of the points may be too large for one.
+                let along = corners.map(|c| found.normal.dot(c));
+                let (low, high) = slab_ends(&along, split);
+                assert_eq!(found.apart, (low - high).max(0.0), "round {round}");
+                assert!(found.apart <= found.distance + 1e-15, "round {round}");
                 if found.distance > 1e-6 {
-                    let along = corners.map(|c| found.normal.dot(c));
-                    let (a, b) = along.split_at(split as usize);
-                    let low = a.iter().fold(f64::INFINITY, |m, &v| m.min(v));
-                    let high = b.iter().fold(f64::NEG_INFINITY, |m, &v| m.max(v));
-                    assert!(low - high > found.distance - 1e-7, "round {round}");
+                    assert!(found.apart > found.distance - 1e-7, "round {round}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn edges_that_are_almost_parallel_get_a_proven_distance() {
+        // Two edges of 128 m that cross at an angle, one above the other. The distance is
+        // the height, and all four ends are farther apart.
+        for angle in [1e-3, 1e-5, 1e-6, 1e-7, 1e-8] {
+            for height in [1e-5, 1e-3] {
+                for shift in [0.0, 7.0, -40.0] {
+                    let corners = [
+                        DVec3::new(-64.0, 0.0, height),
+                        DVec3::new(64.0, 0.0, height),
+                        DVec3::new(-64.0, (-64.0 - shift) * angle, 0.0),
+                        DVec3::new(64.0, (64.0 - shift) * angle, 0.0),
+                    ];
+                    let found = gap(corners, 2);
+                    let case = (angle, height, shift, found);
+                    assert!(found.apart <= height * (1.0 + 1e-9), "{case:?}");
+                    assert!(found.apart >= height * 0.99, "{case:?}");
+                    assert!(found.distance <= height * 1.01, "{case:?}");
                 }
             }
         }

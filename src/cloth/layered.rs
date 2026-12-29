@@ -24,17 +24,24 @@
 //!    the list is made again.
 //!
 //! Both sides of a pair are convex and stay beyond their planes all the way, so this is a
-//! continuous test: nothing can tunnel, however large the step. The body moves in the same
-//! way. Its mean motion carries all sheets along rigidly, which changes no gap. The rest of
-//! its motion advances only as far as the sheets have made room, and the step fails if it
-//! does not arrive.
+//! continuous test: nothing can tunnel, however large the step. The distances that decide
+//! which pairs need no plane are widths of such gaps between two planes too. They are never
+//! above the true ones, so rounding in the closest points cannot hide a pair.
+//!
+//! The body moves in the same way. Its mean motion first carries the sheets near its path
+//! along rigidly, which changes no gap. It does not if that takes a pin farther from its
+//! place, and sheets out of reach stay where they are. The rest of the motion advances only
+//! as far as the sheets have made room. The step fails if the body or, for want of
+//! iterations, a pin does not arrive.
 
 use std::io;
 use std::ops::Range;
 
 use glam::{DVec3, Vec2, Vec3};
 
-use super::contact::{self, blend, bounds_of, edges_of, is_closed, map, Gap, Pair, Tree};
+use super::contact::{
+    self, blend, bounds_of, edges_of, is_closed, map, slab_ends, Bounds, Gap, Pair, Tree,
+};
 use super::Fabric;
 use crate::backend::ComputeBackend;
 use crate::mesh::TriangleMesh;
@@ -77,7 +84,8 @@ pub struct LayeredClothConfig {
     pub iterations: u32,
     /// Most iterations of a substep. Those beyond [Self::iterations] only run while the
     /// sheets have not made room for the body, or while a vertex is so fast that it has not
-    /// come to the end of its way.
+    /// come to the end of its way. If they do not suffice, the step fails for the body and
+    /// for pins, and a free vertex goes on in the next substep.
     pub max_iterations: u32,
     /// Gravity in m/s².
     pub gravity: Vec3,
@@ -235,7 +243,7 @@ impl ClothLayer {
     /// A sheet of any shape, for example a tube. `rest` gives the lengths without tension
     /// and `positions` the place of every vertex at the start. The sheet is always flat
     /// without load, so a tube made of it pushes outwards a little. A triangle holds three
-    /// indices, and an edge has at most two triangles.
+    /// indices and has an area in both places, and an edge has at most two triangles.
     ///
     /// The threads have no direction here: all edges take the mean of the two stiffnesses
     /// along the yarns, and the shear stiffness is not used.
@@ -267,12 +275,10 @@ impl ClothLayer {
             }
             let [a, b, c] = triangle.map(|i| rest[i as usize]);
             let area = 0.5 * (b - a).cross(c - a).length();
-            let longest = (b - a).length().max((c - b).length()).max((a - c).length());
-            let height = 2.0 * area / longest;
-            // Also refuses repeated corners, whose height is not a number.
-            if height.is_nan() || height <= 1e-6 * longest {
+            let placed = triangle.map(|i| positions[i as usize].as_dvec3());
+            let (Some(height), Some(_)) = (height([a, b, c]), height(placed)) else {
                 return Err("a cloth triangle has no area");
-            }
+            };
             finest = finest.min(height);
             for turn in 0..3 {
                 let [a, b, c] = [0, 1, 2].map(|i| triangle[(i + turn) % 3]);
@@ -373,6 +379,7 @@ pub struct BodyCollider {
 
 impl BodyCollider {
     /// A body of one or more parts. An open surface also stops the sheets, from both sides.
+    /// Every triangle needs an area, here and in every step.
     pub fn new(positions: &[Vec3], triangles: Vec<[u32; 3]>) -> Result<Self, &'static str> {
         if positions.len() > MAX_VERTICES || triangles.len() > 4 * MAX_VERTICES {
             return Err("a body has at most 4194304 vertices");
@@ -384,8 +391,12 @@ impl BodyCollider {
         if triangles.is_empty() || !triangles.iter().flatten().all(in_range) {
             return Err("a body needs triangles with indices in range");
         }
+        let positions: Vec<DVec3> = positions.iter().map(|p| p.as_dvec3()).collect();
+        if !all_have_areas(&positions, &triangles) {
+            return Err(FLAT_BODY);
+        }
         Ok(Self {
-            positions: positions.iter().map(|p| p.as_dvec3()).collect(),
+            positions,
             closed: is_closed(&triangles),
             triangles,
             friction: f32::INFINITY,
@@ -727,10 +738,11 @@ impl LayeredClothWorld {
             return Err("cloth layers and body must not cross each other at the start");
         }
         let at = self.with_body(self.body_positions());
+        // Half of the least gap, so that every state that a step can leave is accepted.
+        let widest = 0.5 * self.surfaces.widest_floor();
         let near = self
             .surfaces
-            .pairs(&crate::backend::CpuRayonBackend, &at, MIN_CONTACT);
-        // Half of the least gap, so that every state that a step can leave is accepted.
+            .pairs(&crate::backend::CpuRayonBackend, &at, widest);
         let too_close = |(p, d): &(Pair, f64)| *d < 0.5 * self.surfaces.contact(p).floor;
         if near.iter().any(too_close) {
             return Err("cloth layers and body must not touch at the start");
@@ -940,9 +952,12 @@ impl LayeredClothWorld {
     /// Moves the body to its new place and the sheets with it, by `input.dt`.
     ///
     /// The state stays unchanged to the last bit if the step fails: if a number is not
-    /// finite or out of range, if a target names no pin, or if the body cannot reach its
-    /// place within [LayeredClothConfig::max_iterations], because pins hold a sheet in its
-    /// way or because it moves too far for the substeps.
+    /// finite or out of range, if a triangle of the body loses its area, if a target names no
+    /// pin, or if the body cannot reach its place within
+    /// [LayeredClothConfig::max_iterations], because pins hold a sheet in its way or because
+    /// it moves too far for the substeps. It also fails if the iterations end while vertices
+    /// are still on their way and a pin is not in its place. A pin that a surface holds off
+    /// after all motion has ended is no failure but a [LayeredClothReport::pin_error].
     pub fn step<B: ComputeBackend + ?Sized>(
         &mut self,
         backend: &B,
@@ -961,6 +976,11 @@ impl LayeredClothWorld {
         }
         if !body_end.iter().all(|&p| usable(p)) {
             return Err("body positions must be finite and within 64 m");
+        }
+        if let Some(body) = self.body.as_ref().filter(|_| input.body.is_some()) {
+            if !all_have_areas(&body_end, &body.triangles) {
+                return Err(FLAT_BODY);
+            }
         }
         // Where every pin starts and ends.
         let attached = self.attachments.iter();
@@ -1006,6 +1026,21 @@ fn usable(p: DVec3) -> bool {
     p.x.abs() <= MAX_COORDINATE && p.y.abs() <= MAX_COORDINATE && p.z.abs() <= MAX_COORDINATE
 }
 
+const FLAT_BODY: &str = "a body triangle has no area";
+
+/// The smallest height of a triangle, or `None` if it is a line or a point up to rounding.
+fn height([a, b, c]: [DVec3; 3]) -> Option<f64> {
+    let longest = (b - a).length().max((c - b).length()).max((a - c).length());
+    let height = (b - a).cross(c - a).length() / longest;
+    // With repeated corners the height is not a number, and the comparison is false.
+    (height > 1e-6 * longest).then_some(height)
+}
+
+fn all_have_areas(at: &[DVec3], triangles: &[[u32; 3]]) -> bool {
+    let corners = |t: &[u32; 3]| t.map(|i| at[i as usize]);
+    triangles.iter().all(|t| height(corners(t)).is_some())
+}
+
 fn rounded(positions: &[DVec3]) -> Vec<Vec3> {
     positions.iter().map(|p| p.as_vec3()).collect()
 }
@@ -1024,7 +1059,15 @@ impl Surfaces {
             .expect("listed pairs belong to surfaces that collide")
     }
 
-    /// All pairs closer than `reach` with their distances, in a fixed order.
+    /// The largest gap that a contact keeps free of moves.
+    fn widest_floor(&self) -> f64 {
+        let floors = self.contacts.iter().flatten().map(|c| c.floor);
+        floors.fold(0.0, f64::max)
+    }
+
+    /// All pairs that are not proven to be `reach` apart, in a fixed order, each with a
+    /// distance that is proven. A distance between points that are only thought to be the
+    /// closest ones could be too large, and the pair would be missed.
     fn pairs<B: ComputeBackend + ?Sized>(
         &self,
         backend: &B,
@@ -1040,8 +1083,8 @@ impl Surfaces {
             Tree::over(at, &self.body_edges),
         );
         let near = |pair: Pair| {
-            let distance = pair.gap(at).distance;
-            (distance < reach).then_some((pair, distance))
+            let apart = pair.gap(at).apart;
+            (apart < reach).then_some((pair, apart))
         };
         // Vertices of the body only look for cloth, because the body ignores itself.
         let faces = map(backend, at.len(), |v| {
@@ -1112,10 +1155,7 @@ impl Slab {
     fn new(pair: &Pair, gap: &Gap, floor: f64, shape: &[DVec3], moves: [DVec3; 4]) -> Self {
         let along = pair.corners(shape).map(|p| gap.normal.dot(p));
         let split = pair.split as usize;
-        let low = along[..split].iter().fold(f64::INFINITY, |m, &v| m.min(v));
-        let high = along[split..]
-            .iter()
-            .fold(f64::NEG_INFINITY, |m, &v| m.max(v));
+        let (low, high) = slab_ends(&along, pair.split);
         // The slab proves itself, so a poor direction only costs room.
         if gap.normal == DVec3::ZERO || low <= high {
             return Self {
@@ -1179,7 +1219,7 @@ struct Run<'a, B: ?Sized> {
     /// Pairs near each other when the shape was at `anchors`. Each vertex may move by
     /// `leash` from its anchor before another pair could meet.
     pairs: Vec<Pair>,
-    /// The distance of each pair at the anchors.
+    /// A proven lower bound for the distance of each pair at the anchors.
     distances: Vec<f64>,
     anchors: Vec<DVec3>,
     leash: f64,
@@ -1302,7 +1342,12 @@ impl<'a, B: ComputeBackend + ?Sized> Run<'a, B> {
         for (i, target) in goals.iter().enumerate() {
             if world.inverse_mass[i] == 0.0 {
                 let from = world.positions[i];
-                goal[i] = target.map_or(from, |to| from + (to - from) * part);
+                goal[i] = match *target {
+                    // The sum below would only come close to it.
+                    Some(to) if substep == world.config.substeps => to,
+                    Some(to) => from + (to - from) * part,
+                    None => from,
+                };
             }
         }
         if !goal.iter().all(|&p| usable(p)) {
@@ -1310,14 +1355,7 @@ impl<'a, B: ComputeBackend + ?Sized> Run<'a, B> {
         }
         goal.extend_from_slice(&body);
 
-        // Carry everything with the mean motion of the body. No distance changes.
-        if !body.is_empty() {
-            let moves = body.iter().zip(&start[cloth..]).map(|(&a, &b)| a - b);
-            let carry = moves.fold(DVec3::ZERO, |sum, m| sum + m) / body.len() as f64;
-            for p in self.shape.iter_mut().chain(&mut self.anchors) {
-                *p += carry;
-            }
-        }
+        self.carry(&goal);
         let body_from = self.shape[cloth..].to_vec();
         let mut progress = if body_from == body { 1.0 } else { 0.0 };
 
@@ -1335,10 +1373,16 @@ impl<'a, B: ComputeBackend + ?Sized> Run<'a, B> {
                 break;
             }
             if iteration >= world.config.max_iterations {
-                if progress == 1.0 {
-                    break;
+                if progress < 1.0 {
+                    return Err("the cloth left no room for the motion of the body");
                 }
-                return Err("the cloth left no room for the motion of the body");
+                // Some vertices are still on their way. A free one may arrive later, but a
+                // pin has to be where it was told to be.
+                let mut pins = (0..cloth).filter(|&v| world.inverse_mass[v] == 0.0);
+                if pins.any(|v| self.shape[v] != goal[v]) {
+                    return Err("a pin did not reach its place within the iterations");
+                }
+                break;
             }
             self.report.iterations += 1;
             if self.stale {
@@ -1387,6 +1431,70 @@ impl<'a, B: ComputeBackend + ?Sized> Run<'a, B> {
         Ok(())
     }
 
+    /// Moves the body and the sheets near its path by the mean motion of the body, so that
+    /// only the rest of it has to be resolved.
+    fn carry(&mut self, goal: &[DVec3]) {
+        let world = self.world;
+        let cloth = world.positions.len();
+        let (sheets, body) = self.shape.split_at(cloth);
+        let ends = &goal[cloth..];
+        if body == ends {
+            return;
+        }
+        let moves = ends.iter().zip(body).map(|(&a, &b)| a - b);
+        let carry = moves.fold(DVec3::ZERO, |sum, m| sum + m) / body.len() as f64;
+
+        // Whatever moves stays within the box around its start and its end. A sheet that no
+        // such box meets can stay behind, and one that is met comes along with its own box.
+        let reach = world.surfaces.reach;
+        let along = |points: &[DVec3]| {
+            let shifted = points.iter().map(|&p| p + carry);
+            Bounds::of(points.iter().copied().chain(shifted))
+        };
+        let path = along(body).union(Bounds::of(ends.iter().copied()));
+        let mut paths = vec![path.grown(reach)];
+        let mut taken = vec![false; world.sheets.len()];
+        let mut next = 0;
+        while let Some(&path) = paths.get(next) {
+            for (sheet, taken) in world.sheets.iter().zip(&mut taken) {
+                let here = &sheets[sheet.range.clone()];
+                if !*taken && Bounds::of(here.iter().copied()).meets(&path) {
+                    *taken = true;
+                    paths.push(along(here).grown(reach));
+                }
+            }
+            next += 1;
+        }
+        if !taken.contains(&true) {
+            // Nothing is in the way, so the body arrives at once.
+            self.shape[cloth..].copy_from_slice(ends);
+            self.stale = true;
+            return;
+        }
+
+        let ranges = || {
+            let sheets = world.sheets.iter().zip(&taken);
+            sheets.filter(|s| *s.1).map(|s| s.0.range.clone())
+        };
+        // A pin that does not follow the body would have to come all the way back, and could
+        // be kept from it.
+        let mut pins = ranges().flatten().filter(|&v| world.inverse_mass[v] == 0.0);
+        if pins.any(|v| {
+            let way = goal[v] - self.shape[v];
+            (way - carry).length_squared() > way.length_squared()
+        }) {
+            return;
+        }
+        for i in ranges().flatten().chain(cloth..self.shape.len()) {
+            self.shape[i] += carry;
+        }
+        if taken.contains(&false) {
+            self.stale = true;
+        } else {
+            self.anchors.iter_mut().for_each(|p| *p += carry);
+        }
+    }
+
     /// How far every vertex may be from its anchor after another move of a given length.
     fn travel(&self, more: impl Fn(usize) -> f64) -> Vec<f64> {
         let ways = self.shape.iter().zip(&self.anchors).enumerate();
@@ -1394,8 +1502,8 @@ impl<'a, B: ComputeBackend + ?Sized> Run<'a, B> {
             .collect()
     }
 
-    /// A bound for the distance of a pair. A point of a side moves no farther than the
-    /// corner of that side that moves most.
+    /// A lower bound for the distance of a pair on all of the way. A point of a side moves no
+    /// farther than the corner of that side that moves most.
     fn least(&self, pair: usize, travel: &[f64]) -> f64 {
         let Pair { vertices, split } = self.pairs[pair];
         let most = |side: &[u32]| side.iter().fold(0.0_f64, |m, &v| m.max(travel[v as usize]));
@@ -1456,8 +1564,7 @@ impl<'a, B: ComputeBackend + ?Sized> Run<'a, B> {
         self.pairs = pairs;
         self.distances = distances;
         self.anchors.clone_from(&self.shape);
-        let floors = surfaces.contacts.iter().flatten().map(|c| c.floor);
-        self.leash = 0.5 * (reach - floors.fold(0.0, f64::max));
+        self.leash = 0.5 * (reach - surfaces.widest_floor());
         self.stale = false;
 
         // Sort the corners of all pairs by vertex.
@@ -1606,7 +1713,7 @@ impl<'a, B: ComputeBackend + ?Sized> Run<'a, B> {
             });
             let step = truncate(moves[v], limits);
             let (step, short) = on_leash(self.shape[v] - self.anchors[v], step, self.leash);
-            (step, short, step != moves[v])
+            (step, short, short || step != moves[v])
         });
         let mut stale = moved.iter().any(|m| m.1);
         self.report.truncated_moves += moved.iter().filter(|m| m.2).count();
@@ -1652,8 +1759,9 @@ impl<'a, B: ComputeBackend + ?Sized> Run<'a, B> {
                 };
             }
         }
-        for (p, (step, ..)) in self.shape.iter_mut().zip(moved) {
-            *p += step;
+        for ((p, (step, _, cut)), &to) in self.shape.iter_mut().zip(moved).zip(goal) {
+            // Exactly there, so that a pin does not drift by rounding.
+            *p = if cut { *p + step } else { to };
         }
         self.stale = stale;
     }
