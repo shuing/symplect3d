@@ -29,9 +29,9 @@ These already hold for the project. A failure blocks the release.
 | U01 | Help, version and scene list | `symplect3d --help`, `--version`, `list-scenes` | exit 0, version of `Cargo.toml` | `release_check.py`, CI |
 | U02 | Invalid arguments | for example `symplect3d render --width 0` | exit 2, a reason, no files | `release_check.py`, CI |
 | U03, L01 | Unwritable destinations | for example `--out` naming a file | exit 1, no success line or new QA report | `release_check.py`, CI |
-| M01 | Tests, including the image bits of `tests/scenes.rs` | `cargo test --locked` | exit 0 | CI on Linux (Rust 1.85.0 and stable), macOS and Windows |
+| M01 | Tests, including the image bits of `tests/scenes.rs` | `cargo test --locked` | exit 0 | CI on Linux (Rust 1.85.0 and stable) and Windows; on macOS after merges and daily |
 | M02 | Format, lint and rustdoc | `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps`, the last two also with `--features wgpu` | exit 0 | CI on Linux |
-| M01 | Python tests | `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_farm.py scripts/test_pgo.py scripts/test_release_check.py scripts/test_review_sheet.py` | exit 0 | CI on Linux |
+| M01 | Python tests | `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_farm.py scripts/test_pgo.py scripts/test_release_check.py scripts/test_review_sheet.py scripts/test_provenance.py scripts/test_compare_artifacts.py` | exit 0 | CI on Linux |
 
 ## Budgets
 
@@ -43,6 +43,48 @@ These are proposed limits for discussion, not requirements.
 | P03 | Median CPU time against the previous release | `release_check.py --baseline`, which runs `scripts/bench.py` | ratio at most 1.10 in every case | `release_check.py` |
 
 Record CPU medians, peak resident memory and file hashes. Elapsed time depends on the machine and its load, so never use it to pass or fail a release. P03 also records whether the output matches the baseline. A difference is not a failure, because a release may change output on purpose. Check that `CHANGELOG.md` says so. The record also lists the six output files of one run (R04), to compare across systems.
+
+## Compare CPU artifacts across hosts
+
+Use a clean checkout and the same Rust version, features and build settings
+on native Linux x86_64 and macOS aarch64. Linux aarch64 can join as a third
+run. Keep each run in a fresh directory. Save the original files separately
+from the local release check, which discards its temporary outputs.
+
+Review one input definition and copy it byte for byte to both hosts. This
+small example covers one file. For release evidence list every expected
+Beauty, Clay, QA, WAV, state and raw geometry file and include the render
+and build settings in `settings`.
+
+```json
+{
+  "settings": {"width": 640, "height": 360, "spp": 1},
+  "artifacts": [
+    {"case": "snow_shore_macro", "tick": 0, "threads": 1, "repeat": 1,
+     "kind": "beauty", "path": "snow/beauty_0000.png"}
+  ]
+}
+```
+
+Each key combines `case`, `tick`, `threads`, `repeat` and `kind`. Use public
+identifiers and nonnegative integers. Paths are relative to the run directory
+and stay out of the manifest. Repeat `--feature NAME` for each enabled Cargo
+feature. Run the first command on each host, then collect both manifests
+and run the second command.
+
+```bash
+python3 scripts/compare_artifacts.py --emit out/run --input-set out/inputs.json
+python3 scripts/compare_artifacts.py --compare out/linux/artifacts.json out/macos/artifacts.json \
+  --input-set out/inputs.json
+```
+
+Emission hashes each file and creates `artifacts.json` once. Comparison
+checks the recorded CPU architecture against the OS, Rust host and target
+(`CARGO_BUILD_TARGET` or the Rust host). Exit codes are 0 for success,
+1 for missing or inconsistent evidence and 2 for usage or schema errors.
+Without `--input-set`, comparison cannot detect a case missing from every
+manifest. Verify the build job and binary provenance separately. A match
+alone does not establish that the binaries came from the recorded checkout.
 
 ## Manual checks
 

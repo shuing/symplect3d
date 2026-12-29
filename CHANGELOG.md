@@ -8,6 +8,11 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 - A prompt recipe in three languages for a 15-second close-up of a slug on a rainy wooden deck (`prompts/recipes*.md`).
 - Whitewater at rocks. `shore::Whitewater` follows a bounded number of bubbles, foam and spray where water runs against a rock, and how wet the rock is, with the same bits at any thread count. The water comes from the caller, for example from `sea::Sea`. The tracers are for the picture and measure no volume. No built-in scene uses it yet.
+- `sdf::soft_shadow_with` takes its range, hardness and steps in a `sdf::ShadowConfig`, which can also set a least step. The least step is off by default, and the bits are then those of `soft_shadow`. A least step can jump over thinner parts. `sdf::soft_shadow_occluded` also asks a closure about occluders outside the field, such as a `TriangleBvh` or a `HeightMap`, which cast hard shadows. (refs #95)
+
+### Fixed
+
+- `caustics::caustics`: on a steep or bumpy floor, such as a stony bank below wavy water, the search for where a beam lands could jump hundreds of metres. The call then took many times as long or returned "the light moves too far sideways for this grid". The landing now stays between the points above and below the ground that the search has found, and a beam that barely closes on the ground no longer leaps. Smooth floors within the documented limits give the same bits as before, as far as the tests and comparisons show; steeper floors can give different maps. A beam that lands extremely far away also no longer overflows a row number, which panicked in debug builds.
 
 ## [0.3.0] - 2026-12-29
 
