@@ -5,13 +5,19 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::Path;
 
+use crate::color::ToneMapper;
+use crate::hdr::HdrImage;
 use crate::output::replace_file;
+use crate::post::ExposureSettings;
 use crate::render::{hash_geometry, DualRenderOutput};
 
 /// A Beauty pixel is clipped white when all its channels reach this code value.
 /// Before dithering, `tonemap_agx` never lifts the darkest channel above 252.35 of 255,
 /// so 255 is out of reach. A neutral radiance above about 3.35 lands in the last
 /// 2.4 steps, about the size of the dither, where highlight detail is gone.
+///
+/// This holds for [ToneMapper::Legacy] only. [ToneMapper::Agx] still resolves highlights in
+/// these codes, so [HdrQaReport] measures its clipping before the tone curve.
 const CLIPPED_WHITE: u8 = 250;
 
 /// Quantitative QA summary for a rendered Beauty + Clay pair.
@@ -148,6 +154,80 @@ impl QaReport {
     /// [ImageBuffer::save_png](crate::render::ImageBuffer::save_png).
     pub fn save_json<P: AsRef<Path>>(&self, path: P) -> std::io::Result<()> {
         replace_file(path.as_ref(), |w| w.write_all(self.to_json().as_bytes()))
+    }
+}
+
+/// QA of the linear images of [RenderOptions::hdr](crate::render::RenderOptions::hdr). It adds
+/// to [QaReport], which stays the test of the 8-bit pair and does not know the tone mapper.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct HdrQaReport {
+    pub width: u32,
+    pub height: u32,
+    /// Beauty pixels with a channel that is infinite or not a number.
+    pub non_finite_px: u64,
+    /// Beauty pixels with a channel below zero.
+    pub negative_px: u64,
+    /// Largest channel and mean Rec.709 luminance of the finite Beauty pixels, with the
+    /// exposure and before the bloom.
+    pub peak: f64,
+    pub mean_luminance: f64,
+    /// Part of the pixels whose darkest channel is at or above [ToneMapper::white] with the
+    /// exposure and before the bloom. They have lost all detail. Zero for a tone mapper
+    /// without a white point.
+    pub clipped_pct: f64,
+    /// Clay pixels whose channels do not have the same bits.
+    pub clay_non_neutral_px: u64,
+    /// True if both images are complete and of one size, every value is finite, and the
+    /// Clay is neutral. Clipping and negative values are for the reader to judge.
+    pub pass: bool,
+}
+
+impl HdrQaReport {
+    /// `exposure` and `tone_mapper` are those of the render.
+    pub fn evaluate(
+        beauty: &HdrImage,
+        clay: &HdrImage,
+        exposure: Option<ExposureSettings>,
+        tone_mapper: ToneMapper,
+    ) -> Self {
+        let gain = exposure.map_or(1.0, |e| f64::from(e.multiplier()));
+        let white = tone_mapper.white().map_or(f64::INFINITY, f64::from);
+        let (mut non_finite_px, mut negative_px, mut clipped) = (0, 0, 0_u64);
+        let (mut peak, mut sum) = (0.0_f64, 0.0);
+        for c in &beauty.rgb {
+            negative_px += u64::from(c.to_array().iter().any(|&v| v < 0.0));
+            if !c.is_finite() {
+                non_finite_px += 1;
+                continue;
+            }
+            let [r, g, b] = c.to_array().map(|v| f64::from(v) * gain);
+            peak = peak.max(r).max(g).max(b);
+            sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            clipped += u64::from(r.min(g).min(b) >= white);
+        }
+        let clay_finite = clay.rgb.iter().all(|c| c.is_finite());
+        let neutral = |c: &glam::Vec3| {
+            let [r, g, b] = c.to_array().map(f32::to_bits);
+            r == g && g == b
+        };
+        let clay_non_neutral_px = clay.rgb.iter().filter(|c| !neutral(c)).count() as u64;
+        let complete = beauty.validate().is_ok()
+            && clay.validate().is_ok()
+            && (beauty.width, beauty.height) == (clay.width, clay.height);
+        let total = beauty.rgb.len().max(1) as f64;
+        let finite = (total - non_finite_px as f64).max(1.0);
+        Self {
+            width: beauty.width,
+            height: beauty.height,
+            non_finite_px,
+            negative_px,
+            peak,
+            mean_luminance: sum / finite,
+            clipped_pct: clipped as f64 / total * 100.0,
+            clay_non_neutral_px,
+            pass: complete && non_finite_px == 0 && clay_finite && clay_non_neutral_px == 0,
+        }
     }
 }
 
@@ -304,5 +384,56 @@ mod tests {
         assert!(json.contains(r#"a\"b"#));
         assert_eq!(json.matches("null").count(), 2);
         assert!(json.contains("\"pass\": false"));
+    }
+
+    fn hdr(rgb: &[Vec3]) -> HdrImage {
+        HdrImage {
+            width: rgb.len() as u32,
+            height: 1,
+            rgb: rgb.to_vec(),
+        }
+    }
+
+    #[test]
+    fn hdr_clipping_follows_the_tone_mapper_and_leaves_the_8_bit_rule_alone() {
+        // A radiance of 8 is white for the old curve and has detail with AgX.
+        let beauty = hdr(&[8.0, 15.0, 17.0, 1000.0].map(Vec3::splat));
+        let clay = hdr(&[Vec3::splat(0.5); 4]);
+        let check = |exposure, tone| HdrQaReport::evaluate(&beauty, &clay, exposure, tone);
+        let agx = check(None, ToneMapper::Agx);
+        assert!(agx.pass && agx.clipped_pct == 50.0 && agx.peak == 1000.0);
+        assert!((agx.mean_luminance - 260.0).abs() < 1e-9);
+        assert_eq!(check(None, ToneMapper::Legacy).clipped_pct, 0.0);
+        let darker = Some(ExposureSettings::NEUTRAL.brighter(-1.0));
+        assert_eq!(check(darker, ToneMapper::Agx).clipped_pct, 25.0);
+
+        let bytes = |tone: ToneMapper| tone.to_u8(Vec3::splat(8.0), 1, 1, 0);
+        assert!(bytes(ToneMapper::Legacy)
+            .iter()
+            .all(|&v| v >= CLIPPED_WHITE));
+        assert!(bytes(ToneMapper::Agx).iter().all(|&v| v < CLIPPED_WHITE));
+    }
+
+    #[test]
+    fn hdr_reports_fail_for_broken_values_tinted_clay_and_wrong_sizes() {
+        let good = hdr(&[Vec3::ONE; 2]);
+        let check = |beauty: &HdrImage, clay: &HdrImage| {
+            HdrQaReport::evaluate(beauty, clay, None, ToneMapper::Agx)
+        };
+        assert!(check(&good, &good).pass);
+        let nan = check(&hdr(&[Vec3::ONE, Vec3::new(0.0, f32::NAN, 1.0)]), &good);
+        assert!(!nan.pass && nan.non_finite_px == 1 && nan.mean_luminance == 1.0);
+        let negative = check(&hdr(&[Vec3::ONE, Vec3::new(0.0, -0.1, 1.0)]), &good);
+        assert!(negative.pass && negative.negative_px == 1);
+        let tinted = check(
+            &good,
+            &hdr(&[Vec3::ONE, Vec3::new(1.0, 1.0, 1.0 + f32::EPSILON)]),
+        );
+        assert!(!tinted.pass && tinted.clay_non_neutral_px == 1);
+        assert!(!check(&good, &hdr(&[Vec3::ONE, Vec3::INFINITY])).pass);
+        assert!(!check(&good, &hdr(&[Vec3::ONE])).pass);
+        let mut short = good.clone();
+        short.rgb.pop();
+        assert!(!check(&short, &good).pass);
     }
 }

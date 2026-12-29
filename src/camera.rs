@@ -1,6 +1,10 @@
-//! Physically based pinhole camera with orbital and macro glide trajectories.
+//! Physically based pinhole camera with orbital and macro glide trajectories, and a thin
+//! lens for depth of field.
 
-use glam::Vec3;
+use std::f32::consts::TAU;
+use std::io::{self, ErrorKind};
+
+use glam::{Vec2, Vec3};
 
 use crate::math::portable::{cos, sin, tan};
 use crate::math::Ray;
@@ -15,12 +19,27 @@ pub struct Camera {
     pub tan_half_fov: f32,
 }
 
+/// `v` with length 1. `None` if `v` is not finite, or so short that its square is zero.
+fn unit(v: Vec3) -> Option<Vec3> {
+    // The square of a length from about 1.8e19 on is infinite. Scale such a vector first.
+    let scaled = || {
+        let largest = v.abs().max_element();
+        (v.is_finite() && largest > 1.0).then(|| (v / largest).normalize())
+    };
+    v.try_normalize().or_else(scaled)
+}
+
 impl Camera {
     /// Creates a camera looking from position toward target. A coincident target
     /// defaults to -Z. A parallel up vector gets a perpendicular replacement.
     pub fn look_at(position: Vec3, target: Vec3, world_up: Vec3, vfov_deg: f32) -> Self {
-        let forward = (target - position).normalize_or(Vec3::NEG_Z);
-        let side = forward.cross(world_up.normalize_or_zero());
+        let mut to = target - position;
+        if !to.is_finite() {
+            // Two finite points can be further apart than the largest f32.
+            to = target * 0.5 - position * 0.5;
+        }
+        let forward = unit(to).unwrap_or(Vec3::NEG_Z);
+        let side = forward.cross(unit(world_up).unwrap_or(Vec3::ZERO));
         // The cross product of nearly parallel vectors is only rounding error and can
         // point anywhere. Otherwise drop its residue along the view direction.
         let right = if side.length_squared() > 1e-12 {
@@ -47,18 +66,63 @@ impl Camera {
     /// Generates a primary world-space ray for pixel coordinates (px, py) in [0, width) x [0, height).
     #[inline]
     pub fn ray(&self, px: u32, py: u32, width: u32, height: u32, jitter: (f32, f32)) -> Ray {
+        Ray {
+            origin: self.position,
+            dir: self.view(px, py, width, height, jitter).normalize(),
+        }
+    }
+
+    /// The direction of [Self::ray] before it gets length 1. Its part along
+    /// [Self::forward] is 1, so `position + view * depth` lies at that depth.
+    #[inline]
+    fn view(&self, px: u32, py: u32, width: u32, height: u32, jitter: (f32, f32)) -> Vec3 {
         let (width, height) = (width.max(1), height.max(1));
         let aspect = width as f32 / height as f32;
         let ndc_x = ((px as f32 + jitter.0) / width as f32) * 2.0 - 1.0;
         let ndc_y = 1.0 - ((py as f32 + jitter.1) / height as f32) * 2.0;
-        let dir = (self.forward
+        self.forward
             + self.right * (ndc_x * aspect * self.tan_half_fov)
-            + self.up * (ndc_y * self.tan_half_fov))
-            .normalize();
-        Ray {
-            origin: self.position,
-            dir,
+            + self.up * (ndc_y * self.tan_half_fov)
+    }
+
+    /// Like [Self::ray], from a point of the opening of `lens` instead of its center.
+    /// `on_lens` chooses the point, see [Lens::point]. All rays of one image point meet at
+    /// the depth [Lens::focus_distance], measured along [Self::forward] and not along the
+    /// ray. The center of the lens and a closed lens give the bits of [Self::ray].
+    ///
+    /// The arguments before `lens` are those of [Self::ray]. An invalid lens, see
+    /// [Lens::validate], can give a ray that is not finite.
+    #[inline]
+    #[allow(clippy::too_many_arguments)] // Those of ray and two more.
+    pub fn ray_with_lens(
+        &self,
+        px: u32,
+        py: u32,
+        width: u32,
+        height: u32,
+        jitter: (f32, f32),
+        lens: &Lens,
+        on_lens: (f32, f32),
+    ) -> Ray {
+        let offset = lens.point(on_lens);
+        if offset == Vec2::ZERO {
+            return self.ray(px, py, width, height, jitter);
         }
+        let offset = self.right * offset.x + self.up * offset.y;
+        let view = self.view(px, py, width, height, jitter);
+        // The way to the point in focus, divided by its depth, which may be infinite.
+        Ray {
+            origin: self.position + offset,
+            dir: (view - offset / lens.focus_distance).normalize(),
+        }
+    }
+
+    /// Depth of `point` along the view in m, as in the Z of [Self::project]. It differs from
+    /// the distance along a ray, [Hit::t](crate::sdf::Hit::t), except in the middle of the
+    /// picture. A [Lens::focus_distance] is such a depth.
+    #[inline]
+    pub fn depth_of(&self, point: Vec3) -> f32 {
+        (point - self.position).dot(self.forward)
     }
 
     /// Where `point` appears in a picture: the inverse of [Camera::ray]. X and Y are in
@@ -94,6 +158,114 @@ impl Camera {
         let pixel = Vec3::new((x + 1.0) * 0.5 * width, (1.0 - y) * 0.5 * height, depth);
         // An infinite point ahead would pass the first test alone.
         (unit > 0.0 && pixel.is_finite()).then_some(pixel)
+    }
+}
+
+/// A thin lens for [RenderOptions::lens](crate::render::RenderOptions::lens). It blurs what
+/// lies before or behind the plane in focus.
+///
+/// ```
+/// use symplect3d::camera::{Camera, Lens};
+/// use symplect3d::glam::Vec3;
+///
+/// let camera = Camera::look_at(Vec3::new(0.0, 1.0, 4.0), Vec3::Y, Vec3::Y, 30.0);
+/// // An 85 mm lens at f/1.8 with 9 blades, focused on a point of the scene.
+/// let lens = Lens::from_f_stop(85.0, 1.8)
+///     .focused_at(camera.depth_of(Vec3::new(0.4, 1.2, 0.5)))
+///     .with_blades(9, 0.0);
+/// assert!(lens.validate().is_ok());
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Lens {
+    /// Radius of the opening in m. 0 is a pinhole, which has no blur.
+    pub aperture_radius: f32,
+    /// Depth of the plane in focus in m, along the view of the camera and not along the ray.
+    /// [Camera::depth_of] gives it for a point. It may be infinite.
+    pub focus_distance: f32,
+    /// 0 for a round opening, or 3 to 16 for a polygon with this many corners.
+    pub blades: u8,
+    /// Angle of the first corner of the polygon in radians, from the right of the camera
+    /// toward its up. A light behind the plane in focus shows the opening like this. One in
+    /// front of the plane shows it upside down.
+    pub blade_rotation: f32,
+}
+
+impl Lens {
+    /// A round opening for a focal length in mm and an f-number, focused at infinity.
+    /// The focal length sets only the size of the opening, `focal_mm / (2 * f_number)`. The
+    /// field of view stays that of the [Camera].
+    pub fn from_f_stop(focal_mm: f32, f_number: f32) -> Self {
+        Self {
+            aperture_radius: focal_mm / (2000.0 * f_number),
+            focus_distance: f32::INFINITY,
+            blades: 0,
+            blade_rotation: 0.0,
+        }
+    }
+
+    /// Sets [Self::focus_distance].
+    pub fn focused_at(mut self, depth: f32) -> Self {
+        self.focus_distance = depth;
+        self
+    }
+
+    /// Sets [Self::blades] and [Self::blade_rotation].
+    pub fn with_blades(mut self, blades: u8, rotation: f32) -> Self {
+        (self.blades, self.blade_rotation) = (blades, rotation);
+        self
+    }
+
+    /// Checks the ranges of all fields. The opening may be at most a million times as wide
+    /// as the distance to the plane in focus.
+    pub fn validate(&self) -> io::Result<()> {
+        let fail = |message| Err(io::Error::new(ErrorKind::InvalidInput, message));
+        if !(self.aperture_radius.is_finite() && self.aperture_radius >= 0.0) {
+            return fail("the lens needs a finite aperture radius of at least 0");
+        }
+        // Also false for NaN.
+        if !(self.focus_distance > 0.0 && self.aperture_radius / self.focus_distance <= 1e6) {
+            return fail("the focus distance is not positive or far below the aperture radius");
+        }
+        if !matches!(self.blades, 0 | 3..=16) {
+            return fail("a lens has 0 or 3 to 16 blades");
+        }
+        if !self.blade_rotation.is_finite() {
+            return fail("the blade rotation is not finite");
+        }
+        Ok(())
+    }
+
+    /// The point of the opening for two numbers in `[0, 1]`, in m to the right and up from
+    /// its center. Equal areas of the unit square get equal areas of the opening, and
+    /// neighbors stay neighbors (Shirley and Chiu 1997). `(0.5, 0.5)` gives exactly zero.
+    #[inline]
+    pub fn point(&self, (u, v): (f32, f32)) -> Vec2 {
+        let (a, b) = (2.0 * u - 1.0, 2.0 * v - 1.0);
+        if self.aperture_radius == 0.0 || (a == 0.0 && b == 0.0) {
+            return Vec2::ZERO;
+        }
+        // Concentric squares become concentric rings. The angle is a part of a full turn.
+        let (radius, turn) = if a.abs() > b.abs() {
+            (a, 0.125 * (b / a))
+        } else {
+            (b, 0.25 - 0.125 * (a / b))
+        };
+        let corner = |turn: f32| {
+            let angle = TAU * turn + self.blade_rotation;
+            Vec2::new(cos(angle), sin(angle))
+        };
+        if self.blades == 0 {
+            // A negative radius is the opposite side.
+            return corner(turn) * (radius * self.aperture_radius);
+        }
+        // Rings of the polygon instead of the circle: the angle walks along the edges.
+        let turn = if radius < 0.0 { turn + 0.5 } else { turn };
+        let turn = if turn < 0.0 { turn + 1.0 } else { turn };
+        let sides = f32::from(self.blades);
+        let side = ((turn * sides) as u32).min(u32::from(self.blades) - 1) as f32;
+        let along = turn * sides - side;
+        let edge = corner(side / sides) * (1.0 - along) + corner((side + 1.0) / sides) * along;
+        edge * (radius.abs() * self.aperture_radius)
     }
 }
 

@@ -39,6 +39,7 @@ pub mod foam;
 pub mod foliage;
 #[cfg(feature = "wgpu")]
 pub mod gpu;
+pub mod hdr;
 pub mod heightmap;
 pub mod leaf;
 pub mod material;
@@ -46,6 +47,7 @@ pub mod math;
 pub mod medium;
 pub mod motion;
 mod output;
+pub mod post;
 pub mod qa;
 pub mod refraction;
 pub mod render;
