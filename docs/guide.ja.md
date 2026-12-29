@@ -293,6 +293,14 @@ cargo run --release --example clear_water -- 1280 720 16 ./out/clear
 
 岩と 2 本の杭が、波立つ澄んだ水の下にあり、水は砂の土手へ浅くなっていきます。底には光の模様が映ります。波の形を確かめられるように Clay では水面を不透明な灰色で描き、出力先には水の奥を Clay で描いた `clay_behind.png` も保存します。引数は幅、高さ、サンプル数、出力先（省略可）です。
 
+### 潮だまりに波を打ち込む
+
+```bash
+cargo run --release --example rock_pool -- --width 960 --height 540 --start 0 --frames 8 --fps 3 --diagnostics --out ./out/rock_pool
+```
+
+波が岩の潮だまりの縁に当たってしぶきを上げ、切れ目から流れ込み、引きながら泡、気泡、濡れた岩を残します。すべてを 1 つの `shore::Whitewater` が動かします。泡の起伏としぶきの粒は Beauty と Clay が共有する形状で、泡の白さ、水中の気泡、濡れは Beauty の陰影だけを変えます。このコマンドは 1/3 秒おきの 8 時点について `beauty_NNNN.png`、`clay_NNNN.png`、`qa_NNNN.json` を書き出します。`--diagnostics` を付けると、`particles_NNNN.png`（気泡は青、泡は黄、しぶきは赤）と `wetness_NNNN.png`（乾いた岩は橙、濡れた岩は青）も書き出します。この 2 つは Beauty と Clay の組にも QA にも含まれません。既存のファイルは置き換えますが、出力先がシンボリックリンクか、書き込めないファイルならエラーになります。Unix では、ハードリンクと、所有者やグループが異なるファイルもエラーになります。オプションを省くと 640×360 を 1 フレーム描きます。フレームレートは 60 の約数にしてください。波は数式で与えたもので、流体計算ではありません。
+
 ### 地面に雲を置く
 
 ```bash
@@ -1196,6 +1204,7 @@ $`\mathbf p`$: 画素の中心。$`\mathbf X_{t'}`$: その画素に今写って
 | `examples/open_water.rs` | `WaveField` を `HeightMap` で水平線まで描く例 |
 | `examples/open_sea.rs` | `Sea` を `HeightMap` で水平線まで描く例 |
 | `examples/clear_water.rs` | 波立つ澄んだ水の下の岩と杭を、底の光の模様とともに描く例 |
+| `examples/rock_pool.rs` | 潮だまりに打ち込む波を、しぶき、泡、気泡、濡れた岩とともに描き、診断用の画像も出す例 |
 | `examples/ground_cloud.rs` | 物体のまわりの地面に雲を描く例 |
 | `examples/powder_slope.rs` | 粒の雲を斜面に流して描く例 |
 | `examples/rolling_rocks.rs` | 斜面に岩を転がし、Beauty と Clay を描く例 |
