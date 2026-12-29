@@ -357,7 +357,102 @@ fn the_bits_do_not_depend_on_the_number_of_threads() {
     };
     let one = run(1);
     assert!(one.len() > 300);
-    for threads in [2, 5] {
+    for threads in [4, 11] {
         assert_eq!(run(threads), one, "{threads} threads");
+    }
+}
+
+/// Numbers that look random and are the same on every platform.
+fn numbers(mut state: u64) -> impl FnMut() -> f32 {
+    move || {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut x = state;
+        x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((x ^ (x >> 31)) >> 40) as f32 / (1u64 << 24) as f32
+    }
+}
+
+fn fnv(hash: u64, value: u32) -> u64 {
+    value.to_le_bytes().iter().fold(hash, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+/// Hits of many rays over maps that are large enough for blocks of more than 16 cells, to the
+/// bit. The expected value was recorded with the walk over the blocks of 16 and 4 cells alone.
+#[test]
+fn large_maps_keep_the_bits_of_every_hit() {
+    // A low plain with a few towers, so that most rays pass over large blocks.
+    let towers = |p: Vec2| {
+        let (i, j) = ((p.x / 4.0).floor() as i32, (p.y / 4.0).floor() as i32);
+        if (i * 7 + j * 13).rem_euclid(97) == 0 {
+            9.0
+        } else {
+            0.05 * ((i + j).rem_euclid(5)) as f32
+        }
+    };
+    let maps = [
+        HeightMap::from_fn(Vec2::new(-30.0, -41.0), 0.1, 700, 900, towers).unwrap(),
+        HeightMap::from_fn(Vec2::ZERO, 1.0, 513, 513, towers).unwrap(),
+        HeightMap::from_fn(Vec2::new(5.0, 5.0), 0.25, 1025, 300, towers).unwrap(),
+    ];
+    let sizes = [(69.9, 89.9), (512.0, 512.0), (256.0, 74.75)];
+    let corners = [Vec2::new(-30.0, -41.0), Vec2::ZERO, Vec2::new(5.0, 5.0)];
+    let mut hash = 0xcbf2_9ce4_8422_2325;
+    let mut hits = 0;
+    for (index, map) in maps.iter().enumerate() {
+        let (size, corner) = (Vec2::from(sizes[index]), corners[index]);
+        let mut next = numbers(index as u64);
+        for n in 0..20_000 {
+            let at = corner + Vec2::new(next(), next()) * size;
+            let origin = Vec3::new(at.x, 0.1 + 12.0 * next() * next(), at.y);
+            let slope = if n % 4 == 0 { 0.0 } else { -0.05 * next() };
+            let turn = match n % 5 {
+                0 => Vec2::new(1.0, 1.0),
+                1 => Vec2::new(-1.0, 0.0),
+                _ => Vec2::new(next() - 0.5, next() - 0.5),
+            };
+            let ray = Ray::new(origin, Vec3::new(turn.x, slope * turn.length(), turn.y));
+            let hit = map.intersect(&ray, 0.0, f32::INFINITY, 1);
+            hits += u32::from(hit.is_some());
+            hash = hit.map_or(fnv(hash, u32::MAX), |hit| {
+                [hit.t, hit.normal.x, hit.normal.y, hit.normal.z]
+                    .iter()
+                    .fold(hash, |hash, v| fnv(hash, v.to_bits()))
+            });
+        }
+    }
+    assert_eq!((hits, hash), (27257, 0x9a23_e8e8_50d5_0354), "{hash:#018x}");
+}
+
+/// The last sample can lie past the last cell in f64: a ray straight down there used to miss.
+#[test]
+fn rays_straight_down_onto_the_far_edges_hit() {
+    let down = |map: &HeightMap, x: f32, z: f32| {
+        let ray = Ray::new(Vec3::new(x, 1.0, z), Vec3::NEG_Y);
+        map.intersect(&ray, 0.0, 10.0, 1).map(|hit| hit.t)
+    };
+    // 0.3f32 / 0.1f32 is 3.0000000745 cells in f64, past the last of 3.
+    let x = HeightMap::from_fn(Vec2::ZERO, 0.1, 4, 2, |_| 0.0).unwrap();
+    assert_eq!(down(&x, 0.3, 0.05), Some(1.0));
+    let z = HeightMap::from_fn(Vec2::ZERO, 0.1, 2, 4, |_| 0.0).unwrap();
+    assert_eq!(down(&z, 0.05, 0.3), Some(1.0));
+    assert_eq!(down(&x, 0.3001, 0.05), None);
+    assert_eq!(down(&z, 0.05, 0.3001), None);
+    // Every far edge, wherever f32 puts it.
+    for origin in [0.0, -4.0, 0.7, 1000.3] {
+        for cell in [0.1, 0.25, 0.3, 0.7] {
+            for samples in 2..40 {
+                let corner = Vec2::splat(origin);
+                let map = HeightMap::from_fn(corner, cell, samples, samples, |_| 0.0).unwrap();
+                let edge = origin + (samples - 1) as f32 * cell;
+                let inside = origin + 0.5 * cell;
+                let at = format!("{origin} {cell} {samples}");
+                assert_eq!(down(&map, edge, inside), Some(1.0), "x {at}");
+                assert_eq!(down(&map, inside, edge), Some(1.0), "z {at}");
+                assert_eq!(down(&map, edge, edge), Some(1.0), "corner {at}");
+            }
+        }
     }
 }

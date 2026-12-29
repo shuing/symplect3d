@@ -2,8 +2,11 @@
 //!
 //! A height is not a distance, so [sphere_trace](crate::sdf::sphere_trace) needs a bound of
 //! the steepest slope. [HeightMap::intersect] needs none. It walks the cells under a ray,
-//! skips blocks of 16×16 and 4×4 cells whose largest height lies below the ray and solves
-//! the quadratic of a bilinear cell for the crossing.
+//! skips blocks of cells whose largest height lies below the ray and solves the quadratic of
+//! a bilinear cell for the crossing. The blocks have 16×16 and 4×4 cells, and on larger maps
+//! also 32×32, 64×64 and so on up to half of the shorter side. A ray passes over a large
+//! block only where that leaves it in the same state as a walk over the blocks of 16×16
+//! would, so the larger blocks change no bit of a hit.
 
 use glam::{Vec2, Vec3};
 
@@ -14,8 +17,11 @@ use crate::sdf::Hit;
 /// Largest number of samples of a map.
 const MAX_SAMPLES: usize = 1 << 26;
 
-/// Cells along an edge of the two levels of bounds, coarse first.
+/// Cells along an edge of the two levels of bounds that the walk goes by, coarse first.
 const BLOCKS: [usize; 2] = [16, 4];
+
+/// Largest number of levels of bounds above [BLOCKS]. A map of [MAX_SAMPLES] has 8 at most.
+const MAX_COARSE: usize = 8;
 
 /// Heights over the xz plane on a square grid, bilinear in between.
 ///
@@ -48,6 +54,8 @@ pub struct HeightMap {
     heights: Vec<f32>,
     /// Largest height in every block of [BLOCKS] cells, in rows.
     bounds: [Vec<f32>; 2],
+    /// The same for blocks of 32, 64 and more cells along an edge.
+    coarse: Vec<Vec<f32>>,
     low: f32,
     high: f32,
 }
@@ -103,6 +111,7 @@ impl HeightMap {
             high = if h > high { h } else { high };
         }
         let bounds = BLOCKS.map(|size| block_maxima(&heights, nx, nz, size));
+        let coarse = coarse_maxima(&bounds[0], nx - 1, nz - 1);
         Ok(Self {
             origin,
             cell,
@@ -110,6 +119,7 @@ impl HeightMap {
             nz,
             heights,
             bounds,
+            coarse,
             low,
             high,
         })
@@ -193,22 +203,30 @@ impl HeightMap {
         // Grid units horizontally and m vertically. f64 keeps the root on the surface at
         // large distances, and its basic operations round the same on every platform.
         let cell = f64::from(self.cell);
-        let u0 = (f64::from(ray.origin.x) - f64::from(self.origin.x)) / cell;
-        let v0 = (f64::from(ray.origin.z) - f64::from(self.origin.y)) / cell;
+        let mut u0 = (f64::from(ray.origin.x) - f64::from(self.origin.x)) / cell;
+        let mut v0 = (f64::from(ray.origin.z) - f64::from(self.origin.y)) / cell;
         let du = f64::from(ray.dir.x) / cell;
         let dv = f64::from(ray.dir.z) / cell;
         let (y0, dy) = (f64::from(ray.origin.y), f64::from(ray.dir.y));
 
         let (mut start, mut end) = (f64::from(t_min), f64::from(t_max));
-        for (p, d, last) in [(u0, du, self.nx - 1), (v0, dv, self.nz - 1)] {
-            let last = last as f64;
+        for (p, d, samples, from, x) in [
+            (&mut u0, du, self.nx, self.origin.x, ray.origin.x),
+            (&mut v0, dv, self.nz, self.origin.y, ray.origin.z),
+        ] {
+            let last = (samples - 1) as f64;
             if d == 0.0 {
-                if !(0.0..=last).contains(&p) {
+                // The last sample lies where f32 puts it, which can be past `last` cells in
+                // f64. A ray straight up or down there is still on the map.
+                if *p > last && x <= from + (samples - 1) as f32 * self.cell {
+                    *p = last;
+                }
+                if !(0.0..=last).contains(p) {
                     return None;
                 }
                 continue;
             }
-            let (a, b) = (-p / d, (last - p) / d);
+            let (a, b) = (-*p / d, (last - *p) / d);
             let (near, far) = if a < b { (a, b) } else { (b, a) };
             start = if near > start { near } else { start };
             end = if far < end { far } else { end };
@@ -238,16 +256,6 @@ impl HeightMap {
         let index = |p: f64, last: usize| (p.max(0.0) as usize).min(last - 1);
         let mut i = index(u0 + du * t, self.nx - 1);
         let mut j = index(v0 + dv * t, self.nz - 1);
-        // Where the ray leaves the cells `first..first + size` along one axis.
-        let leave = |p: f64, d: f64, first: usize, size: usize, cells: usize| {
-            if d > 0.0 {
-                ((first + size).min(cells) as f64 - p) / d
-            } else if d < 0.0 {
-                (first as f64 - p) / d
-            } else {
-                f64::INFINITY
-            }
-        };
         // The cell at `t` on the axis that stays inside the block. Never step backwards.
         let along = |p: f64, d: f64, now: usize, first: usize, size: usize, cells: usize| {
             let at = p.max(0.0) as usize;
@@ -259,16 +267,37 @@ impl HeightMap {
                 now
             }
         };
+        let walk = Walk {
+            u0,
+            v0,
+            du,
+            dv,
+            y0,
+            dy,
+            end,
+        };
+        // The block of each level that the ray was last found below, and where.
+        let mut below = [(usize::MAX, 0.0); 2];
+        // The coarse block of each level that the ray did not pass over.
+        let mut failed = [usize::MAX; MAX_COARSE];
         loop {
             let mut size = 1;
             let mut skip = false;
             for (level, &block) in BLOCKS.iter().enumerate() {
                 let (bi, bj) = (i / block, j / block);
                 let width = (self.nx - 1).div_ceil(block);
-                let bound = f64::from(self.bounds[level][bj * width + bi]);
+                let id = bj * width + bi;
+                // A ray that does not rise stays below a bound that it has reached.
+                if below[level].0 == id && t >= below[level].1 {
+                    continue;
+                }
+                let bound = f64::from(self.bounds[level][id]);
                 query();
                 let y = y0 + dy * t;
                 if y <= bound {
+                    if dy <= 0.0 {
+                        below[level] = (id, t);
+                    }
                     continue;
                 }
                 let exit = leave(u0, du, bi * block, block, self.nx - 1)
@@ -286,6 +315,12 @@ impl HeightMap {
                     above = true;
                     i = along(u0 + du * t, du, i, bi * block, block, self.nx - 1);
                     j = along(v0 + dv * t, dv, j, bj * block, block, self.nz - 1);
+                }
+            }
+            if size == BLOCKS[0] {
+                if let Some(landing) = self.leap(&walk, t, (i, j), &mut failed, &mut query) {
+                    (t, i, j) = landing?;
+                    continue;
                 }
             }
             let (first_i, first_j) = (i / size * size, j / size * size);
@@ -335,6 +370,105 @@ impl HeightMap {
         }
     }
 
+    /// Passes over the largest coarse block above which the ray stays. Returns `None` where
+    /// the walk has to go on by itself, `Some(None)` where the ray leaves the map or its
+    /// range, and `Some` of the distance and cell past the block otherwise.
+    ///
+    /// The ray must be above the block of [BLOCKS] cells around the cell `(i, j)` from `t` to
+    /// its far side. The walk would then skip one such block after the other, and this
+    /// returns only where it can tell the state that it would reach.
+    #[inline]
+    fn leap(
+        &self,
+        walk: &Walk,
+        t: f64,
+        (i, j): (usize, usize),
+        failed: &mut [usize; MAX_COARSE],
+        query: &mut impl FnMut(),
+    ) -> Option<Option<(f64, usize, usize)>> {
+        let &Walk {
+            u0,
+            v0,
+            du,
+            dv,
+            y0,
+            dy,
+            end,
+        } = walk;
+        let fine = BLOCKS[0];
+        let (columns, rows) = (self.nx - 1, self.nz - 1);
+        // Where the ray leaves the block of `size` cells around the cell, along each axis.
+        let sides = |size: usize| {
+            (
+                leave(u0, du, i / size * size, size, columns),
+                leave(v0, dv, j / size * size, size, rows),
+            )
+        };
+        let mut found = None;
+        for (level, bounds) in self.coarse.iter().enumerate() {
+            let size = fine << (level + 1);
+            let id = j / size * columns.div_ceil(size) + i / size;
+            if failed[level] == id {
+                break;
+            }
+            query();
+            let bound = f64::from(bounds[id]);
+            let (exit_i, exit_j) = sides(size);
+            let exit = exit_i.min(exit_j).min(end);
+            // The height of the ray is monotone, so it is above the bound all the way.
+            if !(y0 + dy * t > bound && y0 + dy * exit > bound) {
+                failed[level] = id;
+                break;
+            }
+            found = Some((size, exit_i, exit_j, exit));
+        }
+        let (size, exit_i, exit_j, exit) = found?;
+        // Rounding can put a side of the current block behind `t`. The walk then differs.
+        let (near_i, near_j) = sides(fine);
+        if !(near_i > t && near_j > t) {
+            return None;
+        }
+        if exit >= end {
+            return Some(None);
+        }
+        if exit_i == exit_j {
+            return None;
+        }
+        // The first cell past the block, along the axis that leaves it.
+        let past = |now: usize, d: f64, cells: usize| {
+            let first = now / size * size;
+            if d > 0.0 {
+                Some(first + size).filter(|&next| next < cells)
+            } else {
+                first.checked_sub(1)
+            }
+        };
+        // The cell along the other axis, if it is clear of the sides of its blocks.
+        let beside = |p: f64, d: f64, now: usize, cells: usize| {
+            if d == 0.0 {
+                return Some(now);
+            }
+            let at = (p + d * exit).max(0.0) as usize;
+            let first = at / fine * fine;
+            let next = (first + fine).min(cells);
+            let (near, far, onward) = if d > 0.0 {
+                (first, next, at >= now && at < cells)
+            } else {
+                (next, first, at <= now)
+            };
+            let entered = at / fine == now / fine || (near as f64 - p) / d < exit;
+            (onward && at / size == now / size && entered && (far as f64 - p) / d > exit)
+                .then_some(at)
+        };
+        if exit_i < exit_j {
+            let j = beside(v0, dv, j, rows)?;
+            Some(past(i, du, columns).map(|i| (exit, i, j)))
+        } else {
+            let i = beside(u0, du, i, columns)?;
+            Some(past(j, dv, rows).map(|j| (exit, i, j)))
+        }
+    }
+
     /// Cell of a finite point, clamped to the map, and the position inside it.
     #[inline]
     fn locate(&self, xz: Vec2) -> (usize, usize, f32, f32) {
@@ -359,6 +493,29 @@ impl HeightMap {
             self.heights[far],
             self.heights[far + 1],
         ]
+    }
+}
+
+/// A ray in grid units horizontally and m vertically, up to the distance `end`.
+struct Walk {
+    u0: f64,
+    v0: f64,
+    du: f64,
+    dv: f64,
+    y0: f64,
+    dy: f64,
+    end: f64,
+}
+
+/// Where the ray leaves the cells `first..first + size` along one axis.
+#[inline]
+fn leave(p: f64, d: f64, first: usize, size: usize, cells: usize) -> f64 {
+    if d > 0.0 {
+        ((first + size).min(cells) as f64 - p) / d
+    } else if d < 0.0 {
+        (first as f64 - p) / d
+    } else {
+        f64::INFINITY
     }
 }
 
@@ -419,6 +576,32 @@ fn block_maxima(heights: &[f32], nx: usize, nz: usize, size: usize) -> Vec<f32> 
         }
     }
     maxima
+}
+
+/// Largest values of blocks of 32, 64 and more cells along an edge, up to half of the shorter
+/// side, from those of blocks of 16 cells over `columns` by `rows` cells.
+fn coarse_maxima(fine: &[f32], columns: usize, rows: usize) -> Vec<Vec<f32>> {
+    let mut levels: Vec<Vec<f32>> = Vec::new();
+    let mut size = 2 * BLOCKS[0];
+    while size <= columns.min(rows) / 2 && levels.len() < MAX_COARSE {
+        let finer = levels.last().map_or(fine, Vec::as_slice);
+        let (width, height) = (columns.div_ceil(size / 2), rows.div_ceil(size / 2));
+        let mut maxima = Vec::with_capacity(width.div_ceil(2) * height.div_ceil(2));
+        for j in (0..height).step_by(2) {
+            for i in (0..width).step_by(2) {
+                let mut top = f32::MIN;
+                for y in j..(j + 2).min(height) {
+                    for &h in &finer[y * width + i..y * width + (i + 2).min(width)] {
+                        top = if h > top { h } else { top };
+                    }
+                }
+                maxima.push(top);
+            }
+        }
+        levels.push(maxima);
+        size *= 2;
+    }
+    levels
 }
 
 /// The two surfaces of the issue, compared with a reference that shares no code with the map.
@@ -571,6 +754,8 @@ mod tests {
         /// Largest distance in height between a hit and the surface.
         off: f32,
         queries: f64,
+        /// The same for the walk over the blocks of [BLOCKS] alone.
+        walked: f64,
         /// Mean queries of the march of the scaled sphere_trace, without its normals.
         traced: Vec<(u32, f64, f64)>,
     }
@@ -596,11 +781,14 @@ mod tests {
             .collect();
         let hits = rays.iter().filter(|r| r.1.is_some()).count();
         let (mut agree, mut holes, mut false_hits, mut queries) = (0, 0, 0, 0u64);
+        let mut walked = 0u64;
         let mut off = 0.0f32;
         for (ray, exact) in &rays {
             let mut count = 0;
-            map.crossing(ray, 0.0, FAR, || count += 1);
+            let new = map.crossing(ray, 0.0, FAR, || count += 1);
             queries += count;
+            let old = walk_in_turn(&map, ray, 0.0, FAR, || walked += 1);
+            assert_eq!(old.map(f64::to_bits), new.map(f64::to_bits), "{ray:?}");
             let hit = map.intersect(ray, 0.0, FAR, 1);
             if let Some(hit) = hit {
                 let p = hit.position;
@@ -641,6 +829,7 @@ mod tests {
             false_hits,
             off,
             queries: queries as f64 / rays.len() as f64,
+            walked: walked as f64 / rays.len() as f64,
             traced,
         }
     }
@@ -652,6 +841,7 @@ mod tests {
         assert!(m.false_hits * 200 <= m.hits, "{name}: {m:?}");
         // Rounding of t at 280 m, times the slope.
         assert!(m.off < 5e-4, "{name}: {m:?}");
+        assert!(m.queries <= m.walked, "{name}: {m:?}");
         for &(steps, traced, _) in &m.traced {
             assert!(m.queries <= traced, "{name}, {steps} steps: {m:?}");
         }
@@ -681,5 +871,285 @@ mod tests {
         println!("sea: {sea:?}\nrock: {rock:?}");
         accept("sea", &sea, 320 * 180);
         accept("rock", &rock, 320 * 180);
+    }
+
+    /// Numbers that look random and are the same on every platform.
+    fn hashes(mut state: u64) -> impl FnMut() -> f32 {
+        move || {
+            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut x = state;
+            x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            ((x ^ (x >> 31)) >> 40) as f32 / (1u64 << 24) as f32
+        }
+    }
+
+    /// Maps large enough for coarse blocks, with cells and origins that make the sides of
+    /// blocks exact numbers, and with ones that do not.
+    fn large_maps() -> Vec<HeightMap> {
+        let spikes = |p: Vec2| {
+            let h = hashes((u64::from(p.x.to_bits()) << 32) | u64::from(p.y.to_bits()))();
+            if h < 0.0005 {
+                4.0
+            } else {
+                0.0
+            }
+        };
+        vec![
+            HeightMap::from_fn(Vec2::ZERO, 1.0, 513, 385, spikes).unwrap(),
+            HeightMap::from_fn(Vec2::new(-20.0, -31.0), 0.1, 400, 613, spikes).unwrap(),
+            HeightMap::from_fn(Vec2::new(-64.0, -64.0), 0.5, 257, 257, |p| {
+                (0.5 * fbm2(p * 0.08, 4) - 0.2).max(0.0) * 8.0
+            })
+            .unwrap(),
+            HeightMap::from_fn(Vec2::ZERO, 1.0, 260, 260, |p| {
+                // Terraces, so that a level ray can run at the height of a bound.
+                if (p.x as u32 / 48 + p.y as u32 / 80) % 3 == 0 {
+                    2.0
+                } else {
+                    1.0
+                }
+            })
+            .unwrap(),
+        ]
+    }
+
+    /// Rays over `map`, many of them through corners and along the sides of blocks.
+    fn adversarial_rays(map: &HeightMap, seed: u64, count: usize) -> Vec<(Ray, f32, f32)> {
+        let mut next = hashes(seed);
+        let size = Vec2::new((map.nx - 1) as f32, (map.nz - 1) as f32);
+        let top = map.high;
+        (0..count)
+            .map(|n| {
+                // In cells: anywhere, or on a side of a block of 16, 32 or 64 cells.
+                let mut at = Vec2::new(next() * 1.2 - 0.1, next() * 1.2 - 0.1) * size;
+                if n % 3 == 0 {
+                    let block = (16 << (n / 3 % 3)) as f32;
+                    at.x = (at.x / block).round() * block;
+                    if n % 2 == 0 {
+                        at.y = (at.y / block).round() * block;
+                    }
+                }
+                let height = match n % 5 {
+                    0 => top,
+                    1 => top * 0.5,
+                    2 => top + 0.001 * next(),
+                    _ => top * (0.05 + 1.5 * next()),
+                };
+                let slope = match n % 7 {
+                    0 => 0.0,
+                    1 => 0.02 * next(),
+                    2 => -next(),
+                    3 => -2e-6,
+                    _ => -0.03 * next(),
+                };
+                let turn = match n % 8 {
+                    0 => Vec2::new(1.0, 0.0),
+                    1 => Vec2::new(0.0, -1.0),
+                    2 => Vec2::new(1.0, 1.0),
+                    3 => Vec2::new(-1.0, 1.0),
+                    4 => Vec2::new(-2.0, -1.0),
+                    5 => Vec2::ZERO,
+                    _ => Vec2::new(next() - 0.5, next() - 0.5),
+                };
+                let dir = if turn == Vec2::ZERO {
+                    Vec3::new(0.0, -1.0, 0.0)
+                } else {
+                    Vec3::new(turn.x, slope * turn.length(), turn.y)
+                };
+                let xz = map.origin + at * map.cell;
+                let origin = Vec3::new(xz.x, height, xz.y);
+                let t_min = if n % 11 == 0 { next() * 20.0 } else { 0.0 };
+                let t_max = if n % 13 == 0 {
+                    t_min + next() * 200.0
+                } else {
+                    f32::INFINITY
+                };
+                // Unit length or not, as a caller of `intersect` may pass either.
+                let dir = if n % 2 == 0 { dir.normalize() } else { dir };
+                (Ray { origin, dir }, t_min, t_max)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn coarse_blocks_change_no_bit_of_a_crossing() {
+        let mut hits = 0;
+        let (mut before, mut after) = (0, 0);
+        for (index, map) in large_maps().iter().enumerate() {
+            assert!(!map.coarse.is_empty());
+            for (ray, t_min, t_max) in adversarial_rays(map, index as u64, 40_000) {
+                let old = walk_in_turn(map, &ray, t_min, t_max, || before += 1);
+                let new = map.crossing(&ray, t_min, t_max, || after += 1);
+                assert_eq!(
+                    old.map(f64::to_bits),
+                    new.map(f64::to_bits),
+                    "map {index}, {ray:?}, {t_min}..{t_max}"
+                );
+                hits += usize::from(new.is_some());
+            }
+        }
+        assert!(hits > 20_000, "{hits}");
+        assert!(after < before, "{after} {before}");
+    }
+
+    /// The walk over the blocks of [BLOCKS] alone, as it was before the larger blocks. It
+    /// reads every bound anew and takes each block in turn.
+    fn walk_in_turn(
+        map: &HeightMap,
+        ray: &Ray,
+        t_min: f32,
+        t_max: f32,
+        mut query: impl FnMut(),
+    ) -> Option<f64> {
+        if !ray.is_finite()
+            || ray.dir == Vec3::ZERO
+            || !(t_min.is_finite() && t_min >= 0.0 && t_max >= t_min)
+        {
+            return None;
+        }
+        // Grid units horizontally and m vertically. f64 keeps the root on the surface at
+        // large distances, and its basic operations round the same on every platform.
+        let cell = f64::from(map.cell);
+        let u0 = (f64::from(ray.origin.x) - f64::from(map.origin.x)) / cell;
+        let v0 = (f64::from(ray.origin.z) - f64::from(map.origin.y)) / cell;
+        let du = f64::from(ray.dir.x) / cell;
+        let dv = f64::from(ray.dir.z) / cell;
+        let (y0, dy) = (f64::from(ray.origin.y), f64::from(ray.dir.y));
+
+        let (mut start, mut end) = (f64::from(t_min), f64::from(t_max));
+        for (p, d, last) in [(u0, du, map.nx - 1), (v0, dv, map.nz - 1)] {
+            let last = last as f64;
+            if d == 0.0 {
+                if !(0.0..=last).contains(&p) {
+                    return None;
+                }
+                continue;
+            }
+            let (a, b) = (-p / d, (last - p) / d);
+            let (near, far) = if a < b { (a, b) } else { (b, a) };
+            start = if near > start { near } else { start };
+            end = if far < end { far } else { end };
+        }
+        // Past the lowest or highest sample there is nothing left to cross.
+        if dy != 0.0 {
+            let limit = if dy < 0.0 { map.low } else { map.high };
+            let past = (f64::from(limit) + dy.signum() - y0) / dy;
+            end = if past < end { past } else { end };
+        } else if y0 > f64::from(map.high) || y0 < f64::from(map.low) {
+            return None;
+        }
+        if !(start <= end && end.is_finite()) {
+            return None;
+        }
+
+        let mut t = start;
+        let mut above = false;
+        let high = f64::from(map.high);
+        if dy < 0.0 && y0 + dy * t > high {
+            t = (high - y0) / dy;
+            if t > end {
+                return None;
+            }
+            above = true;
+        }
+        let index = |p: f64, last: usize| (p.max(0.0) as usize).min(last - 1);
+        let mut i = index(u0 + du * t, map.nx - 1);
+        let mut j = index(v0 + dv * t, map.nz - 1);
+        // Where the ray leaves the cells `first..first + size` along one axis.
+        let leave = |p: f64, d: f64, first: usize, size: usize, cells: usize| {
+            if d > 0.0 {
+                ((first + size).min(cells) as f64 - p) / d
+            } else if d < 0.0 {
+                (first as f64 - p) / d
+            } else {
+                f64::INFINITY
+            }
+        };
+        // The cell at `t` on the axis that stays inside the block. Never step backwards.
+        let along = |p: f64, d: f64, now: usize, first: usize, size: usize, cells: usize| {
+            let at = p.max(0.0) as usize;
+            if d > 0.0 {
+                at.clamp(now, (first + size).min(cells) - 1)
+            } else if d < 0.0 {
+                at.clamp(first, now)
+            } else {
+                now
+            }
+        };
+        loop {
+            let mut size = 1;
+            let mut skip = false;
+            for (level, &block) in BLOCKS.iter().enumerate() {
+                let (bi, bj) = (i / block, j / block);
+                let width = (map.nx - 1).div_ceil(block);
+                let bound = f64::from(map.bounds[level][bj * width + bi]);
+                query();
+                let y = y0 + dy * t;
+                if y <= bound {
+                    continue;
+                }
+                let exit = leave(u0, du, bi * block, block, map.nx - 1)
+                    .min(leave(v0, dv, bj * block, block, map.nz - 1))
+                    .min(end);
+                if y0 + dy * exit > bound {
+                    (size, skip) = (block, true);
+                    above = true;
+                    break;
+                }
+                // The ray sinks to the bound inside the block. Look closer from there.
+                let sunk = (bound - y0) / dy;
+                if sunk > t {
+                    t = sunk;
+                    above = true;
+                    i = along(u0 + du * t, du, i, bi * block, block, map.nx - 1);
+                    j = along(v0 + dv * t, dv, j, bj * block, block, map.nz - 1);
+                }
+            }
+            let (first_i, first_j) = (i / size * size, j / size * size);
+            let exit_i = leave(u0, du, first_i, size, map.nx - 1);
+            let exit_j = leave(v0, dv, first_j, size, map.nz - 1);
+            let exit = exit_i.min(exit_j).min(end).max(t);
+
+            if !skip {
+                query();
+                let [h00, h10, h01, h11] = map.corners(i, j).map(f64::from);
+                let (b, c, d) = (h10 - h00, h01 - h00, h11 - h10 - h01 + h00);
+                let (fu, fv) = (u0 + du * t - i as f64, v0 + dv * t - j as f64);
+                // Height of the ray over the patch at `t + s` is (qa s + qb) s + qc.
+                let qa = -d * du * dv;
+                let qb = dy - (b * du + c * dv + d * (fu * dv + fv * du));
+                let qc = y0 + dy * t - (h00 + b * fu + c * fv + d * fu * fv);
+                if let Some(s) = first_descent(qa, qb, qc, exit - t, &mut above) {
+                    return Some(t + s);
+                }
+            }
+
+            if exit >= end {
+                return None;
+            }
+            t = exit;
+            if exit_i <= exit_j {
+                if du > 0.0 {
+                    i = first_i + size;
+                    if i >= map.nx - 1 {
+                        return None;
+                    }
+                } else {
+                    i = first_i.checked_sub(1)?;
+                }
+                j = along(v0 + dv * t, dv, j, first_j, size, map.nz - 1);
+            } else {
+                if dv > 0.0 {
+                    j = first_j + size;
+                    if j >= map.nz - 1 {
+                        return None;
+                    }
+                } else {
+                    j = first_j.checked_sub(1)?;
+                }
+                i = along(u0 + du * t, du, i, first_i, size, map.nx - 1);
+            }
+        }
     }
 }
