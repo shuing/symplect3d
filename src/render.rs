@@ -625,6 +625,18 @@ fn moment_order(samples: u32, stops_early: bool) -> impl Iterator<Item = u32> {
         .filter(move |&s| s < samples)
 }
 
+/// What [Scene::background_position_at] found, in world coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BackgroundTarget {
+    /// A point. It is visible if the ray to it shows the surface ID of the pixel at its
+    /// distance, or meets nothing for a pixel without a surface.
+    Point(Vec3),
+    /// A direction toward something infinitely far away, such as the sky. It moves only as
+    /// the camera turns. It is visible if the ray along it meets nothing. Its length does
+    /// not matter.
+    Direction(Vec3),
+}
+
 /// Trait implemented by every procedural 3D scene in symplect3d.
 ///
 /// The split between `trace_primary` and `shade_pair` enforces
@@ -667,6 +679,8 @@ pub trait Scene: Send + Sync {
 
     /// Position at the time `to` of the surface point that `hit` shows at the time `from`,
     /// in world coordinates and seconds. [crate::motion::try_render_motion] uses it.
+    /// With [crate::motion::MotionOptions::backward], `to` is also earlier than `from`, here
+    /// and in [Self::background_position_at].
     ///
     /// `None` means that the scene cannot tell, for example for foam or ripples on water,
     /// which have no fixed surface point. A scene that cuts to other content between the
@@ -674,6 +688,27 @@ pub trait Scene: Send + Sync {
     /// on the arguments and on the scene, and a result that is not finite is an error.
     fn position_at(&self, hit: &Hit, from: f32, to: f32) -> Option<Vec3> {
         let _ = (hit, from, to);
+        None
+    }
+
+    /// Where the frame at the time `to` shows what `ray` sees at the time `from`, for what
+    /// [Self::position_at] cannot follow: a ray that misses, or a hit without a fixed
+    /// surface point. `ray` is the ray through the center of a pixel and `hit` what it
+    /// meets.
+    ///
+    /// Only [crate::motion::try_render_motion_with] with
+    /// [crate::motion::MotionOptions::background] calls it, and only where
+    /// [Self::position_at] gave nothing. Unlike that method, it may approximate. `None`,
+    /// as by default, leaves the motion unknown. The result must depend only on the
+    /// arguments and on the scene, and a result that is not finite is an error.
+    fn background_position_at(
+        &self,
+        ray: &Ray,
+        hit: Option<&Hit>,
+        from: f32,
+        to: f32,
+    ) -> Option<BackgroundTarget> {
+        let _ = (ray, hit, from, to);
         None
     }
 

@@ -495,8 +495,8 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 | --- | --- | --- |
 | `info` | `--json` | Version, backend, worker count, CUDA status and, with the feature `wgpu`, GPU adapters. The JSON adds the build, CPU and memory |
 | `list-scenes` | — | Scene names and descriptions |
-| `render` | `--scene`, `--pass`, `--width`, `--height`, `--region`, `--frame`, `--frames`, `--fps`, `--samples`, `--shutter`, `--out`, `--qa-json`, `--motion`, `--threads`, `--progress` | PNG frames, optional reports and motion |
-| `audio` | `--scene`, `--duration`, `--out` | 48 kHz / 24-bit / stereo WAV |
+| `render` | `--scene`, `--pass`, `--width`, `--height`, `--region`, `--frame`, `--frames`, `--fps`, `--samples`, `--shutter`, `--out`, `--qa-json`, `--motion`, `--motion-background`, `--motion-backward`, `--motion-masks`, `--threads`, `--progress` | PNG frames, optional reports and motion |
+| `audio` | `--scene`, `--duration`, `--profile`, `--out` | 48 kHz / 24-bit / stereo WAV |
 | `benchmark` | `--width`, `--height`, `--runs`, `--threads`, `--estimate`, `--json` | Render times on this computer and an estimate for a planned frame |
 | `autotune` | `--width`, `--height`, `--runs`, `--json` | A recommended number of threads; no setting is changed |
 
@@ -504,7 +504,9 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 - Dimensions, frame count, fps and samples must be positive integers. Limits are 32,768 per side, 67,108,864 pixels per frame and 16,777,216 samples per pixel. Frame indices start at 0 and must fit `u32`.
 - `--region X,Y,W,H` renders only that part of the frame. Its pixels have the bits that they have in the whole frame, and the report and `geometry_hash` describe the region.
 - `--shutter` takes degrees that divide 360, such as 180 for half a frame. Every sample of a pixel then sees its own moment. With 1 sample there is no blur. A moving shape appears as up to as many sharp copies as there are samples, the camera stands still, and all moments are prepared at once.
-- `--motion <path.flo>` writes the motion of each pixel to the next frame as a Middlebury `.flo` file, with `_mask.png` (0 unknown, 64 outside, 128 hidden, 255 visible) and `_ids.png` (surface IDs). With several frames, each name gains its frame number. Water and sky have no motion.
+- `--motion <path.flo>` writes the motion of each pixel to the next frame as a Middlebury `.flo` file, with `_mask.png` (0 unknown, 64 outside, 128 hidden, 255 visible) and `_ids.png` (surface IDs). With several frames, each name gains its frame number. Water and sky have no motion unless `--motion-background` is given.
+- Three options add to `--motion` and leave its files as they are, except that `--motion-background` fills in pixels that were unknown. `--motion-background` gives motion to the sky, the clouds and the water. It is an approximation: a cloud moves as one point at its mean depth, and water drifts with its ripples while the waves lift it. `--motion-backward` adds `_back.flo` and `_back_mask.png`, the motion to the previous frame, all unknown for frame 0. `--motion-masks` adds `_validity.png`, and with the backward motion `_back_validity.png`: 255 safe to warp, 192 at an edge of an object in either frame, 128 occluded, 64 outside, 0 unknown. To compare a warped picture, keep only the pixels with 255.
+- `--profile` is `legacy` (default), the sound of v0.3.0, or `balanced`. The legacy sound has most of its energy below 200 Hz, which small speakers cannot play. `balanced` rolls the rumble off and adds a rush and a hiss that follow the gusts and the waves. In 30 s clips, the share of the energy below 200 Hz falls from 81% to 31% for the wind and from 88% to 16% for the surf.
 - `--duration` must be positive and finite, round to at least one stereo sample frame and fit a 32-bit RIFF file. Use `--help` for defaults or `--version` for the release number.
 - `--threads` sets the worker threads of `render`; the files do not depend on it. `--progress` prints one line of JSON on stderr after each frame. Every command accepts `--errors json` after its name, which prints an error as one line of JSON on stderr with a stable code.
 - Exit codes are `0` for success, `1` for a rendering, QA or I/O failure and `2` for invalid arguments. Closing stdout early, for example with `| head`, does not stop a render.
@@ -1081,7 +1083,9 @@ $`\mathbf p`$: center of a pixel. $`\mathbf X_{t'}`$: position at the next frame
 
 [`Pass::trace`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/motion.rs#L244-L316), [`Scene::position_at`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/render.rs#L517-L520), [`temporal_difference`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/scripts/qa_diagnostics.py#L166-L186) · [`src/motion.rs`](../src/motion.rs), [`scripts/qa_diagnostics.py`](../scripts/qa_diagnostics.py)
 
-Not modeled: motion of water, sky, shadows, reflections, clouds and dither.
+`--motion-background` adds approximate motion for water, sky and clouds. `--motion-backward` gives the same to the previous frame. `--motion-masks` marks the pixels where $`E`$ is meaningful: a pixel at an edge mixes foreground and background, and a hidden one has nothing to compare with. These options follow findings that @kininarunote34 (きになるノート LAB) reported from a verification on Linux.
+
+Not modeled: motion of shadows, reflections, foam and dither.
 
 ## 5. Architecture & Core Invariants (AI Agent Contract)
 

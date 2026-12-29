@@ -4,8 +4,14 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+The default output of `render`, `render --motion` and `audio` has the same bytes as in v0.3.0. The additions below follow findings that @kininarunote34 (きになるノート LAB) reported from a verification on Linux.
+
 ### Added
 
+- `render --motion-background` gives motion to the sky, the clouds and the water, which `--motion` leaves unknown. This is an approximation. At 640×360 the unknown share falls from about 94% to 0% for the sunset scene and from about 47–52% to 0% for the shore.
+- `render --motion-backward` writes the motion to the previous frame, and `render --motion-masks` writes a validity mask that leaves out occluded pixels and pixels at the edges of objects.
+- `audio --profile balanced` moves energy above 200 Hz. In 30 s clips, the share below 200 Hz falls from 81% to 31% for the wind and from 88% to 16% for the surf.
+- Library: `try_render_motion_with` with `MotionOptions`, `Scene::background_position_at` and `synthesize_wav_with` with `AudioProfile`.
 - An example that computes a collision of two rigid blocks once and then draws any step from its own file, in any order and with the same bits (`examples/impact_take.rs`). Its files have a version, size limits and a CRC32, and a refused step or snapshot leaves the last valid file in place. They hold what a frame shows and not the full state of the solver, so a simulation cannot go on from one. The format is private to the example, and the files of `saved_states` are unchanged. Baking and replay are inspired by Physika by voyager-so, without its code (see `THIRD_PARTY_NOTICES.md`).
 - A prompt recipe in three languages for a 15-second close-up of a slug on a rainy wooden deck (`prompts/recipes*.md`).
 - Whitewater at rocks. `shore::Whitewater` follows a bounded number of bubbles, foam and spray where water runs against a rock, and how wet the rock is, with the same bits at any thread count. The water comes from the caller, for example from `sea::Sea`. The tracers are for the picture and measure no volume. No built-in scene uses it yet.

@@ -13,9 +13,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use symplect3d::audio::{audio_frame_count, synthesize_wav};
+use symplect3d::audio::{audio_frame_count, synthesize_wav_with, AudioProfile};
 use symplect3d::backend::{ComputeBackend, CpuRayonBackend};
-use symplect3d::motion::{try_render_motion, MotionField};
+use symplect3d::motion::{try_render_motion_with, MotionOptions, MotionOutput};
 use symplect3d::qa::QaReport;
 use symplect3d::render::{
     try_compose_split, try_render_with, DualRenderOutput, EncodedPng, Region, RenderConfig,
@@ -69,6 +69,14 @@ RENDER OPTIONS:
   --motion <path.flo>  Exact motion of each pixel to the next frame (motion_NNNN.flo for
                        multiple frames), plus NAME_mask.png (255 visible, 128 hidden,
                        64 leaves the picture, 0 unknown) and NAME_ids.png (surface IDs)
+  --motion-background  With --motion, also give motion to the sky, clouds and water. An
+                       approximation: clouds move at their mean depth, water drifts
+                       with its ripples. Without it, their pixels are unknown
+  --motion-backward    With --motion, also NAME_back.flo and NAME_back_mask.png: motion to
+                       the previous frame, all unknown for frame 0
+  --motion-masks       With --motion, also NAME_validity.png (and NAME_back_validity.png):
+                       255 safe to warp, 192 at an edge of an object in either frame,
+                       128 occluded, 64 outside, 0 unknown
   --threads <n>        Worker threads (1..=4096, default RAYON_NUM_THREADS, or else one per CPU
                        that the system or a container allows). The files do not depend on it
   --progress           One line of JSON on stderr after each frame, with the time left
@@ -76,6 +84,8 @@ RENDER OPTIONS:
 AUDIO OPTIONS:
   --scene <name>       Same presets and default as render
   --duration <sec>     Positive finite duration in seconds (default 5.0)
+  --profile <name>     legacy (default, the sound of v0.3.0) | balanced, which moves energy
+                       above 200 Hz, where small speakers can play it
   --out <path.wav>     48 kHz 24-bit stereo WAV (default ./out/ambience.wav)
 
 BENCHMARK AND AUTOTUNE OPTIONS:
@@ -204,13 +214,17 @@ fn run(args: Vec<OsString>) -> io::Result<()> {
     let Some(command) = args.next() else {
         return print_usage();
     };
-    // Whether the only option without a value is there. All others come in pairs.
-    let mut switch = false;
+    // The options without a value that are there. All others come in pairs.
+    let mut switches = Vec::new();
     let mut options = Vec::new();
     while let Some(flag) = args.next() {
         match (command, flag) {
             (_, "--help" | "-h") => return print_usage(),
-            ("info", "--json") | ("render", "--progress") => switch = true,
+            ("info", "--json")
+            | (
+                "render",
+                "--progress" | "--motion-background" | "--motion-backward" | "--motion-masks",
+            ) => switches.push(flag),
             // Only `main` needs it.
             (_, "--errors") => match args.next() {
                 Some("json") => {}
@@ -223,6 +237,7 @@ fn run(args: Vec<OsString>) -> io::Result<()> {
         }
     }
     let options = options.as_slice();
+    let switch = !switches.is_empty();
     match command {
         "-h" | "--help" | "help" => print_usage()?,
         "-V" | "--version" => print_line(format_args!("symplect3d {}", env!("CARGO_PKG_VERSION")))?,
@@ -253,7 +268,7 @@ fn run(args: Vec<OsString>) -> io::Result<()> {
             }
         }
         "info" | "list-scenes" => return Err(invalid(format!("{command} takes no options"))),
-        "render" => cmd_render(options, switch)?,
+        "render" => cmd_render(options, &switches)?,
         "audio" => cmd_audio(options)?,
         "benchmark" | "autotune" => cmd_measure(command, options)?,
         other => return Err(invalid(format!("unknown subcommand {other:?}, try --help"))),
@@ -349,12 +364,39 @@ fn report_path(path: &Path, frame: u32, frames: u32) -> PathBuf {
     path.with_file_name(format!("{stem}_{frame:04}.{ext}"))
 }
 
-/// The flow, the visibility mask and the surface IDs of one frame.
-fn motion_paths(path: &Path, frame: u32, frames: u32) -> [PathBuf; 3] {
-    let flow = report_path(path, frame, frames);
-    let stem = flow.file_stem().unwrap_or_default().to_string_lossy();
-    let [mask, ids] = ["mask", "ids"].map(|kind| flow.with_file_name(format!("{stem}_{kind}.png")));
-    [flow, mask, ids]
+/// The motion files of one frame.
+struct MotionPaths {
+    /// The flow to the next frame, its visibility mask and the surface IDs.
+    forward: [PathBuf; 3],
+    /// The flow to the previous frame and its visibility mask.
+    backward: Option<[PathBuf; 2]>,
+    validity: Option<PathBuf>,
+    backward_validity: Option<PathBuf>,
+}
+
+impl MotionPaths {
+    fn new(path: &Path, frame: u32, frames: u32, options: MotionOptions) -> Self {
+        let flow = report_path(path, frame, frames);
+        let stem = flow.file_stem().unwrap_or_default().to_string_lossy();
+        let file = |end: &str| flow.with_file_name(format!("{stem}_{end}"));
+        Self {
+            backward: options
+                .backward
+                .then(|| [file("back.flo"), file("back_mask.png")]),
+            validity: options.validity.then(|| file("validity.png")),
+            backward_validity: (options.validity && options.backward)
+                .then(|| file("back_validity.png")),
+            forward: [flow.clone(), file("mask.png"), file("ids.png")],
+        }
+    }
+
+    fn all(self) -> impl Iterator<Item = PathBuf> {
+        self.forward
+            .into_iter()
+            .chain(self.backward.into_iter().flatten())
+            .chain(self.validity)
+            .chain(self.backward_validity)
+    }
 }
 
 /// Identifies an existing file or directory.
@@ -516,7 +558,14 @@ fn start_threads(threads: Option<usize>) -> io::Result<()> {
     })
 }
 
-fn cmd_render(args: &[&str], progress: bool) -> io::Result<()> {
+fn cmd_render(args: &[&str], switches: &[&str]) -> io::Result<()> {
+    let has = |flag| switches.contains(&flag);
+    let progress = has("--progress");
+    let motion_options = MotionOptions {
+        background: has("--motion-background"),
+        backward: has("--motion-backward"),
+        validity: has("--motion-masks"),
+    };
     let mut scene_id = BuiltinScene::SunsetPoleClouds;
     let mut pass = RenderPass::Both;
     let mut cfg = RenderConfig {
@@ -597,6 +646,11 @@ fn cmd_render(args: &[&str], progress: bool) -> io::Result<()> {
         }
         create_parent(path)?;
     }
+    if motion.is_none() && motion_options != MotionOptions::default() {
+        return Err(invalid(
+            "--motion-background, --motion-backward and --motion-masks need --motion",
+        ));
+    }
     if let Some(path) = motion {
         let flo = path
             .extension()
@@ -623,9 +677,9 @@ fn cmd_render(args: &[&str], progress: bool) -> io::Result<()> {
     let checked = last.min(cfg.frame.saturating_add(CHECKED_FRAMES - 1));
     require_separate_files((cfg.frame..=checked).flat_map(|frame| {
         let images = image_names.iter().map(move |name| image_path(name, frame));
-        let motion = motion.map(|path| motion_paths(path, frame, frames));
+        let motion = motion.map(|path| MotionPaths::new(path, frame, frames, motion_options));
         images
-            .chain(motion.into_iter().flatten())
+            .chain(motion.into_iter().flat_map(MotionPaths::all))
             .chain(qa_json.map(|path| report_path(path, frame, frames)))
     }))?;
     start_threads(threads)?;
@@ -667,9 +721,15 @@ fn cmd_render(args: &[&str], progress: bool) -> io::Result<()> {
             images,
             motion: match motion {
                 Some(path) => Some((
-                    try_render_motion(scene.as_ref(), &backend, cfg, options.region)
-                        .map_err(|e| context(e, format_args!("frame {frame:04}: cannot render")))?,
-                    motion_paths(path, frame, frames),
+                    try_render_motion_with(
+                        scene.as_ref(),
+                        &backend,
+                        cfg,
+                        options.region,
+                        motion_options,
+                    )
+                    .map_err(|e| context(e, format_args!("frame {frame:04}: cannot render")))?,
+                    MotionPaths::new(path, frame, frames, motion_options),
                 )),
                 None => None,
             },
@@ -730,7 +790,7 @@ struct Frame<'a> {
     index: u32,
     out: &'a DualRenderOutput,
     images: Vec<(Source, PathBuf)>,
-    motion: Option<(MotionField, [PathBuf; 3])>,
+    motion: Option<(MotionOutput, MotionPaths)>,
     report: Option<PathBuf>,
 }
 
@@ -778,12 +838,25 @@ fn publish_frame(
         let png = png.expect("the backend runs every job");
         write_frame_output(written, index, path, |path| png?.save(path))?;
     }
-    if let Some((motion, [flow, mask, ids])) = &frame.motion {
-        write_frame_output(written, index, flow, |path| motion.save_flo(path))?;
-        write_frame_output(written, index, mask, |path| {
-            motion.save_visibility_png(path)
-        })?;
-        write_frame_output(written, index, ids, |path| motion.save_surface_id_png(path))?;
+    if let Some((motion, paths)) = &frame.motion {
+        let [flow, mask, ids] = &paths.forward;
+        let field = &motion.forward;
+        write_frame_output(written, index, flow, |path| field.save_flo(path))?;
+        write_frame_output(written, index, mask, |path| field.save_visibility_png(path))?;
+        write_frame_output(written, index, ids, |path| field.save_surface_id_png(path))?;
+        if let (Some(field), Some([flow, mask])) = (&motion.backward, &paths.backward) {
+            write_frame_output(written, index, flow, |path| field.save_flo(path))?;
+            write_frame_output(written, index, mask, |path| field.save_visibility_png(path))?;
+        }
+        let masks = [
+            (&motion.forward_validity, &paths.validity),
+            (&motion.backward_validity, &paths.backward_validity),
+        ];
+        for (mask, path) in masks {
+            if let (Some(mask), Some(path)) = (mask, path) {
+                write_frame_output(written, index, path, |path| mask.save_png(path))?;
+            }
+        }
     }
     // A successful report must only be published after all requested files flush.
     if let Some(path) = &frame.report {
@@ -806,6 +879,7 @@ fn qa_failure(qa: &QaReport, report: Option<&Path>) -> io::Error {
 fn cmd_audio(args: &[&str]) -> io::Result<()> {
     let mut scene = BuiltinScene::SunsetPoleClouds;
     let mut duration = 5.0;
+    let mut profile = AudioProfile::Legacy;
     let mut path = Path::new("out/ambience.wav");
     for pair in option_values(args) {
         let (flag, val) = pair?;
@@ -813,13 +887,20 @@ fn cmd_audio(args: &[&str]) -> io::Result<()> {
             "--scene" => scene = parse_scene(val)?,
             "--duration" => duration = val.parse().map_err(|_| invalid("invalid --duration"))?,
             "--out" => path = Path::new(val),
+            "--profile" => {
+                profile = match val {
+                    "legacy" => AudioProfile::Legacy,
+                    "balanced" => AudioProfile::Balanced,
+                    _ => return Err(invalid(format!("unknown --profile {val:?}"))),
+                }
+            }
             _ => return Err(invalid(format!("unknown audio option {flag:?}"))),
         }
     }
     audio_frame_count(duration)?;
     create_parent(path)?;
     let t0 = Instant::now();
-    let metrics = synthesize_wav(scene.ambience(), duration, path)
+    let metrics = synthesize_wav_with(scene.ambience(), profile, duration, path)
         .map_err(|e| name_file(e, "write", path))?;
     print_line(format_args!(
         "Synthesized {} ({duration:.2}s, {} Hz, {}-bit {}ch) in {:.1} ms | RMS={:.2} dBFS | Peak={:.2} dBFS -> {}",

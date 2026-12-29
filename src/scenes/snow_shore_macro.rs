@@ -13,7 +13,7 @@ use crate::camera::Camera;
 use crate::field::{WaveField, WaveFrame};
 use crate::material::{snow_material, wet_sand_material, LightingRig, Material};
 use crate::math::{any, lerp, portable::exp, sin4, smoothstep, Fbm2Batch, Fbm2Table, Ray};
-use crate::render::{RenderConfig, Scene, SceneFrame};
+use crate::render::{BackgroundTarget, RenderConfig, Scene, SceneFrame};
 use crate::sdf::{
     lanes_of, smooth_union4, soft_shadow, sphere_trace_batch, Hit, SdfBatch, SdfLanes, SdfSample,
 };
@@ -22,6 +22,10 @@ const SURF_SNOW: u16 = 10;
 const SURF_WET_SAND: u16 = 11;
 const SURF_ROCK: u16 = 12;
 const SURF_WATER: u16 = 13;
+/// How fast the ripples of the water drift along [WaveField::direction] in m/s:
+/// [WaveField::at_time] moves their noise by 0.6 per second, in coordinates of which
+/// [WaveFrame::ripple_coord] has 1.4 per metre.
+const RIPPLE_DRIFT: f32 = 0.6 / 1.4;
 
 /// Width of the smooth transition between the boulders and the ground.
 const BLEND: f32 = 0.18;
@@ -466,6 +470,27 @@ impl Scene for SnowShoreMacroScene {
 
     fn shade_clay(&self, ray: &Ray, hit: Option<&Hit>, time_sec: f32) -> f32 {
         self.frame(time_sec).shade_clay(ray, hit)
+    }
+
+    /// The sky moves only as the camera turns. A point of the water drifts with the
+    /// ripples, which carry most of its visible detail, and rises or falls with the
+    /// waves. Swell, foam and reflections move at other speeds.
+    fn background_position_at(
+        &self,
+        ray: &Ray,
+        hit: Option<&Hit>,
+        from: f32,
+        to: f32,
+    ) -> Option<BackgroundTarget> {
+        let Some(hit) = hit else {
+            return Some(BackgroundTarget::Direction(ray.dir));
+        };
+        (hit.surface_id == SURF_WATER).then(|| {
+            let xz = Vec2::new(hit.position.x, hit.position.z);
+            let drift = self.waves.direction.normalize_or_zero() * (RIPPLE_DRIFT * (to - from));
+            let rise = self.waves.height(xz + drift, to) - self.waves.height(xz, from);
+            BackgroundTarget::Point(hit.position + Vec3::new(drift.x, rise, drift.y))
+        })
     }
 
     /// Snow, sand and boulders stand still. Water has ripples and foam but no fixed points.
@@ -1222,5 +1247,35 @@ mod tests {
         let foot = frame.trace_primary(&down(-2.62, 5.2)).unwrap();
         let (_, ao) = frame.visibility(Some(&foot));
         assert!(ao < 0.9, "{} {ao}", foot.position);
+    }
+
+    #[test]
+    fn water_drifts_with_its_ripples_and_the_sky_keeps_its_direction() {
+        let scene = SnowShoreMacroScene::default();
+        let ray = Ray::new(Vec3::new(0.0, 2.0, 0.0), Vec3::new(0.3, -0.4, 1.0));
+        let (from, to) = (1.0, 1.5);
+        let hit = |surface_id| Hit {
+            t: 3.0,
+            position: Vec3::new(-2.0, scene.waves.height(Vec2::new(-2.0, 6.0), from), 6.0),
+            normal: Vec3::Y,
+            surface_id,
+        };
+        let target = scene.background_position_at(&ray, Some(&hit(SURF_WATER)), from, to);
+        let Some(BackgroundTarget::Point(moved)) = target else {
+            panic!("{target:?}");
+        };
+        let ripples =
+            |p: Vec3, t| Vec2::from_array(scene.waves.at_time(t).ripple_coord([p.x, p.z]));
+        let start = hit(SURF_WATER).position;
+        assert!(ripples(moved, to).distance(ripples(start, from)) < 1e-5);
+        assert!(start.distance(moved) > 0.1);
+        let surface = scene.waves.height(Vec2::new(moved.x, moved.z), to);
+        assert!((moved.y - surface).abs() < 1e-5);
+        assert_eq!(
+            scene.background_position_at(&ray, None, from, to),
+            Some(BackgroundTarget::Direction(ray.dir))
+        );
+        let snow = scene.background_position_at(&ray, Some(&hit(SURF_SNOW)), from, to);
+        assert_eq!(snow, None);
     }
 }

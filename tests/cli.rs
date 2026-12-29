@@ -803,3 +803,98 @@ fn invalid_motion_requests_write_nothing() {
         assert_eq!(fs::read_dir(path).unwrap().count(), 0);
     }
 }
+
+#[test]
+fn motion_options_add_files_and_keep_the_others() {
+    let dir = Scratch::new();
+    let render = |out: &str, more: &[&str]| {
+        let flow = format!("{out}/motion.flo");
+        let mut args = vec![
+            "render", "--scene", "shore", "--width", "64", "--height", "36", "--frames", "2",
+            "--out", out, "--motion", &flow,
+        ];
+        args.extend_from_slice(more);
+        dir.run(&args, 0);
+    };
+    render("plain", &[]);
+    render("more", &["--motion-backward", "--motion-masks"]);
+    render(
+        "all",
+        &["--motion-masks", "--motion-background", "--motion-backward"],
+    );
+    let count = |out: &str| fs::read_dir(dir.0.join(out)).unwrap().count();
+    // Beauty, Clay and three motion files per frame, then the backward flow with its mask
+    // and two validity masks.
+    assert_eq!(count("plain"), 2 * 5);
+    assert_eq!(count("more"), 2 * 9);
+    assert_eq!(count("all"), 2 * 9);
+    for frame in ["0000", "0001"] {
+        for kind in [".flo", "_mask.png", "_ids.png"] {
+            let name = format!("motion_{frame}{kind}");
+            let plain = dir.read(&format!("plain/{name}"));
+            assert_eq!(plain, dir.read(&format!("more/{name}")), "{name}");
+        }
+        let back = dir.read(&format!("all/motion_{frame}_back.flo"));
+        assert_eq!(back.len(), 12 + 64 * 36 * 8);
+        for kind in ["back_mask", "validity", "back_validity"] {
+            let png = dir.read(&format!("all/motion_{frame}_{kind}.png"));
+            assert!(png.starts_with(b"\x89PNG"));
+        }
+        let name = format!("motion_{frame}.flo");
+        assert_ne!(
+            dir.read(&format!("plain/{name}")),
+            dir.read(&format!("all/{name}"))
+        );
+    }
+}
+
+#[test]
+fn motion_options_without_motion_or_over_a_report_write_nothing() {
+    let dir = Scratch::new();
+    for args in [
+        "render --motion-background",
+        "render --motion-backward",
+        "render --motion-masks",
+        "render --motion a.flo --motion-backward --qa-json a_back.flo",
+        "render --motion a.flo --motion-masks --qa-json a_validity.png",
+        "audio --motion-masks",
+    ] {
+        dir.run(&args.split(' ').collect::<Vec<_>>(), 2);
+    }
+    // As above, the output directory may exist but holds nothing.
+    for entry in fs::read_dir(&dir.0).unwrap() {
+        let path = entry.unwrap().path();
+        assert!(path.is_dir(), "{path:?}");
+        assert_eq!(fs::read_dir(path).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn the_audio_profile_is_legacy_unless_asked() {
+    let dir = Scratch::new();
+    let audio = |out: &str, more: &[&str]| {
+        let mut args = vec![
+            "audio",
+            "--scene",
+            "shore",
+            "--duration",
+            "0.5",
+            "--out",
+            out,
+        ];
+        args.extend_from_slice(more);
+        dir.run(&args, 0);
+        dir.read(out)
+    };
+    let default = audio("default.wav", &[]);
+    assert_eq!(default, audio("legacy.wav", &["--profile", "legacy"]));
+    let balanced = audio("balanced.wav", &["--profile", "balanced"]);
+    assert_eq!(balanced.len(), default.len());
+    assert_ne!(balanced, default);
+    for more in [&["--profile", "flat"][..], &["--profile"]] {
+        let mut args = vec!["audio", "--out", "none.wav"];
+        args.extend_from_slice(more);
+        dir.run(&args, 2);
+    }
+    assert!(!dir.0.join("none.wav").exists());
+}

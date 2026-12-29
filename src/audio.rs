@@ -3,6 +3,10 @@
 //! Generates 100% procedural wind gusts and shoreline surf ambience with zero external
 //! audio samples, exporting 24-bit PCM RIFF/WAVE files. [ring] turns the blows of a
 //! simulation into the sound of the bodies they strike, and [save_wav] exports any samples.
+//!
+//! [AudioProfile::Balanced] moves energy of the ambience above 200 Hz, where small speakers
+//! and phones can play it. It follows a finding that @kininarunote34 (きになるノート LAB)
+//! reported from a verification on Linux.
 
 use std::array::from_fn;
 use std::f64::consts::{FRAC_PI_2, PI};
@@ -18,6 +22,17 @@ use crate::output::replace_file;
 pub enum AmbiencePreset {
     SunsetWind,
     SnowShoreSurf,
+}
+
+/// How the energy of an [AmbiencePreset] is spread over the frequencies.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AudioProfile {
+    /// The sound of v0.3.0, mostly below 200 Hz.
+    #[default]
+    Legacy,
+    /// The low rumble rolls off below about 150 Hz, and a rush of wind or water and a
+    /// hiss of air or spray follow the gusts and the waves above it.
+    Balanced,
 }
 
 /// Summary metrics of a synthesized stereo audio buffer.
@@ -56,11 +71,37 @@ pub fn audio_frame_count(duration_sec: f32) -> io::Result<usize> {
 /// White noise in [-1, 1). Interleaved seeds keep both channels independent at any
 /// length. Separate offsets would turn one channel into a delayed copy of the other.
 fn white_noise(frame: usize, channel: u32) -> f32 {
-    (hash_u32(noise_seed(frame, channel)) & 0x00FF_FFFF) as f32 / 8_388_608.0 - 1.0
+    noise_from(noise_seed(frame, channel))
+}
+
+fn noise_from(seed: u32) -> f32 {
+    (hash_u32(seed) & 0x00FF_FFFF) as f32 / 8_388_608.0 - 1.0
 }
 
 fn noise_seed(frame: usize, channel: u32) -> u32 {
     frame as u32 * 2 + channel
+}
+
+/// Strength of the wind from 0.1 to 1 at `t` s.
+fn gust(t: f32) -> f32 {
+    0.55 + 0.30 * sin(t * 0.42 * std::f32::consts::TAU)
+        + 0.15 * sin(t * 0.91 * std::f32::consts::TAU + 1.3)
+}
+
+/// Height of the wave on the shore from 0 to 1 at `t` s.
+fn surge(t: f32) -> f32 {
+    powf(0.5 + 0.5 * sin(t * 0.22 * std::f32::consts::TAU), 1.8)
+}
+
+/// The gain of the symmetric 50 ms fades at frame `i`, shortened for clips under 100 ms.
+fn fade(i: usize, total_frames: usize) -> f32 {
+    let fade_samples = (SAMPLE_RATE as usize / 20).min(total_frames / 2);
+    let distance = i.min(total_frames - 1 - i);
+    if total_frames < 3 || distance >= fade_samples {
+        1.0
+    } else {
+        distance as f32 / fade_samples as f32
+    }
 }
 
 /// Generate the same sequence twice so normalization needs constant memory.
@@ -73,7 +114,6 @@ fn stereo_samples(preset: AmbiencePreset, total_frames: usize) -> impl Iterator<
     let mut lp_r2 = 0.0f32;
     let mut wire_phase = 0.0f32;
 
-    let fade_samples = (sample_rate as usize / 20).min(total_frames / 2);
     (0..total_frames).map(move |i| {
         let t = i as f32 / sample_rate as f32;
         let wl = white_noise(i, 0);
@@ -82,9 +122,7 @@ fn stereo_samples(preset: AmbiencePreset, total_frames: usize) -> impl Iterator<
         let (sl, sr) = match preset {
             AmbiencePreset::SunsetWind => {
                 // Rolling wind gust envelope + subtle high-tension wire aeolian hum
-                let gust = 0.55
-                    + 0.30 * sin(t * 0.42 * std::f32::consts::TAU)
-                    + 0.15 * sin(t * 0.91 * std::f32::consts::TAU + 1.3);
+                let gust = gust(t);
                 let cutoff = (0.012 + 0.028 * gust).clamp(0.005, 0.12);
                 lp_l1 += cutoff * (wl - lp_l1);
                 lp_l2 += cutoff * 0.65 * (lp_l1 - lp_l2);
@@ -100,7 +138,7 @@ fn stereo_samples(preset: AmbiencePreset, total_frames: usize) -> impl Iterator<
             }
             AmbiencePreset::SnowShoreSurf => {
                 // Periodic shoreline wave surge + lacy foam hiss
-                let surge = powf(0.5 + 0.5 * sin(t * 0.22 * std::f32::consts::TAU), 1.8);
+                let surge = surge(t);
                 let c_body = 0.009 + 0.018 * surge;
                 lp_l1 += c_body * (wl - lp_l1);
                 lp_l2 += c_body * 0.55 * (lp_l1 - lp_l2);
@@ -116,13 +154,7 @@ fn stereo_samples(preset: AmbiencePreset, total_frames: usize) -> impl Iterator<
             }
         };
 
-        // Symmetric 50 ms fades, shortened for clips under 100 ms.
-        let distance = i.min(total_frames - 1 - i);
-        let fade = if total_frames < 3 || distance >= fade_samples {
-            1.0
-        } else {
-            distance as f32 / fade_samples as f32
-        };
+        let fade = fade(i, total_frames);
         [
             (sl * fade).clamp(-0.98, 0.98),
             (sr * fade).clamp(-0.98, 0.98),
@@ -130,19 +162,106 @@ fn stereo_samples(preset: AmbiencePreset, total_frames: usize) -> impl Iterator<
     })
 }
 
+// Gains of the rush and the hiss of [AudioProfile::Balanced], set so that the band energies
+// of 30 s of each preset are spread as `tests/audio.rs` requires.
+const WIND_RUSH: f32 = 0.12;
+const WIND_HISS: f32 = 0.03;
+const SURF_RUSH: f32 = 0.3;
+const SURF_HISS: f32 = 0.02;
+
+/// The filters of one channel of [AudioProfile::Balanced].
+#[derive(Clone, Copy, Default)]
+struct Shaper {
+    /// Two high-pass stages for the sound of [AudioProfile::Legacy].
+    rumble: [f32; 2],
+    /// The two edges of the band of the rush.
+    rush: [f32; 2],
+    /// The low and high edges of the hiss.
+    hiss: [f32; 2],
+}
+
+impl Shaper {
+    /// One sample from that of the legacy sound and white noise, with the gains of the
+    /// rush and the hiss.
+    fn next(&mut self, bed: f32, noise: f32, rush: f32, hiss: f32) -> f32 {
+        // A one-pole filter with coefficient a turns at about a * 7.6 kHz.
+        let mut rest = bed;
+        for low in &mut self.rumble {
+            *low += 0.02 * (rest - *low);
+            rest -= *low;
+        }
+        let [top, bottom] = &mut self.rush;
+        *top += 0.12 * (noise - *top);
+        *bottom += 0.035 * (*top - *bottom);
+        let [low, smooth] = &mut self.hiss;
+        *low += 0.45 * (noise - *low);
+        *smooth += 0.7 * (noise - *low - *smooth);
+        rest + (*top - *bottom) * rush + *smooth * hiss
+    }
+}
+
+/// [stereo_samples] with the sound of [AudioProfile::Balanced].
+fn balanced_samples(preset: AmbiencePreset, total_frames: usize) -> impl Iterator<Item = [f32; 2]> {
+    /// Sets the noise of this profile apart from that of the legacy sound, whose seeds
+    /// stay below this bit.
+    const STREAM: u32 = 1 << 31;
+    let mut shapers = [Shaper::default(); 2];
+    stereo_samples(preset, total_frames)
+        .enumerate()
+        .map(move |(i, bed)| {
+            let t = i as f32 / SAMPLE_RATE as f32;
+            let (rush, hiss) = match preset {
+                AmbiencePreset::SunsetWind => {
+                    let gust = gust(t);
+                    (WIND_RUSH * gust * gust, WIND_HISS * gust * gust)
+                }
+                AmbiencePreset::SnowShoreSurf => {
+                    let surge = surge(t);
+                    (
+                        SURF_RUSH * (0.2 + 0.8 * surge),
+                        SURF_HISS * (0.1 + 0.9 * surge * surge),
+                    )
+                }
+            };
+            let fade = fade(i, total_frames);
+            from_fn(|channel| {
+                let seed = noise_seed(i, channel as u32) | STREAM;
+                let noise = noise_from(seed);
+                let sample = shapers[channel].next(bed[channel], noise, rush, hiss);
+                (sample * fade).clamp(-0.98, 0.98)
+            })
+        })
+}
+
 /// Synthesizes a stereo PCM WAV, reporting levels of the quantized samples. The file is written
 /// with the guarantees and exceptions of
 /// [ImageBuffer::save_png](crate::render::ImageBuffer::save_png).
+///
+/// This is [synthesize_wav_with] the profile [AudioProfile::Legacy].
 pub fn synthesize_wav<P: AsRef<Path>>(
     preset: AmbiencePreset,
     duration_sec: f32,
     out_path: P,
 ) -> io::Result<AudioMetrics> {
+    synthesize_wav_with(preset, AudioProfile::Legacy, duration_sec, out_path)
+}
+
+/// [synthesize_wav] with an [AudioProfile]. Both profiles have the same levels and give the
+/// same bytes on any platform.
+pub fn synthesize_wav_with<P: AsRef<Path>>(
+    preset: AmbiencePreset,
+    profile: AudioProfile,
+    duration_sec: f32,
+    out_path: P,
+) -> io::Result<AudioMetrics> {
     let total_frames = audio_frame_count(duration_sec)?;
-    replace_file(out_path.as_ref(), |writer| {
-        write_wav(writer, total_frames, || {
+    replace_file(out_path.as_ref(), |writer| match profile {
+        AudioProfile::Legacy => write_wav(writer, total_frames, || {
             stereo_samples(preset, total_frames)
-        })
+        }),
+        AudioProfile::Balanced => write_wav(writer, total_frames, || {
+            balanced_samples(preset, total_frames)
+        }),
     })
 }
 
