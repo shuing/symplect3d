@@ -48,6 +48,7 @@ pub mod math;
 pub mod medium;
 pub mod motion;
 mod output;
+pub mod path;
 pub mod post;
 pub mod qa;
 pub mod refraction;
