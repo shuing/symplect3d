@@ -1134,7 +1134,7 @@ Rows use columns. Read a row to see what a module depends on.
 
 ### Core invariants
 
-1. **C1 · Geometry.** Trace every sample once. `SceneFrame::trace_samples` takes consecutive samples of a row and by default calls `SceneFrame::trace_batch`, which calls `SceneFrame::trace_primary` for each. `SceneFrame::shade_sample`, by default `SceneFrame::shade_pair`, shares the hit or miss. One sample uses the pixel center, four use a 2×2 grid, and all other counts use deterministic Halton offsets in bases 2 and 3.
+1. **C1 · Geometry.** Trace every sample once. `SceneFrame::trace_samples` takes consecutive samples of a row, or with a shutter one sample of each of neighboring pixels, and by default calls `SceneFrame::trace_batch`, which calls `SceneFrame::trace_primary` for each. `SceneFrame::shade_sample`, by default `SceneFrame::shade_pair`, shares the hit or miss. One sample uses the pixel center, four use a 2×2 grid, and all other counts use deterministic Halton offsets in bases 2 and 3.
 2. **C2 · Clay.** `clay_to_u8` writes `[v, v, v]` after quantization and dithering. Every pixel must satisfy `R == G == B`.
 3. **C3 · Timeline.** `TimelineSchedule::is_clay_frame` selects one complete pass on each frame with no blending.
 4. **C4 · Highlights.** `tonemap_agx` applies a soft shoulder before sRGB encoding. `triangular_dither` reduces banding in gradients.

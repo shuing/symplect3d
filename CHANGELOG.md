@@ -4,6 +4,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+### Changed
+
+- Motion blur renders faster and gives the same bytes as before. With a shutter, each frame now gets full batches of one sample of up to 64 neighboring pixels, instead of every `samples`-th ray of 64, and no memory is allocated per batch. A `SceneFrame` still shades the samples of a pixel in order on one thread, but with a shutter it shades other pixels between them.
+
 ## [0.2.0] - 2026-12-28
 
 symplect3d can now draw clear water with refraction and caustics, a sea that runs to the horizon, smoke and powder that surfaces stand in, moving air that carries grains, rocks that roll and collide, meshes of triangles and tens of thousands of copies of them, lather, and motion blur, and it can report the exact screen motion from one frame to the next. Each of these has an example in this repository. The Beauty images of both built-in scenes differ from those of v0.1.3 because of a fix to the sky reflection. Their Clay images and `geometry_hash` are unchanged.

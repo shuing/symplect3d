@@ -1134,6 +1134,191 @@ fn blur_does_not_depend_on_threads_and_crops_like_a_sharp_frame() {
     assert_same_output(&render(3, shutter(2).region(region)), &crop(&one, region));
 }
 
+/// Hits and colors depend on the moment of each sample.
+#[derive(Default)]
+struct Timed {
+    /// The render and shutter part whose moments one frame reproduces, without the engine's
+    /// shutter.
+    emulate: Option<(RenderConfig, u32)>,
+    batches: Mutex<Vec<Vec<SampleId>>>,
+    /// The calls to shade a sample and what lies behind it.
+    shaded: Mutex<Vec<(std::thread::ThreadId, SampleId, bool)>>,
+}
+
+struct TimedFrame<'a> {
+    scene: &'a Timed,
+    time: f32,
+}
+
+impl TimedFrame<'_> {
+    fn time_of(&self, id: SampleId) -> f32 {
+        match self.scene.emulate {
+            Some((cfg, part)) if id.sample > 0 => {
+                let k = cfg.samples * part;
+                (cfg.frame * k + id.sample) as f32 / (cfg.fps * k) as f32
+            }
+            _ => self.time,
+        }
+    }
+
+    fn log(&self, id: SampleId, behind: bool) {
+        let thread = std::thread::current().id();
+        self.scene.shaded.lock().unwrap().push((thread, id, behind));
+    }
+}
+
+impl Scene for Timed {
+    fn name(&self) -> &'static str {
+        "timed"
+    }
+    fn description(&self) -> &'static str {
+        "flying discs whose colors change with time"
+    }
+    fn camera(&self, time: f32) -> Camera {
+        Discs.camera(time)
+    }
+    fn prepare_frame(&self, cfg: RenderConfig) -> std::io::Result<Box<dyn SceneFrame + '_>> {
+        Ok(Box::new(TimedFrame {
+            scene: self,
+            time: cfg.time_sec(),
+        }))
+    }
+    fn trace_primary(&self, _: &Ray, _: f32) -> Option<Hit> {
+        None
+    }
+    fn shade_beauty(&self, _: &Ray, _: Option<&Hit>, _: f32) -> Vec3 {
+        Vec3::ZERO
+    }
+    fn shade_clay(&self, _: &Ray, _: Option<&Hit>, _: f32) -> f32 {
+        0.0
+    }
+}
+
+impl SceneFrame for TimedFrame<'_> {
+    fn trace_primary(&self, _: &Ray) -> Option<Hit> {
+        panic!("dropped the sample id")
+    }
+    fn trace_samples(&self, rays: &[Ray], ids: &[SampleId], hits: &mut [Option<Hit>]) {
+        assert!(hits.iter().all(Option::is_none));
+        self.scene.batches.lock().unwrap().push(ids.to_vec());
+        for ((ray, &id), hit) in rays.iter().zip(ids).zip(hits) {
+            *hit = Discs::hit(ray, self.time_of(id));
+        }
+    }
+    fn shade_pair(&self, _: &Ray, _: Option<&Hit>) -> (Vec3, f32) {
+        panic!("dropped the sample id")
+    }
+    fn shade_sample(&self, ray: &Ray, hit: Option<&Hit>, id: SampleId) -> (Vec3, f32) {
+        self.log(id, false);
+        let depth = hit.map_or(0.0, |h| h.t);
+        let v = self.time_of(id) + 0.1 * depth + ray.dir.x.abs();
+        (Vec3::new(v, v * v, 0.1), v)
+    }
+    fn shade_clay_behind(&self, ray: &Ray, _: &Hit, id: SampleId) -> Option<f32> {
+        self.log(id, true);
+        (id.sample % 3 != 1).then(|| self.time_of(id) + ray.dir.y.abs())
+    }
+}
+
+/// Wider than a batch, from a column that is not a multiple of one.
+const WIDE: Region = Region {
+    x: 9,
+    y: 20,
+    width: 150,
+    height: 3,
+};
+
+#[test]
+fn a_shutter_keeps_every_bit_of_moments_traced_one_sample_after_another() {
+    // Below, at and above the length of a batch.
+    for samples in [2, 5, 64, 70] {
+        let cfg = RenderConfig {
+            width: 170,
+            height: 90,
+            samples,
+            ..DISCS
+        };
+        let options = RenderOptions::default().region(WIDE).clay_behind();
+        let render = |scene: &Timed, threads, options| {
+            pool(threads)
+                .install(|| try_render_layers(scene, &CpuRayonBackend, cfg, options))
+                .unwrap()
+        };
+        let one_frame = Timed {
+            emulate: Some((cfg, 2)),
+            ..Timed::default()
+        };
+        let expected = render(&one_frame, 1, options);
+        let behind = |layers: &symplect3d::render::RenderLayers| {
+            layers.clay_behind.as_ref().unwrap().rgb.clone()
+        };
+        assert!(expected.pair.geometry.iter().any(|g| g.surface_id > 0));
+        for threads in [1, 3] {
+            let part = NonZeroU32::new(2).unwrap();
+            let blurred = render(&Timed::default(), threads, options.shutter(part));
+            assert_same_output(&blurred.pair, &expected.pair);
+            assert!(behind(&blurred) == behind(&expected), "{samples} spp");
+        }
+    }
+}
+
+#[test]
+fn a_shutter_batches_one_sample_of_neighboring_pixels() {
+    let mut behind_calls = 0;
+    for (samples, width) in [(5, 150), (70, 150), (16, 7), (3, 64)] {
+        let cfg = RenderConfig {
+            width: 170,
+            height: 90,
+            samples,
+            ..DISCS
+        };
+        let region = Region { width, ..WIDE };
+        let scene = Timed::default();
+        pool(3)
+            .install(|| {
+                let options = shutter(2).region(region).clay_behind();
+                try_render_layers(&scene, &CpuRayonBackend, cfg, options)
+            })
+            .unwrap();
+        let mut traced = 0;
+        for batch in scene.batches.into_inner().unwrap() {
+            let first = batch[0];
+            assert_eq!((first.x - region.x) % 64, 0, "{first:?}");
+            assert_eq!(
+                batch.len() as u32,
+                (region.x + width - first.x).min(64),
+                "{first:?}"
+            );
+            for (x, id) in (first.x..).zip(&batch) {
+                assert_eq!(*id, SampleId { x, ..first });
+            }
+            traced += batch.len();
+        }
+        assert_eq!(traced as u32, width * region.height * samples);
+
+        // Each pixel gets its samples in order on one thread, and what lies behind a sample
+        // right after it.
+        let shaded = scene.shaded.into_inner().unwrap();
+        let mut next = std::collections::HashMap::new();
+        let mut last = std::collections::HashMap::new();
+        for (thread, id, behind) in shaded {
+            if behind {
+                assert_eq!(last.get(&thread), Some(&(id, false)));
+                behind_calls += 1;
+            } else {
+                let (owner, sample) = next.entry((id.x, id.y)).or_insert((thread, 0));
+                assert_eq!((*owner, *sample), (thread, id.sample), "{id:?}");
+                *sample += 1;
+            }
+            last.insert(thread, (id, behind));
+        }
+        assert_eq!(next.len() as u32, width * region.height);
+        assert!(next.values().all(|&(_, count)| count == samples));
+    }
+    // The narrow region misses the discs.
+    assert!(behind_calls > 0);
+}
+
 /// A clear pane on one side of the view, an opaque wall on the other and open sky above.
 #[derive(Default)]
 struct Pane {
