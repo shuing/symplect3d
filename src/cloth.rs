@@ -11,6 +11,12 @@
 //!
 //! The solver works on fixed blocks of eight yarns and uses only `+ - * /` and `sqrt`,
 //! which IEEE 754 rounds exactly. Its output bits do not depend on the thread count.
+//!
+//! A [Cloth] does not see itself or other sheets. A [LayeredClothWorld] holds several sheets
+//! of any [Fabric] over a moving body and never lets two surfaces cross. It costs far more.
+
+mod contact;
+mod layered;
 
 use std::array::from_fn;
 
@@ -21,6 +27,12 @@ use crate::math::Vec3SoA;
 use crate::sdf::SdfSample;
 use crate::yarn::{
     dot, lane3, Contact, Lane, Lane3, YarnProperties, Yarns, LANES, MIN_COMPLIANCE, MIN_LENGTH,
+};
+
+pub use contact::{count_mesh_intersections, count_points_inside, count_self_intersections};
+pub use layered::{
+    BodyCollider, ClothLayer, LayeredClothConfig, LayeredClothReport, LayeredClothStep,
+    LayeredClothWorld, PinTarget, DENIM,
 };
 
 /// Smaller sheets run on the calling thread. Each substep has three short parallel phases

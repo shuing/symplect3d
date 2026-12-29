@@ -1099,6 +1099,8 @@ $`\mathbf p`$：像素中心。$`\mathbf X_{t'}`$：该像素当前显示的点�
 
 `cloth::Cloth` 模拟一块由 `cloth::Fabric` 制成的矩形布料。预设 `SILK`、`LINEN`、`COTTON` 和 `WOOL` 使用有代表性的 SI 单位数值，与网格分辨率无关，`Fabric::wet` 可以打湿任何面料。`Cloth::step_with` 以闭包形式接收风速和碰撞体，因此可以直接传入 `WindField::sample` 和任意场景 SDF。每个子步用直接解法沿整根纱线求解拉伸和弯曲，剪切只做一次高斯-赛德尔迭代。求解器以固定的 8 根纱线为一块，并且只使用精确舍入的运算，因此线程数不会改变任何一位结果。计算失败时保留原状态。布料不处理自碰撞，碰撞体在一个步长内视为静止。强风中请增大 `substeps`，否则纱线会拉伸过度。在平均 5 m/s 的阵风中，一块 41×41 顶点、边长 1 m 的布在默认的 16 个子步下最多拉伸 32%，64 个子步下最多拉伸 14%。
 
+`cloth::LayeredClothWorld` 为运动的身体穿上多层布料。每个 `ClothLayer` 有自己的 `Fabric`，例如在薄衬衫外面套上较硬的 `DENIM`；测试使用的刚度相差 22 至 35 倍。`BodyCollider` 是一个三角形网格，每一步接收各顶点的新位置；身体带动布料，布料不会反过来推动身体。布料与身体、其他布料接触并产生摩擦，除非关闭，也会与自身接触。顶点可以固定、指定目标位置或附着在身体上。求解器在每次迭代中都会在两个表面相遇之前截短位移，因此无论步长多大都不会穿透。`count_body_penetrations` 和 `count_layer_intersections` 用成品帧的 `f32` 位置证明这一点，`layer_mesh` 和 `body_mesh` 给出用于绘制的网格。如果布料在 `max_iterations` 次迭代内没有为身体让出空间，或者固定的顶点仍未移动到位，该步失败，状态不变。假设一步之内所有部分都沿直线匀速移动，如果固定的顶点会穿过身体或布料的固定部分，该步同样失败；这类动作请分成更短的步。线程数不会改变任何一位结果。所有布料在开始时必须彼此分开，布料和身体的每个三角形都必须有面积。较硬的面料请增大 `iterations`，否则拉伸会超过其物性所对应的程度。它的计算量远大于 `Cloth`，SDF 上的单块布料仍应使用 `Cloth`。
+
 `strand::Strands` 模拟由同一种 `strand::Fiber` 构成的线、头发和金属丝。预设 `HAIR`、`SILK`、`COTTON`、`WOOL` 和 `NYLON` 使用有代表性的 SI 单位数值，`Fiber::solid` 可根据直径、密度和杨氏模量得出实心圆形细丝的参数。各根线的长度可以不同，但顶点数相同。`Strands::step_with` 以闭包形式接收风速和碰撞体，并用与布料相同的直接解法求解拉伸和弯曲。线段在一个子步内可能转过很大角度，因此拉伸求解会反复进行，直到每段的长度或张力误差都在 1% 以内。暴风中残留的误差由最后的几何修正加以限制。长 0.7 m、49 个顶点的线在 16 个子步下，在平均 5 m/s 和 30 m/s 的阵风中最多拉伸 2.1%。被 5 m/s 的风吹到球上时，个别线段会短暂拉伸至多 12%，64 个子步时为 3%。空气作用力按圆柱的阻力计算，阻力系数随雷诺数变化。求解器以固定的 8 根线为一组，并且只使用精确舍入的运算，因此线程数不会改变任何一位结果。计算失败时保留原状态。只有顶点会与碰撞体接触，因此线段要比所缠绕的曲面短得多。`Strands::step_with` 不处理线绳之间的接触和扭转。带摩擦的接触由 `Strands::step_with_contacts` 提供，扭转由 `Strands::step_twisted` 提供，`rope` 用来捻绳。静止形状始终是直的。
 
 绘制线绳时，将 `Strands::segments` 传给 `sdf::CapsuleTree`。它能在数千个半径相同的胶囊体中找到最近的一个，返回的距离与逐一检查全部胶囊体的结果逐位相同。如果其他表面更近，`CapsuleTree::distance_below` 会跳过树的大部分。
@@ -1157,6 +1159,7 @@ $`\mathbf p`$：像素中心。$`\mathbf X_{t'}`$：该像素当前显示的点�
 | `src/sdf.rs` | 可组合 SDF 图元、胶囊体树、平滑布尔运算、球体追踪、四面体法线、曲率、厚度、软阴影 |
 | `src/field.rs` | 借鉴 Warp 设计的物理场 `WindField`、`WaveField`、`CloudField`、SoA `ParticleField` |
 | `src/cloth.rs` | 面料预设 `Fabric` 与 XPBD 求解器 `Cloth`（固定点、风阻、SDF 接触与摩擦） |
+| `src/cloth/layered.rs`、`src/cloth/contact.rs` | 让多层布料与运动的身体互不穿透的 `LayeredClothWorld`，以及对成品网格的检查 |
 | `src/strand.rs` | 纤维预设 `Fiber` 与线绳和头发的求解器 `Strands`（固定点、风阻、SDF 接触与摩擦） |
 | `src/yarn.rs` | 每次求解 8 根纱线拉伸和弯曲的私有求解器，由布料和线绳共用 |
 | `src/leaf.rs` | 叶片预设 `Leaf` 与风中薄板的刚体求解器 `Leaves`（SDF 接触与摩擦） |
@@ -1264,7 +1267,7 @@ $`\mathbf p`$：像素中心。$`\mathbf X_{t'}`$：该像素当前显示的点�
 - 在开始 900 帧 4K 渲染前，先以 640×360 或 960×540 检查第 0、270、450、780 帧以及每次切换前后的画面。
 - 在共享主机上设置 `CARGO_BUILD_JOBS=2` 与 `RAYON_NUM_THREADS=2`。每个任务使用独立输出目录，Linux 上可用 `flock` 串行执行高负载渲染。
 - 在相同设置下对比 `geometry_hash`。它只记录每个像素首次采样的表面 ID 和深度，在这两个场景中深度按 0.1 mm 取整。哈希一致只能验证这部分数据。
-- 运行 `cargo test --test render serial_and_rayon`，将 1、2、4 个 Rayon 线程的渲染和粒子更新结果与串行结果对比，检查两个通道的 RGB 缓冲区、表面 ID、取整前的深度以及粒子的位置和速度是否逐位一致。布料、线绳、皮肤、叶子、液膜和惊鹿分别用 `cargo test --test cloth`、`cargo test --test strand`、`cargo test --test subsurface`、`cargo test --test leaf`、`cargo test --test film` 和 `cargo test --test shishi_odoshi` 做同样的检查。
+- 运行 `cargo test --test render serial_and_rayon`，将 1、2、4 个 Rayon 线程的渲染和粒子更新结果与串行结果对比，检查两个通道的 RGB 缓冲区、表面 ID、取整前的深度以及粒子的位置和速度是否逐位一致。布料、多层布料、线绳、皮肤、叶子、液膜和惊鹿分别用 `cargo test --test cloth`、`cargo test --test layered_cloth`、`cargo test --test strand`、`cargo test --test subsurface`、`cargo test --test leaf`、`cargo test --test film` 和 `cargo test --test shishi_odoshi` 做同样的检查。
 - 运行 `cargo test --features wgpu --test gpu`，在本机的每个适配器上检查 GPU 内核与 CPU 的结果是否逐位一致。没有适配器时会跳过这些测试；设置 `SYMPLECT3D_REQUIRE_GPU=1` 后则会失败。
 - 收到 `NEEDS_FIX` 时，定位具体帧，补充回归测试并重新渲染。检查报告与原尺寸裁剪图后再标记 `PASS`。
 
