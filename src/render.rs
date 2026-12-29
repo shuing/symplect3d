@@ -190,7 +190,9 @@ pub struct RenderLayers {
     /// before exposure, bloom and tone mapping, so all three can be changed without tracing
     /// again: [HdrImage::expose], then [bloom](crate::post::bloom), then
     /// [HdrImage::tone_map] give the bytes of [DualRenderOutput::beauty]. With
-    /// [RenderOptions::denoise] it is the denoised image.
+    /// [RenderOptions::denoise] it is the denoised image. With [RenderOptions::region] it
+    /// holds the region only, so a bloom made from it misses the halos of lights just
+    /// outside, and the bytes near the border can differ.
     pub beauty_hdr: Option<HdrImage>,
     /// Mean Clay luminance in all three channels, before its own compression to 8 bits.
     /// Asked for with [RenderOptions::hdr], and denoised like [Self::beauty_hdr].

@@ -629,6 +629,53 @@ fn the_sobol_pattern_moves_the_rays_in_the_pixel_and_on_the_lens() {
 }
 
 #[test]
+fn every_frame_has_its_own_sobol_samples_in_every_thread_count() {
+    let cfg = RenderConfig {
+        width: 8,
+        height: 8,
+        samples: 4,
+        ..CFG
+    };
+    let sobol = RenderOptions::default().pattern(SamplePattern::Sobol);
+    let lens = Lens::from_f_stop(60.0, 1.2).focused_at(4.0);
+    // The camera stands still, so only the numbers of the samples move the rays: the
+    // directions in the pixel, and the origins on the lens.
+    for (options, on_lens) in [(sobol, false), (sobol.lens(lens), true)] {
+        let rays = |frame, threads| {
+            let scene = Rays::default();
+            in_pool(threads, || {
+                layers(&scene, RenderConfig { frame, ..cfg }, options)
+            });
+            let mut rays = scene.0.into_inner().unwrap();
+            rays.sort_by_key(|(id, _)| (id.y, id.x, id.sample));
+            assert_eq!(rays.len(), 8 * 8 * 4);
+            let bits = |v: Vec3| v.to_array().map(f32::to_bits);
+            let all = rays.iter();
+            all.map(|(id, ray)| (id.sample, bits(ray.origin), bits(ray.dir)))
+                .collect::<Vec<_>>()
+        };
+        let frames: Vec<_> = (0..4).map(|frame| rays(frame, 1)).collect();
+        for (frame, one) in frames.iter().enumerate() {
+            for threads in [1, 4, 11] {
+                assert_eq!(*one, rays(frame as u32, threads), "{threads} threads");
+            }
+            for (other, before) in frames[..frame].iter().enumerate() {
+                for (a, b) in one.iter().zip(before) {
+                    let case = format!("frames {other} and {frame}, sample {}", a.0);
+                    if a.0 == 0 {
+                        assert_eq!(a, b, "{case}");
+                    } else if on_lens {
+                        assert_ne!(a.1, b.1, "{case}");
+                    } else {
+                        assert_ne!(a.2, b.2, "{case}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn pixels_stop_early_only_where_nothing_changes() {
     let quiet = Foggy {
         quiet: true,
@@ -1031,6 +1078,10 @@ fn numbers_that_are_not_finite_do_not_spread() {
     let at = 30 * CFG.width as usize + 40;
     for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1e38, -1e38] {
         for buffer in 0..7 {
+            // Such a variance is an error, see the test of these.
+            if matches!(buffer, 4 | 5) && !(bad.is_finite() && bad >= 0.0) {
+                continue;
+            }
             let mut scene = two_halves();
             match buffer {
                 0 => scene.beauty_hdr.as_mut().unwrap().rgb[at].y = bad,
@@ -1067,6 +1118,58 @@ fn numbers_that_are_not_finite_do_not_spread() {
             }
         }
     }
+}
+
+#[test]
+fn a_variance_that_is_negative_or_not_finite_is_an_error() {
+    let cfg = RenderConfig {
+        width: 2,
+        height: 1,
+        samples: 2,
+        ..CFG
+    };
+    let mut scene = layers(&FOGGY, cfg, RenderOptions::default().hdr().aovs());
+    for geometry in &mut scene.pair.geometry {
+        geometry.surface_id = 1;
+    }
+    let aovs = scene.aovs.as_mut().unwrap();
+    aovs.albedo.clear();
+    aovs.normal.fill(Vec3::Z);
+    aovs.depth.fill(2.0);
+    aovs.variance.fill(0.0);
+    aovs.clay_variance.fill(0.0);
+    let one_pass = DenoiseConfig {
+        passes: 1,
+        ..DenoiseConfig::default()
+    };
+    let run = |scene: &RenderLayers| denoise(scene, 2, &CpuRayonBackend, &one_pass);
+    let bad = [
+        -1.0,
+        -f32::MIN_POSITIVE,
+        -1e38,
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+    ];
+    for bad in bad {
+        for clay in [false, true] {
+            for at in 0..2 {
+                let mut scene = scene.clone();
+                let aovs = scene.aovs.as_mut().unwrap();
+                match clay {
+                    false => aovs.variance[at] = bad,
+                    true => aovs.clay_variance[at] = bad,
+                }
+                let case = format!("{bad} at {at}, clay: {clay}");
+                let error = run(&scene).expect_err(&case);
+                assert_eq!(error.kind(), ErrorKind::InvalidInput, "{case}");
+            }
+        }
+    }
+    // Zero of either sign is a variance.
+    scene.aovs.as_mut().unwrap().clay_variance = vec![-0.0, 0.0];
+    let (beauty, clay) = run(&scene).unwrap();
+    assert!(beauty.rgb.iter().chain(&clay.rgb).all(|c| c.is_finite()));
 }
 
 #[test]

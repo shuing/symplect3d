@@ -86,8 +86,8 @@ impl Sampler {
     }
 
     /// [Self::sample_2d] with sample 0 moved to `first` and the other samples of the pixel
-    /// moved along, so that each pixel stays evenly covered. Its neighbors and other frames
-    /// no longer complement it exactly.
+    /// moved along, so that each pixel stays evenly covered. Every frame has other points for
+    /// these. Neighbors and other frames no longer complement the pixel exactly.
     #[inline]
     pub(crate) fn sample_from(
         &self,
@@ -100,20 +100,29 @@ impl Sampler {
             return first;
         }
         let part = |dim: u32, first: f32| {
-            let start = self.number(SampleId { sample: 0, ..id }, frame, dim);
+            // The flips below cancel all that the samples of a pixel share, such as the term
+            // for the frame in Self::number. So the frame has to choose the points themselves.
+            let seed = hash_u32(self.place(id, dim).1 ^ hash_u32(frame));
+            let at = |sample| sobol(self.place(SampleId { sample, ..id }, dim).0, dim, seed);
             // Flipping the same binary digits everywhere swaps equal parts of the interval.
-            let flips = start ^ (first * 4_294_967_296.0) as u32;
-            unit(self.number(id, frame, dim) ^ flips)
+            let flips = at(0) ^ (first * 4_294_967_296.0) as u32;
+            unit(at(id.sample) ^ flips)
         };
         (part(dim, first.0), part(dim + 1, first.1))
     }
 
+    /// The index of a sample in the Sobol sequence and the seed of its scrambling.
     #[inline]
-    fn number(&self, id: SampleId, frame: u32, dim: u32) -> u32 {
+    fn place(&self, id: SampleId, dim: u32) -> (u32, u32) {
         let place = (morton(id.x, id.y) << self.digits).wrapping_add(u64::from(id.sample));
         // The sequence has 2^32 points. Pixels beyond them get a scrambling of their own.
         let (index, tile) = (place as u32, (place >> 32) as u32);
-        let seed = hash_u32(hash_u32(dim / 2).wrapping_add(tile));
+        (index, hash_u32(hash_u32(dim / 2).wrapping_add(tile)))
+    }
+
+    #[inline]
+    fn number(&self, id: SampleId, frame: u32, dim: u32) -> u32 {
+        let (index, seed) = self.place(id, dim);
         let moment = hash_u32(seed ^ 0x5851_F42D);
         sobol(index, dim, seed) ^ sobol(frame, dim, moment)
     }
@@ -464,6 +473,30 @@ mod tests {
             for start in [0, 16, 240] {
                 let at = |frame| sampler.sample_2d(id(33, 78, samples - 1), frame, 4);
                 assert!(is_net(&(start..start + 16).map(at).collect::<Vec<_>>()));
+            }
+        }
+    }
+
+    #[test]
+    fn samples_after_the_first_differ_from_frame_to_frame() {
+        let sampler = Sampler::new(4);
+        let first = (0.5, 1.0 / 3.0);
+        for dim in [Sampler::PIXEL, Sampler::LENS] {
+            for (x, y) in [(0, 0), (17, 5), (1919, 1079)] {
+                let at = |frame, s| sampler.sample_from(id(x, y, s), frame, dim, first);
+                for sample in 1..4 {
+                    for frame in 0..4 {
+                        assert_eq!(at(frame, 0), first);
+                        assert_eq!(at(frame, sample), at(frame, sample));
+                        for other in 0..frame {
+                            assert_ne!(
+                                at(frame, sample),
+                                at(other, sample),
+                                "frames {other} and {frame}, sample {sample} of {x} {y}, {dim}"
+                            );
+                        }
+                    }
+                }
             }
         }
     }

@@ -99,7 +99,8 @@ fn invalid(msg: &'static str) -> io::Error {
 /// render with [hdr](crate::render::RenderOptions::hdr) and
 /// [aovs](crate::render::RenderOptions::aovs). `samples` are those of its
 /// [RenderConfig](crate::render::RenderConfig). Clay keeps three equal channels. Pixels that
-/// are not finite keep their value and do not spread.
+/// are not finite keep their value and do not spread. A variance that is negative or not
+/// finite, in either buffer, is an [ErrorKind::InvalidInput].
 ///
 /// [RenderOptions::denoise](crate::render::RenderOptions::denoise) does the same inside of a
 /// render. Use that one with a [Region]: this function sees only the pixels of the image, so
@@ -130,6 +131,11 @@ pub fn denoise<B: ComputeBackend + ?Sized>(
     }
     if samples == 0 || counts.is_some_and(|counts| counts.contains(&0)) {
         return Err(invalid("samples must be positive"));
+    }
+    // The filter takes their square roots, which would spread NaN to the neighbors.
+    let mut variances = aovs.variance.iter().chain(&aovs.clay_variance);
+    if !variances.all(|v| v.is_finite() && *v >= 0.0) {
+        return Err(invalid("variances must be finite and not negative"));
     }
     let guides = Guides {
         width: beauty.width as usize,
