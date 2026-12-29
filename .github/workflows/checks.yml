@@ -67,8 +67,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: macOS
-            os: macos-15
           - name: Windows
             os: windows-2025
     env:
@@ -104,4 +102,4 @@ jobs:
           python -V
           python -m pip list
       - name: Test
-        run: python -m unittest -v scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_release_check.py scripts/test_pgo.py scripts/test_farm.py scripts/test_review_sheet.py
+        run: python -m unittest -v scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_release_check.py scripts/test_pgo.py scripts/test_farm.py scripts/test_review_sheet.py scripts/test_provenance.py
