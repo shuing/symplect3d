@@ -640,7 +640,8 @@ fn a_huge_number_of_frames_fails_at_the_first_frame_that_cannot_be_written() {
     let size = ["--pass", "beauty", "--width", "8", "--height", "4"];
     let args = [&["render", "--frames", "4294967295"], &size[..]].concat();
     let (code, message) = fail(&dir, &args, 1);
-    assert_eq!(code, "io_error");
+    // Windows refuses to replace a directory with "access denied".
+    assert!(code == "io_error" || cfg!(windows) && code == "permission_denied");
     assert!(
         message.starts_with("frame 0000: cannot write ") && message.contains("beauty_0000.png"),
         "{message}"
