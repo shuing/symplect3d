@@ -2,9 +2,10 @@
 //! `w² = (g k + s k³) tanh(k d)`, summed by an FFT on periodic tiles (Tessendorf 2001).
 //!
 //! The waves do not interact, run up a beach or break, and one depth `d` enters the
-//! relation. The surface is a height over the xz plane: points do not move sideways, so
-//! crests are as round as troughs, and there is no Jacobian that would tell where they
-//! overlap.
+//! relation. A [SeaFrame] is a height over the xz plane: points do not move sideways, so
+//! crests are as round as troughs. A [ChoppyFrame] adds the horizontal shift of Tessendorf
+//! and its derivatives, from which [crate::mesh::wave_mesh] builds a surface with sharp
+//! crests and the Jacobian that tells where they overlap.
 
 use std::convert::Infallible;
 use std::f64::consts::TAU;
@@ -102,6 +103,31 @@ struct Tile {
 pub struct SeaFrame {
     tiles: Vec<Tile>,
     max_height: f32,
+}
+
+/// A [SeaFrame] with the horizontal shift of its points, as [Sea::choppy_at_time] gives
+/// them. Both parts are bicubic Hermite patches between the same samples.
+#[derive(Debug, Clone)]
+pub struct ChoppyFrame {
+    surface: SeaFrame,
+    /// Shift along x and along z of every tile, with derivatives like a height.
+    shifts: Vec<[Tile; 2]>,
+}
+
+/// One point of a [ChoppyFrame]. The water above `xz` moves to `xz + c * shift` at the
+/// height `height`, where `c` is the choppiness that the caller picks.
+#[derive(Debug, Clone, Copy)]
+pub struct ChoppySample {
+    /// Elevation in m, the same bits as [SeaFrame::height].
+    pub height: f32,
+    /// Derivatives of the height along x and z, the same bits as [SeaFrame::slope].
+    pub slope: Vec2,
+    /// Horizontal shift along x and z in m for a choppiness of 1.
+    pub shift: Vec2,
+    /// Derivatives of both parts of `shift` along x.
+    pub shift_dx: Vec2,
+    /// Derivatives of both parts of `shift` along z.
+    pub shift_dz: Vec2,
 }
 
 fn invalid(message: &'static str) -> io::Error {
@@ -375,25 +401,121 @@ impl Sea {
             max_height: max_height * 1.0001,
         })
     }
+
+    /// The surface with its horizontal shift `t` seconds after the start, on all CPU cores.
+    /// See [Self::choppy_at_time_with].
+    pub fn choppy_at_time(&self, t: f32) -> io::Result<ChoppyFrame> {
+        self.choppy_at_time_with(&CpuRayonBackend, t)
+    }
+
+    /// [Self::at_time_with] with the horizontal shift that moves water towards the crests.
+    /// The height has the bits of [Self::at_time_with]. It takes three times as long and as
+    /// much memory.
+    pub fn choppy_at_time_with<B: ComputeBackend + ?Sized>(
+        &self,
+        backend: &B,
+        t: f32,
+    ) -> io::Result<ChoppyFrame> {
+        if !t.is_finite() {
+            return Err(invalid("the time of a sea must be finite"));
+        }
+        let mut max_height = 0.0;
+        let mut tiles = Vec::with_capacity(self.tiles.len());
+        let mut shifts = Vec::with_capacity(self.tiles.len());
+        for waves in &self.tiles {
+            let (tile, shift) = waves.choppy_at_time(backend, f64::from(t));
+            max_height += tile.bound();
+            tiles.push(tile);
+            shifts.push(shift);
+        }
+        Ok(ChoppyFrame {
+            surface: SeaFrame {
+                tiles,
+                max_height: max_height * 1.0001,
+            },
+            shifts,
+        })
+    }
 }
 
 impl Waves {
     fn at_time<B: ComputeBackend + ?Sized>(&self, backend: &B, t: f64) -> Tile {
+        self.tile(backend, self.spectrum(backend, t))
+    }
+
+    /// The samples of two spectra, each of two real fields, in the order of the nodes.
+    fn tile<B: ComputeBackend + ?Sized>(
+        &self,
+        backend: &B,
+        [mut first, mut second]: [Vec<Vec2>; 2],
+    ) -> Tile {
         let n = self.n;
-        let [mut height, mut steep] = self.spectrum(backend, t);
         let mut scratch = vec![Vec2::ZERO; n * n];
         let twiddle = twiddles(n);
-        fft2(backend, &twiddle, &mut height, &mut scratch);
-        fft2(backend, &twiddle, &mut steep, &mut scratch);
+        fft2(backend, &twiddle, &mut first, &mut scratch);
+        fft2(backend, &twiddle, &mut second, &mut scratch);
         Tile {
             n,
             step: f64::from(self.edge) / n as f64,
-            nodes: height
+            nodes: first
                 .iter()
-                .zip(&steep)
+                .zip(&second)
                 .map(|(a, b)| [a.x, a.y, b.x, b.y])
                 .collect(),
         }
+    }
+
+    /// The height and the shifts along x and z.
+    fn choppy_at_time<B: ComputeBackend + ?Sized>(&self, backend: &B, t: f64) -> (Tile, [Tile; 2]) {
+        let spectrum = self.spectrum(backend, t);
+        let [x, x_mixed, z, z_mixed] = self.shift_spectrum(backend, &spectrum[0]);
+        (
+            self.tile(backend, spectrum),
+            [
+                self.tile(backend, [x, x_mixed]),
+                self.tile(backend, [z, z_mixed]),
+            ],
+        )
+    }
+
+    /// The transforms of the shift `D` with `D(k) = i k/|k| H(k)`, from the first part of
+    /// [Self::spectrum], which is `(1 - kx) H`. In pairs: `Dx` with its derivative along x,
+    /// that along z with the mixed one, and the same for `Dz`. The wave of wavenumber zero
+    /// has no direction and shifts nothing.
+    fn shift_spectrum<B: ComputeBackend + ?Sized>(
+        &self,
+        backend: &B,
+        height: &[Vec2],
+    ) -> [Vec<Vec2>; 4] {
+        let n = self.n;
+        let spacing = TAU / f64::from(self.edge);
+        let wavenumber = |i| (f64::from(signed(i, n).unwrap_or(0)) * spacing) as f32;
+        let mut fields: [Vec<Vec2>; 4] = std::array::from_fn(|_| vec![Vec2::ZERO; n * n]);
+        let [a, b, c, d] = &mut fields;
+        let mut rows: Vec<_> = a
+            .chunks_mut(n)
+            .zip(b.chunks_mut(n))
+            .zip(c.chunks_mut(n).zip(d.chunks_mut(n)))
+            .collect();
+        let Ok(()) = backend.try_for_each_mut(&mut rows, |z, ((a, b), (c, d))| {
+            let kz = wavenumber(z);
+            for x in 0..n {
+                let kx = wavenumber(x);
+                let k = (kx * kx + kz * kz).sqrt();
+                if k == 0.0 {
+                    continue;
+                }
+                let g = height[z * n + x];
+                let turned = Vec2::new(-g.y, g.x);
+                let (ux, uz) = (kx / k, kz / k);
+                a[x] = turned * ux;
+                b[x] = g * (-ux * kz);
+                c[x] = turned * uz;
+                d[x] = g * (-uz * kz);
+            }
+            Ok::<(), Infallible>(())
+        });
+        fields
     }
 
     /// The Fourier transforms of the height and of the slope along z. Two real fields share
@@ -618,6 +740,36 @@ impl SeaFrame {
     #[inline]
     pub fn max_height(&self) -> f32 {
         self.max_height
+    }
+}
+
+impl ChoppyFrame {
+    /// The surface without the shift.
+    #[inline]
+    pub fn surface(&self) -> &SeaFrame {
+        &self.surface
+    }
+
+    /// Height, shift and derivatives of the water that rests above `xz`. A coordinate that
+    /// is not finite gives a NaN height and zeros.
+    pub fn sample(&self, xz: Vec2) -> ChoppySample {
+        let mut sample = ChoppySample {
+            height: self.surface.height(xz),
+            slope: self.surface.slope(xz),
+            shift: Vec2::ZERO,
+            shift_dx: Vec2::ZERO,
+            shift_dz: Vec2::ZERO,
+        };
+        if !xz.is_finite() {
+            return sample;
+        }
+        for [along_x, along_z] in &self.shifts {
+            let ((x, x_slope), (z, z_slope)) = (along_x.sample(xz), along_z.sample(xz));
+            sample.shift += Vec2::new(x, z);
+            sample.shift_dx += Vec2::new(x_slope.x, z_slope.x);
+            sample.shift_dz += Vec2::new(x_slope.y, z_slope.y);
+        }
+        sample
     }
 }
 
