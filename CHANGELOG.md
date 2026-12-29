@@ -4,6 +4,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+### Added
+
+- `Subsurface::shade_with_back_shadow` takes the sun visibility of the far side on its own, so a translucent body whose front is in shadow can still pass the light behind it. `shade` gives the same bits as before.
+
 ## [0.2.0] - 2026-12-28
 
 symplect3d can now draw clear water with refraction and caustics, a sea that runs to the horizon, smoke and powder that surfaces stand in, moving air that carries grains, rocks that roll and collide, meshes of triangles and tens of thousands of copies of them, lather, and motion blur, and it can report the exact screen motion from one frame to the next. Each of these has an example in this repository. The Beauty images of both built-in scenes differ from those of v0.1.3 because of a fix to the sky reflection. Their Clay images and `geometry_hash` are unchanged.
