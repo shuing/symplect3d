@@ -293,6 +293,14 @@ cargo run --release --example clear_water -- 1280 720 16 ./out/clear
 
 Rocks and two posts stand under wavy clear water that runs out on a sand bank, with the pattern of light on the floor. Clay shows the surface as opaque grey, so that the waves can be inspected, and the directory also receives `clay_behind.png`, the Clay view of what lies below. The arguments are width, height, samples per pixel and an optional directory.
 
+### Break a wave into a rock pool
+
+```bash
+cargo run --release --example rock_pool -- --width 960 --height 540 --start 0 --frames 8 --fps 3 --diagnostics --out ./out/rock_pool
+```
+
+A wave strikes the rim of a carved rock pool, throws up spray, runs in through a gap and leaves foam, bubbles and wet rock while it drains. One `shore::Whitewater` run drives all of it. The relief of the foam and the drops are geometry that Beauty and Clay share; foam cover, bubbles below the surface and wetness only shade Beauty. The command writes `beauty_NNNN.png`, `clay_NNNN.png` and `qa_NNNN.json` for 8 moments a third of a second apart. `--diagnostics` adds `particles_NNNN.png` (bubbles blue, foam yellow, spray red) and `wetness_NNNN.png` (orange dry, blue wet), which are not part of the pair or its QA. Without options it renders one 640×360 frame. The frame rate must divide 60. The wave follows a formula, not a fluid solver.
+
 ### Lay a cloud on the ground
 
 ```bash
@@ -1196,6 +1204,7 @@ Rows use columns. Read a row to see what a module depends on. The figure shows t
 | `examples/open_water.rs` | Draws a `WaveField` up to the horizon with a `HeightMap` |
 | `examples/open_sea.rs` | Draws a `Sea` up to the horizon with a `HeightMap` |
 | `examples/clear_water.rs` | Draws rocks and posts under wavy clear water, with the light pattern on the floor |
+| `examples/rock_pool.rs` | Draws a wave that breaks into a rock pool with spray, foam, bubbles and wet rock, and diagnostic views |
 | `examples/ground_cloud.rs` | Draws a cloud on the ground around solid objects |
 | `examples/powder_slope.rs` | Sends a cloud of grains down a slope and draws it |
 | `examples/rolling_rocks.rs` | Rolls rocks down a slope and renders Beauty and Clay |

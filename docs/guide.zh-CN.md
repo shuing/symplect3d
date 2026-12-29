@@ -293,6 +293,14 @@ cargo run --release --example clear_water -- 1280 720 16 ./out/clear
 
 岩石和两根木桩位于起伏的清水之下，水向沙岸渐渐变浅，水底映着光的花纹。为了便于观察波形，Clay 把水面画成不透明的灰色；输出目录中还会保存 `clay_behind.png`，即水面以下内容的 Clay 视图。参数依次为宽、高、采样数和可选的输出目录。
 
+### 让海浪冲进岩石潮池
+
+```bash
+cargo run --release --example rock_pool -- --width 960 --height 540 --start 0 --frames 8 --fps 3 --diagnostics --out ./out/rock_pool
+```
+
+海浪撞上岩石潮池的边缘，激起飞沫，从缺口涌入，退去时留下泡沫、气泡和湿润的岩石。这一切由同一个 `shore::Whitewater` 驱动。泡沫的起伏和飞沫的水滴是 Beauty 与 Clay 共用的几何；泡沫覆盖、水下气泡和湿润程度只影响 Beauty 的着色。该命令为间隔 1/3 秒的 8 个时刻写出 `beauty_NNNN.png`、`clay_NNNN.png` 和 `qa_NNNN.json`。加上 `--diagnostics` 还会写出 `particles_NNNN.png`（气泡为蓝色，泡沫为黄色，飞沫为红色）和 `wetness_NNNN.png`（橙色为干，蓝色为湿），它们不属于这对图像，也不参与 QA。不带选项时渲染一帧 640×360 的图像。帧率必须能整除 60。海浪由公式给出，不是流体求解。
+
 ### 在地面上铺一团云
 
 ```bash
@@ -1196,6 +1204,7 @@ $`\mathbf p`$：像素中心。$`\mathbf X_{t'}`$：该像素当前显示的点�
 | `examples/open_water.rs` | 用 `HeightMap` 把 `WaveField` 画到地平线 |
 | `examples/open_sea.rs` | 用 `HeightMap` 把 `Sea` 画到地平线 |
 | `examples/clear_water.rs` | 绘制起伏清水下的岩石与木桩，以及水底的光斑 |
+| `examples/rock_pool.rs` | 绘制冲进岩石潮池的海浪，包括飞沫、泡沫、气泡和湿润的岩石，并输出诊断视图 |
 | `examples/ground_cloud.rs` | 绘制铺在地面、环绕物体的云 |
 | `examples/powder_slope.rs` | 让颗粒云沿斜坡流下并绘制 |
 | `examples/rolling_rocks.rs` | 让岩石滚下斜坡并渲染 Beauty 与 Clay |

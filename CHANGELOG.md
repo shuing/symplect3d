@@ -8,6 +8,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 - A prompt recipe in three languages for a 15-second close-up of a slug on a rainy wooden deck (`prompts/recipes*.md`).
 - Whitewater at rocks. `shore::Whitewater` follows a bounded number of bubbles, foam and spray where water runs against a rock, and how wet the rock is, with the same bits at any thread count. The water comes from the caller, for example from `sea::Sea`. The tracers are for the picture and measure no volume. No built-in scene uses it yet.
+- `examples/rock_pool.rs` draws a wave that breaks into a carved rock pool, with spray, foam, bubbles and wet rock from one `shore::Whitewater` run, as a Beauty and Clay pair with its QA report. `--diagnostics` adds separate views of the tracers and of the wetness. The wave follows a formula and is not a fluid solution. The design is inspired by Intertidal by Yong Su (MIT); no code or asset was taken from it.
 
 ## [0.3.0] - 2026-12-29
 
