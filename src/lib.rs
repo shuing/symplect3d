@@ -9,7 +9,7 @@
 //!
 //! ## Module map
 //!
-//! The 40 public modules, including `gpu` (feature `wgpu`), in four layers. The layers are
+//! The public modules, including `gpu` (feature `wgpu`), in four layers. The layers are
 //! a reading guide, not a dependency rule.
 //!
 //! **1. Foundation and drawing**: numbers, compute, shapes and the Beauty/Clay renderer.
@@ -25,6 +25,7 @@
 //! - [`field`], [`sea`], [`fluid`], [`film`], [`drip`], [`foam`]
 //! - [`cloth`], [`strand`], [`rope`], [`leaf`], [`foliage`]
 //! - [`rigid`], [`balloon`], [`slug`], [`shishi_odoshi`]
+//! - `soft_tissue` (feature `adult-motion`, adult avatars only)
 //!
 //! **4. Built-in scenes and verification**
 //! - [`scenes`], [`audio`], [`qa`]
@@ -85,6 +86,8 @@ pub mod sdf;
 pub mod sea;
 pub mod shishi_odoshi;
 pub mod slug;
+#[cfg(feature = "adult-motion")]
+pub mod soft_tissue;
 pub mod strand;
 pub mod subsurface;
 mod yarn;
