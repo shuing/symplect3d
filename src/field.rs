@@ -1,12 +1,13 @@
 //! Composable physical field kernels inspired by NVIDIA Warp's modular design,
 //! implemented in strictly CUDA-independent Rust with SoA layouts.
 
+use std::convert::Infallible;
 use std::ops::{Mul, Sub};
 
 use glam::{Vec2, Vec3, Vec4};
 
 use crate::backend::{ComputeBackend, CpuRayonBackend};
-use crate::math::portable::{cos, sin};
+use crate::math::portable::{cos, simd::fbm3x4, sin};
 use crate::math::{fbm2, fbm3, smoothstep, smoothstep4, Fbm3Batch, Fbm3Slots, Vec3SoA};
 
 /// Time-evolving 3D wind velocity field with synoptic drift and turbulent gusts.
@@ -28,7 +29,34 @@ impl WindField {
     /// Scattered particles share the gust but rarely share lattice corners.
     #[inline]
     fn scattered(self, t: f32) -> impl Fn(Vec3) -> Vec3 {
-        self.sampler(t, |_, p| fbm3(p, 2))
+        // One lane for each velocity component. The last lane is spare.
+        self.sampler(t, |[a, b, c]| {
+            let lanes = |axis: usize| Vec4::new(a[axis], b[axis], c[axis], c[axis]);
+            let noise = fbm3x4(lanes(0), lanes(1), lanes(2), 2);
+            [noise.x, noise.y, noise.z]
+        })
+    }
+
+    /// [Self::sample] at four points, given by their X, Y and Z coordinates.
+    // This repeats the operations of sampler in vector lanes. Change both.
+    #[inline]
+    fn scattered4(self, t: f32) -> impl Fn([Vec4; 3]) -> [Vec4; 3] {
+        let air = self.frozen(t);
+        move |[x, y, z]| {
+            let [x, y, z] = [
+                x * air.scale - air.offset.x,
+                y * air.scale - air.offset.y,
+                z * air.scale - air.offset.z,
+            ];
+            let nx = fbm3x4(x, y, z, 2) * 2.0 - 1.0;
+            let ny = fbm3x4(x + 11.3, y + 4.7, z + -8.1, 2) * 2.0 - 1.0;
+            let nz = fbm3x4(x + -5.2, y + 17.1, z + 3.4, 2) * 2.0 - 1.0;
+            [
+                air.velocity.x + nx * air.turbulence,
+                air.velocity.y + ny * 0.35 * air.turbulence,
+                air.velocity.z + nz * air.turbulence,
+            ]
+        }
     }
 
     /// Fix the time in seconds for a batch of nearby points. Pass `wind.at_time(t)`
@@ -41,7 +69,9 @@ impl WindField {
         thread_local! {
             static NOISE: [Fbm3Slots<2, 1>; 3] = const { [const { Fbm3Slots::new() }; 3] };
         }
-        self.sampler(t, |c, p| NOISE.with(|memo| memo[c].sample(p)))
+        self.sampler(t, |[a, b, c]| {
+            NOISE.with(|[x, y, z]| [x.sample(a), y.sample(b), z.sample(c)])
+        })
     }
 
     /// The parts of the field that depend on time but not on the position.
@@ -60,13 +90,16 @@ impl WindField {
 
     // The GPU kernel in src/gpu/particles.wgsl repeats these operations. Change both.
     #[inline]
-    fn sampler(self, t: f32, noise: impl Fn(usize, Vec3) -> f32) -> impl Fn(Vec3) -> Vec3 {
+    fn sampler(self, t: f32, noise: impl Fn([Vec3; 3]) -> [f32; 3]) -> impl Fn(Vec3) -> Vec3 {
         let air = self.frozen(t);
         move |p| {
             let turb_p = p * air.scale - air.offset;
-            let nx = noise(0, turb_p) * 2.0 - 1.0;
-            let ny = noise(1, turb_p + Vec3::new(11.3, 4.7, -8.1)) * 2.0 - 1.0;
-            let nz = noise(2, turb_p + Vec3::new(-5.2, 17.1, 3.4)) * 2.0 - 1.0;
+            let [nx, ny, nz] = noise([
+                turb_p,
+                turb_p + Vec3::new(11.3, 4.7, -8.1),
+                turb_p + Vec3::new(-5.2, 17.1, 3.4),
+            ])
+            .map(|n| n * 2.0 - 1.0);
             air.velocity + Vec3::new(nx, ny * 0.35, nz) * air.turbulence
         }
     }
@@ -365,6 +398,30 @@ impl CloudField {
     }
 }
 
+const NOT_FINITE: &str = "non-finite particle update";
+
+/// Replaces the velocities of some particles by those after a step.
+// ParticleField::step repeats these operations in vector lanes. Change both.
+#[inline]
+fn accelerate(
+    [px, py, pz]: [&[f32]; 3],
+    [vx, vy, vz]: [&mut [f32]; 3],
+    dt: f32,
+    acceleration: impl Fn(Vec3, Vec3) -> Vec3,
+) -> Result<(), &'static str> {
+    for i in 0..px.len() {
+        let p = Vec3::new(px[i], py[i], pz[i]);
+        let v = Vec3::new(vx[i], vy[i], vz[i]);
+        let next_v = v + acceleration(p, v) * dt;
+        let next_p = p + next_v * dt;
+        if !next_p.is_finite() || !next_v.is_finite() {
+            return Err(NOT_FINITE);
+        }
+        [vx[i], vy[i], vz[i]] = next_v.to_array();
+    }
+    Ok(())
+}
+
 /// Structure-of-Arrays (SoA) particle field for snow, sea spray, or atmospheric dust.
 #[derive(Debug, Clone)]
 pub struct ParticleField {
@@ -413,11 +470,40 @@ impl ParticleField {
     /// fallible input validation use [Self::step_with]. This wrapper panics if a
     /// component length, time step or computed state is invalid.
     pub fn step(&mut self, wind: &WindField, gravity: Vec3, drag: f32, dt: f32, t: f32) {
-        let sample = wind.scattered(t);
-        self.step_with(&CpuRayonBackend::new(), dt, |p, v| {
-            gravity + (sample(p) - v) * drag
-        })
-        .expect("invalid particle step");
+        let (sample, sample4) = (wind.scattered(t), wind.scattered4(t));
+        // The last particles of a block that do not fill four lanes.
+        let rest = |p, v| gravity + (sample(p) - v) * drag;
+        let update = |[px, py, pz]: [&[f32]; 3], [vx, vy, vz]: [&mut [f32]; 3]| {
+            let whole = px.len() / 4 * 4;
+            for i in (0..whole).step_by(4) {
+                let lanes = |values: &[f32]| Vec4::from_slice(&values[i..i + 4]);
+                let p = [lanes(px), lanes(py), lanes(pz)];
+                let v = [lanes(vx), lanes(vy), lanes(vz)];
+                let air = sample4(p);
+                let mut finite = true;
+                let next: [Vec4; 3] = std::array::from_fn(|axis| {
+                    let acceleration = gravity[axis] + (air[axis] - v[axis]) * drag;
+                    let next_v = v[axis] + acceleration * dt;
+                    let next_p = p[axis] + next_v * dt;
+                    finite &= next_v.is_finite() & next_p.is_finite();
+                    next_v
+                });
+                if !finite {
+                    return Err(NOT_FINITE);
+                }
+                for (values, next) in [&mut *vx, &mut *vy, &mut *vz].into_iter().zip(next) {
+                    next.write_to_slice(&mut values[i..i + 4]);
+                }
+            }
+            accelerate(
+                [&px[whole..], &py[whole..], &pz[whole..]],
+                [&mut vx[whole..], &mut vy[whole..], &mut vz[whole..]],
+                dt,
+                rest,
+            )
+        };
+        self.advance(&CpuRayonBackend::new(), dt, update)
+            .expect("invalid particle step");
     }
 
     /// Apply a pure acceleration kernel to independent SoA blocks. Velocity is
@@ -445,36 +531,53 @@ impl ParticleField {
         B: ComputeBackend + ?Sized,
         F: Fn(Vec3, Vec3) -> Vec3 + Send + Sync,
     {
+        self.advance(backend, dt, |positions, velocities| {
+            accelerate(positions, velocities, dt, &acceleration)
+        })
+    }
+
+    /// Advances by one step. `update` takes the positions of a block and replaces its
+    /// velocities by the next ones.
+    fn advance<B, F>(&mut self, backend: &B, dt: f32, update: F) -> Result<(), &'static str>
+    where
+        B: ComputeBackend + ?Sized,
+        F: Fn([&[f32]; 3], [&mut [f32]; 3]) -> Result<(), &'static str> + Send + Sync,
+    {
         self.check_step(dt)?;
         if dt == 0.0 || self.is_empty() {
             return Ok(());
         }
-        let mut next = self.velocities.clone();
-        let mut blocks: Vec<_> = self.positions.blocks_mut().zip(next.blocks_mut()).collect();
-        backend.try_for_each_mut(&mut blocks, |_, ([px, py, pz], [vx, vy, vz])| {
-            for i in 0..px.len() {
-                let p = Vec3::new(px[i], py[i], pz[i]);
-                let v = Vec3::new(vx[i], vy[i], vz[i]);
-                let next_v = v + acceleration(p, v) * dt;
-                let next_p = p + next_v * dt;
-                if !next_p.is_finite() || !next_v.is_finite() {
-                    return Err("non-finite particle update");
-                }
-                [vx[i], vy[i], vz[i]] = next_v.to_array();
+        // Zeroed memory costs nothing until the workers touch it.
+        let zeros = || vec![0.0; self.velocities.len()];
+        let mut next = Vec3SoA {
+            x: zeros(),
+            y: zeros(),
+            z: zeros(),
+        };
+        let mut blocks: Vec<_> = self
+            .positions
+            .blocks_mut()
+            .zip(self.velocities.blocks_mut())
+            .zip(next.blocks_mut())
+            .collect();
+        backend.try_for_each_mut(&mut blocks, |_, (([px, py, pz], old), new)| {
+            for (new, old) in new.iter_mut().zip(old) {
+                new.copy_from_slice(old);
             }
-            Ok(())
+            let [vx, vy, vz] = new;
+            update([px, py, pz], [vx, vy, vz])
         })?;
 
-        // Contiguous component arrays let the compiler vectorize this update.
-        for (positions, speeds) in [
-            (&mut self.positions.x, &next.x),
-            (&mut self.positions.y, &next.y),
-            (&mut self.positions.z, &next.z),
-        ] {
-            for (position, speed) in positions.iter_mut().zip(speeds) {
-                *position += speed * dt;
+        // The positions move only after every block has succeeded. Contiguous component arrays
+        // let the compiler vectorize this update.
+        let Ok(()) = backend.try_for_each_mut(&mut blocks, |_, ((positions, _), speeds)| {
+            for (positions, speeds) in positions.iter_mut().zip(speeds) {
+                for (position, speed) in positions.iter_mut().zip(speeds.iter()) {
+                    *position += speed * dt;
+                }
             }
-        }
+            Ok::<(), Infallible>(())
+        });
         self.velocities = next;
         Ok(())
     }
@@ -525,6 +628,100 @@ mod tests {
         let p = pf.positions.get(0);
         assert!(p.x > 0.0);
         assert!(p.y < 5.0);
+    }
+
+    #[test]
+    fn particle_lanes_have_the_bits_of_single_particles() {
+        let wind = WindField {
+            base_velocity: Vec3::new(9.5, -0.3, 2.5),
+            gust_amplitude: 3.5,
+            gust_frequency_hz: 0.28,
+            turbulence_scale: 0.7,
+        };
+        // The air as the documentation of the wind defines it, one point at a time.
+        let air = |p: Vec3, t: f32| {
+            let air = wind.frozen(t);
+            let p = p * air.scale - air.offset;
+            let noise = |shift: Vec3| fbm3(p + shift, 2) * 2.0 - 1.0;
+            let (x, y) = (fbm3(p, 2) * 2.0 - 1.0, noise(Vec3::new(11.3, 4.7, -8.1)));
+            let z = noise(Vec3::new(-5.2, 17.1, 3.4));
+            air.velocity + Vec3::new(x, y * 0.35, z) * air.turbulence
+        };
+        let bits = |v: &Vec3SoA| -> Vec<u32> {
+            let all = v.x.iter().chain(&v.y).chain(&v.z);
+            all.map(|v| v.to_bits()).collect()
+        };
+        let (gravity, drag, dt) = (Vec3::new(0.1, -9.81, 0.0), 6.0, 1.0 / 60.0);
+        // Every number of particles left after the last four lanes, in the first block and in
+        // later ones.
+        for count in (1..=9).chain(253..=260).chain([1023, 5000]) {
+            let mut start = ParticleField::with_capacity(count);
+            for i in 0..count as i32 {
+                let unit = |axis| crate::math::hash3(i, axis, 7) - 0.5;
+                // Some points lie where the noise leaves its fast path or beyond the lattice.
+                let reach = match i % 97 {
+                    13 => 2e7,
+                    57 => 1e12,
+                    _ => 80.0,
+                };
+                let p = Vec3::new(unit(0), unit(1), unit(2)) * reach;
+                start.push(p, Vec3::new(unit(3), unit(4), unit(5)) * 9.0, 0.01);
+            }
+            let mut expected = start.clone();
+            for step in 0..3 {
+                let t = step as f32 * 0.7;
+                let update = |p, v| gravity + (air(p, t) - v) * drag;
+                expected.step_with(&CpuRayonBackend, dt, update).unwrap();
+            }
+            for threads in [1, 4, 11] {
+                let mut actual = start.clone();
+                let pool = rayon::ThreadPoolBuilder::new().num_threads(threads);
+                pool.build().unwrap().install(|| {
+                    for step in 0..3 {
+                        actual.step(&wind, gravity, drag, dt, step as f32 * 0.7);
+                    }
+                });
+                let same = bits(&actual.positions) == bits(&expected.positions)
+                    && bits(&actual.velocities) == bits(&expected.velocities);
+                assert!(same, "{count} particles on {threads} threads");
+            }
+            for i in 0..count {
+                let p = start.positions.get(i);
+                let (actual, expected) = (wind.sample(p, 1.3), air(p, 1.3));
+                assert_eq!(
+                    actual.to_array().map(f32::to_bits),
+                    expected.to_array().map(f32::to_bits)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_particle_that_overflows_in_any_lane_leaves_all_unchanged() {
+        let wind = WindField {
+            base_velocity: Vec3::X,
+            gust_amplitude: 0.0,
+            gust_frequency_hz: 1.0,
+            turbulence_scale: 0.5,
+        };
+        // Four lanes of the second block and the particle after the last four lanes.
+        for bad in [256, 257, 258, 259, 512] {
+            for axis in 0..3 {
+                let mut particles = ParticleField::with_capacity(513);
+                for i in 0..513 {
+                    let mut v = Vec3::Y;
+                    v[axis] = if i == bad { f32::MAX } else { v[axis] };
+                    particles.push(Vec3::X * i as f32, v, 0.01);
+                }
+                let before = particles.clone();
+                let step = || particles.step(&wind, Vec3::ZERO, -9.0, 1.0, 0.0);
+                assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(step)).is_err());
+                for i in 0..513 {
+                    assert_eq!(particles.positions.get(i), before.positions.get(i));
+                    assert_eq!(particles.velocities.get(i), before.velocities.get(i));
+                }
+            }
+        }
     }
 
     #[test]
