@@ -679,9 +679,9 @@ where
 ///
 /// A ray that skims a surface takes short steps. If `max_steps` run out before `t_max`, the
 /// rest of the ray is not looked at and counts as clear, so raise `max_steps` if distant
-/// occluders go missing. Shadows of a [Bvh](crate::bvh::Bvh) or a
-/// [HeightMap](crate::heightmap::HeightMap) are not part of the field: return 0 if a ray
-/// toward the light hits them.
+/// occluders go missing, or see [soft_shadow_with]. Shadows of a mesh or a
+/// [HeightMap](crate::heightmap::HeightMap) are not part of the field: see
+/// [soft_shadow_occluded].
 pub fn soft_shadow<F>(
     origin: Vec3,
     dir: Vec3,
@@ -694,6 +694,85 @@ pub fn soft_shadow<F>(
 where
     F: Fn(Vec3) -> SdfSample,
 {
+    let config = ShadowConfig {
+        t_min,
+        t_max,
+        k,
+        max_steps,
+        min_step: 0.0,
+        min_step_per_distance: 0.0,
+    };
+    soft_shadow_with(origin, dir, config, sdf)
+}
+
+/// Settings of [soft_shadow_with].
+///
+/// The least step is the larger of `min_step` and `t * min_step_per_distance` at the distance
+/// `t` along the ray. Both are 0 by default, so that no step is longer than the distance to
+/// the scene. A least step saves steps where a ray skims a surface, but **the ray can then
+/// jump over parts thinner than the step**: `min_step_per_distance: 0.002` steps 2 mm at
+/// 1 m and 1 cm at 5 m, too long for a 2 mm wire. A value of either that is negative or not
+/// finite counts as 0.
+///
+/// ```
+/// use symplect3d::sdf::ShadowConfig;
+///
+/// let config = ShadowConfig {
+///     max_steps: 64,
+///     min_step: 1e-4,
+///     ..ShadowConfig::default()
+/// };
+/// assert_eq!(config.min_step_per_distance, 0.0);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShadowConfig {
+    /// Distance along the ray where the march starts. It keeps the ray off the surface that
+    /// it leaves. The default is 1 mm.
+    pub t_min: f32,
+    /// Distance where the march ends. The default is 10 m.
+    pub t_max: f32,
+    /// Hardness: a ray that passes `d` from a surface at the distance `t` sees `k * d / t`.
+    /// The default is 16.
+    pub k: f32,
+    /// Most steps of the march. The default is 128.
+    pub max_steps: u32,
+    /// Least step in metres. The default is 0.
+    pub min_step: f32,
+    /// Least step for each metre along the ray. The default is 0.
+    pub min_step_per_distance: f32,
+}
+
+impl Default for ShadowConfig {
+    fn default() -> Self {
+        Self {
+            t_min: 1e-3,
+            t_max: 10.0,
+            k: 16.0,
+            max_steps: 128,
+            min_step: 0.0,
+            min_step_per_distance: 0.0,
+        }
+    }
+}
+
+/// [soft_shadow] with the settings in a [ShadowConfig], which can also set a least step.
+/// Without one, the two give the same bits.
+///
+/// The penumbra follows Sebastian Aaltonen's use of the previous step: where the distance
+/// stops growing, the nearest point that two steps allow is read as well. `dir` must be a
+/// unit vector.
+pub fn soft_shadow_with<F>(origin: Vec3, dir: Vec3, config: ShadowConfig, sdf: F) -> f32
+where
+    F: Fn(Vec3) -> SdfSample,
+{
+    let ShadowConfig {
+        t_min,
+        t_max,
+        k,
+        max_steps,
+        min_step,
+        min_step_per_distance,
+    } = config;
     let mut res = 1.0f32;
     let mut t = t_min.max(1e-6);
     if t > t_max {
@@ -702,6 +781,15 @@ where
     // A fixed length would not fit both small and large scenes.
     let contact = (t_max / 50_000.0).min(1e-4);
     let longest = t_max * 3.0 / 10.0;
+    // A NaN or endless least step would make every step the longest one.
+    let length = |least: f32| {
+        if least.is_finite() && least > 0.0 {
+            least
+        } else {
+            0.0
+        }
+    };
+    let (min_step, min_step_per_distance) = (length(min_step), length(min_step_per_distance));
     // The distances at the last two points and the step from the last one, 0 before the first.
     let (mut before, mut last, mut step) = (0.0f32, 0.0f32, 0.0f32);
     for _ in 0..max_steps {
@@ -735,7 +823,9 @@ where
                 res = min(k * between / at, res);
             }
         }
-        let next = t + h.min(longest);
+        // The floor is 0 unless the caller asks for one, and then `h` is the step.
+        let floor = max(min_step, t * min_step_per_distance);
+        let next = t + max(h, floor).min(longest);
         if next <= t {
             // The surface is nearer than the rounding of `t`.
             return 0.0;
@@ -747,6 +837,57 @@ where
         }
     }
     res.clamp(0.0, 1.0)
+}
+
+/// [soft_shadow_with] for a scene that also has occluders outside the distance field, such as
+/// a [TriangleBvh](crate::bvh::TriangleBvh), a [Bvh](crate::bvh::Bvh) or a
+/// [HeightMap](crate::heightmap::HeightMap).
+///
+/// `occluded` gets the ray from `t_min` on and its length up to `t_max`, and returns true if
+/// anything blocks it. The result is then 0 and the field is not read. These occluders cast
+/// hard shadows, and only the field has a penumbra. It is not called if `t_min` is beyond
+/// `t_max`.
+///
+/// ```
+/// use symplect3d::bvh::TriangleBvh;
+/// use symplect3d::glam::{Vec2, Vec3};
+/// use symplect3d::heightmap::HeightMap;
+/// use symplect3d::sdf::{sd_sphere, soft_shadow_occluded, SdfSample, ShadowConfig};
+///
+/// let mesh = TriangleBvh::new(
+///     &[Vec3::new(-1.0, 2.0, -1.0), Vec3::new(1.0, 2.0, -1.0), Vec3::new(0.0, 2.0, 1.0)],
+///     &[[0, 1, 2]],
+/// )?;
+/// let ground = HeightMap::from_fn(Vec2::splat(-4.0), 0.5, 17, 17, |_| 0.0)?;
+/// let ball = |p: Vec3| SdfSample::new(sd_sphere(p - Vec3::new(3.0, 1.0, 0.0), 0.5), 1);
+/// let shadow = |from: Vec3| {
+///     let blocked = |ray: &symplect3d::math::Ray, length| {
+///         mesh.any(ray, length) || ground.intersect(ray, 0.0, length, 0).is_some()
+///     };
+///     soft_shadow_occluded(from, Vec3::Y, ShadowConfig::default(), blocked, ball)
+/// };
+/// // Below the triangle, and in the open.
+/// assert_eq!(shadow(Vec3::new(0.0, 0.01, 0.0)), 0.0);
+/// assert_eq!(shadow(Vec3::new(-2.0, 0.01, 0.0)), 1.0);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn soft_shadow_occluded<O, F>(
+    origin: Vec3,
+    dir: Vec3,
+    config: ShadowConfig,
+    occluded: O,
+    sdf: F,
+) -> f32
+where
+    O: FnOnce(&Ray, f32) -> bool,
+    F: Fn(Vec3) -> SdfSample,
+{
+    let start = config.t_min.max(0.0);
+    if start <= config.t_max && occluded(&Ray::new(origin + dir * start, dir), config.t_max - start)
+    {
+        return 0.0;
+    }
+    soft_shadow_with(origin, dir, config, sdf)
 }
 
 #[cfg(test)]
@@ -1414,5 +1555,193 @@ mod tests {
                 trace(&rays[..count], (0.0, 20.0), max_steps, 1e-4, sdf);
             }
         }
+    }
+
+    /// A wire of 2 mm along z, 1 m above the origin.
+    fn wire(p: Vec3) -> SdfSample {
+        let (a, b) = (Vec3::new(0.0, 1.0, -0.5), Vec3::new(0.0, 1.0, 0.5));
+        SdfSample::new(sd_capsule(p, a, b, 0.001), 1)
+    }
+
+    #[test]
+    fn soft_shadow_with_keeps_the_shadow_of_a_wire_of_2_mm_whole() {
+        let suns = [
+            Vec3::Y,
+            Vec3::new(0.6, 0.8, 0.0),
+            Vec3::new(0.96, 0.28, 0.0),
+        ];
+        // Least steps of 2 cm, and of 2 mm for each metre along the ray.
+        let coarse =
+            [(0.02, 0.0), (0.0, 0.002)].map(|(min_step, min_step_per_distance)| ShadowConfig {
+                min_step,
+                min_step_per_distance,
+                ..ShadowConfig::default()
+            });
+        let mut missed = [0, 0];
+        for sun in suns {
+            // Floor points whose rays pass up to 0.8 mm beside the axis of the wire.
+            for (i, j) in (0..81).flat_map(|i| (0..17).map(move |j| (i, j))) {
+                let cross = Vec3::new((j - 8) as f32 * 1e-4, 1.0, i as f32 * 0.01 - 0.4);
+                let floor = cross - sun / sun.y;
+                let shadow = soft_shadow_with(floor, sun, ShadowConfig::default(), wire);
+                assert_eq!(shadow, 0.0, "{sun} {floor}");
+                for (config, missed) in coarse.into_iter().zip(&mut missed) {
+                    *missed += u32::from(soft_shadow_with(floor, sun, config, wire) > 0.0);
+                }
+            }
+        }
+        assert!(missed.iter().all(|&n| n > 500), "{missed:?}");
+    }
+
+    #[test]
+    fn a_least_step_takes_a_skimming_ray_past_the_steps_that_ran_out() {
+        // A ray 1 mm above a floor toward a ball 2 m away.
+        let field = |p: Vec3| {
+            let ball = sd_sphere(p - Vec3::new(2.0, 0.0, 0.0), 0.3);
+            SdfSample::new(ball.min(p.y), 1)
+        };
+        let origin = Vec3::new(0.0, 1e-3, 0.0);
+        let config = ShadowConfig {
+            k: 1000.0,
+            max_steps: 64,
+            ..ShadowConfig::default()
+        };
+        assert_eq!(soft_shadow_with(origin, Vec3::X, config, field), 1.0);
+        for least in [
+            ShadowConfig {
+                min_step: 0.05,
+                ..config
+            },
+            ShadowConfig {
+                min_step_per_distance: 0.1,
+                ..config
+            },
+        ] {
+            let shadow = soft_shadow_with(origin, Vec3::X, least, field);
+            assert_eq!(shadow, 0.0, "{least:?}");
+        }
+    }
+
+    #[test]
+    fn soft_shadow_with_draws_a_grazing_penumbra_without_rings() {
+        let ball = |p: Vec3| sd_sphere(p - Vec3::new(0.0, 0.5, 0.0), 0.5).min(p.y);
+        let sun = Vec3::new(0.96, 0.28, 0.0);
+        for min_step in [0.0, 1e-4] {
+            let config = ShadowConfig {
+                t_min: 0.01,
+                t_max: 6.0,
+                k: 32.0,
+                max_steps: 256,
+                min_step,
+                ..ShadowConfig::default()
+            };
+            // Across the edge of the long shadow, in steps of 2 mm.
+            for i in 0..600 {
+                let floor = Vec3::new(-1.8, 2e-3, i as f32 * 0.002);
+                let actual = soft_shadow_with(floor, sun, config, |p| SdfSample::new(ball(p), 1));
+                let least = (0..=20_000).fold(1.0f32, |least, step| {
+                    let t = 0.01 + step as f32 * (5.99 / 20_000.0);
+                    least.min((32.0 * ball(floor + sun * t) / t).max(0.0))
+                });
+                assert!(
+                    (actual - least).abs() < 0.005,
+                    "{min_step} {floor}: {actual} {least}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_least_step_that_is_no_length_counts_as_none() {
+        let ball = |p: Vec3| SdfSample::new(sd_sphere(p - Vec3::X, 0.25), 1);
+        let config = ShadowConfig::default();
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0] {
+            for least in [
+                ShadowConfig {
+                    min_step: bad,
+                    ..config
+                },
+                ShadowConfig {
+                    min_step_per_distance: bad,
+                    ..config
+                },
+            ] {
+                let shadow = soft_shadow_with(Vec3::ZERO, Vec3::X, least, ball);
+                assert_eq!(shadow, 0.0, "{least:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn soft_shadow_with_does_not_depend_on_the_number_of_threads() {
+        use rayon::prelude::*;
+        let sun = Vec3::new(0.96, 0.28, 0.0);
+        let config = ShadowConfig {
+            min_step: 1e-4,
+            min_step_per_distance: 2e-4,
+            ..ShadowConfig::default()
+        };
+        let run = |threads| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| {
+                    (0..4096)
+                        .into_par_iter()
+                        .map(|i| {
+                            let cross = Vec3::new(
+                                (i % 64) as f32 * 4e-2 - 1.28,
+                                1.0,
+                                (i / 64) as f32 * 0.02 - 0.64,
+                            );
+                            soft_shadow_with(cross - sun / sun.y, sun, config, wire).to_bits()
+                        })
+                        .collect::<Vec<_>>()
+                })
+        };
+        let one = run(1);
+        assert!(one.contains(&0) && one.contains(&1.0f32.to_bits()));
+        for threads in [2, 5] {
+            assert_eq!(one, run(threads), "{threads} threads");
+        }
+    }
+
+    #[test]
+    fn soft_shadow_occluded_adds_hard_shadows_to_those_of_the_field() {
+        let config = ShadowConfig::default();
+        let origin = Vec3::new(0.01, 1e-3, 0.0);
+        let sun = Vec3::new(0.02, 1.0, 0.0).normalize();
+        let near = |p: Vec3| SdfSample::new(sd_sphere(p - Vec3::new(0.17, 1.0, 0.0), 0.1), 1);
+        let lit = soft_shadow_with(origin, sun, config, near);
+        assert!(lit > 0.0 && lit < 1.0, "{lit}");
+        let open = soft_shadow_occluded(
+            origin,
+            sun,
+            config,
+            |ray, length| {
+                assert_eq!(ray.origin, origin + sun * config.t_min);
+                assert_eq!(length, config.t_max - config.t_min);
+                false
+            },
+            near,
+        );
+        assert_eq!(open.to_bits(), lit.to_bits());
+        let blocked = soft_shadow_occluded(
+            origin,
+            sun,
+            config,
+            |_, _| true,
+            |_| panic!("the field is not read"),
+        );
+        assert_eq!(blocked, 0.0);
+        // Nothing lies between a start beyond the end and the end.
+        let empty = ShadowConfig {
+            t_min: 2.0,
+            t_max: 1.0,
+            ..config
+        };
+        let shadow = soft_shadow_occluded(origin, sun, empty, |_, _| panic!("no ray"), near);
+        assert_eq!(shadow, 1.0);
     }
 }
