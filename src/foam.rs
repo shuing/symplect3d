@@ -62,6 +62,7 @@
 //! Bubbles do not merge by rupture of the film between them, and the gas is not compressible.
 
 use std::f64::consts::PI;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 use glam::Vec3;
@@ -272,6 +273,10 @@ const ADHESION: f32 = 0.5;
 const SWEEPS: usize = 10;
 /// Bubbles per parallel task.
 const TASK: usize = 512;
+/// Largest number of neighbor links of one search, with each pair of neighbors counted from
+/// both sides. Bubbles that crowd into one place have about as many links as the square of
+/// their number, more than memory or a u32 can hold.
+const MOST_LINKS: usize = 1 << 27;
 
 /// Properties of a lather in SI units. The defaults are representative values for a shampoo,
 /// not measurements.
@@ -533,7 +538,8 @@ impl Lather {
     ///
     /// The state stays unchanged if the step, the state or a result is invalid: a negative or
     /// non-finite `dt` or gravity, substeps outside 1 to 1000, vectors of different lengths,
-    /// or a bubble outside the ranges of [Lather::add].
+    /// a bubble outside the ranges of [Lather::add], or bubbles so crowded that they have more
+    /// than 134,217,728 (2^27) neighbors in total.
     pub fn step_with<B>(&mut self, backend: &B, step: LatherStep) -> Result<(), &'static str>
     where
         B: ComputeBackend + ?Sized,
@@ -589,7 +595,7 @@ impl Lather {
 
     /// Pairs of bubbles that touch or attract each other. The search uses cells sorted by
     /// their coordinates, so any spread of the bubbles fits in memory.
-    fn neighbors<B: ComputeBackend + ?Sized>(&self, backend: &B) -> Near {
+    fn neighbors<B: ComputeBackend + ?Sized>(&self, backend: &B) -> Result<Near, &'static str> {
         let n = self.len();
         let (position, radius, id) = (&self.position, &self.radius, &self.id);
         let largest = radius.iter().fold(0.0f32, |a, &r| a.max(r));
@@ -609,7 +615,10 @@ impl Lather {
         // Each pair belongs to its larger bubble, which therefore looks twice its radius far.
         let mut found: Vec<Vec<u32>> = vec![Vec::new(); n];
         let mut tasks: Vec<_> = found.chunks_mut(TASK).collect();
-        let done: Result<(), ()> = backend.try_for_each_mut(&mut tasks, |t, task| {
+        // Counted during the search, which therefore stops before the lists outgrow memory.
+        // Every bubble adds its own pairs once, so whether this fails depends on the total only.
+        let pairs = AtomicUsize::new(0);
+        backend.try_for_each_mut(&mut tasks, |t, task| {
             for (k, list) in task.iter_mut().enumerate() {
                 let i = t * TASK + k;
                 let (p, r) = (position[i], radius[i]);
@@ -630,10 +639,14 @@ impl Lather {
                         }
                     }
                 }
+                let before = pairs.fetch_add(list.len(), Ordering::Relaxed);
+                if before.saturating_add(list.len()) > MOST_LINKS / 2 {
+                    return Err("too many neighboring bubbles");
+                }
             }
             Ok(())
-        });
-        debug_assert!(done.is_ok());
+        })?;
+        // No count below exceeds MOST_LINKS, so none overflows a u32.
         let mut start = vec![0u32; n + 1];
         for (i, list) in found.iter().enumerate() {
             start[i + 1] += list.len() as u32;
@@ -671,7 +684,7 @@ impl Lather {
             Ok(())
         });
         debug_assert!(done.is_ok());
-        Near { start, other }
+        Ok(Near { start, other })
     }
 
     /// Unit vector from bubble `i` to bubble `j` and their distance.
@@ -694,7 +707,7 @@ impl Lather {
         h: f32,
         gravity: Vec3,
     ) -> Result<(), &'static str> {
-        let near = self.neighbors(backend);
+        let near = self.neighbors(backend)?;
         let n = self.len();
         let froth = self.froth;
         let k = froth.stiffness;
@@ -798,7 +811,7 @@ impl Lather {
         backend: &B,
         dt: f32,
     ) -> Result<(), &'static str> {
-        let near = self.neighbors(backend);
+        let near = self.neighbors(backend)?;
         let n = self.len();
         let froth = self.froth;
         // Gas that bubble j sends to bubble i, before the limit.
@@ -968,7 +981,7 @@ mod tests {
             };
             lather.add(p, r, 500e-9).unwrap();
         }
-        let near = lather.neighbors(&CpuRayonBackend::new());
+        let near = lather.neighbors(&CpuRayonBackend::new()).unwrap();
         for i in 0..lather.len() {
             let brute: Vec<u32> = (0..lather.len())
                 .filter(|&j| {
@@ -980,5 +993,18 @@ mod tests {
                 .collect();
             assert_eq!(near.of(i), brute, "bubble {i}");
         }
+    }
+
+    #[test]
+    fn bubbles_crowded_into_one_place_are_an_error() {
+        let mut lather = Lather::new(Froth::default()).unwrap();
+        // Every pair touches, and 65,537 * 65,536 links do not fit in a u32.
+        for _ in 0..65_537 {
+            lather.add(Vec3::Z * 1e-3, 1e-3, 500e-9).unwrap();
+        }
+        let hash = lather.state_hash();
+        let result = lather.step_with(&CpuRayonBackend::new(), LatherStep::default());
+        assert_eq!(result, Err("too many neighboring bubbles"));
+        assert_eq!(lather.state_hash(), hash);
     }
 }

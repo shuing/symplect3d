@@ -362,6 +362,24 @@ fn free_fall_and_free_tumbling_follow_theory() {
     assert!(w.bodies()[0].angular_velocity().distance(spin) > 0.5);
 }
 
+#[test]
+fn a_fast_spin_turns_by_its_whole_angle() {
+    // 300 rad/s for 0.1 s is 30 rad, far beyond the angles that a series can take whole.
+    for spin in [300.0_f32, -300.0] {
+        let shape = cuboid(Vec3::new(0.5, 0.1, 0.3));
+        let body = RigidBody::new(&shape, ROCK, Vec3::ZERO)
+            .unwrap()
+            .with_velocity(Vec3::ZERO, Vec3::Z * spin)
+            .unwrap();
+        let mut w = world(0.0, [body]);
+        w.step(&void, 0.1, &mut Vec::new()).unwrap();
+        let turned = w.bodies()[0].orientation() * Vec3::X;
+        let (sin, cos) = (f64::from(spin) * f64::from(0.1_f32)).sin_cos();
+        let expected = Vec3::new(cos as f32, sin as f32, 0.0);
+        assert!(turned.distance(expected) < 1e-4, "{turned} not {expected}");
+    }
+}
+
 /// Two rocks in free space, aimed past each other's centres and spinning.
 fn pair(seed: u32, restitution: f32, friction: f32) -> RigidWorld {
     let u = |k: i32| symplect3d::math::hash2(seed as i32, 100 + k) - 0.5;

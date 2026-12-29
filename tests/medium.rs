@@ -431,6 +431,18 @@ fn invalid_grids_and_directions_are_rejected() {
     assert!(depth.data().iter().all(|&v| v == 100.0));
 }
 
+/// The diagonal of this box is longer than f32 can say, but its edges are not.
+#[test]
+fn a_path_through_a_box_too_long_for_f32_is_an_error() {
+    let g = DensityGrid::new(Vec3::ZERO, 1.5e38, [2; 3], vec![0.0; 8]).unwrap();
+    let depth = |dir| optical_depth(&g, dir, |_| 0.0, &CpuRayonBackend).map(|d| d.data().to_vec());
+    assert_eq!(
+        depth(Vec3::ONE),
+        Err("the path through the grid is too long for f32")
+    );
+    assert_eq!(depth(Vec3::X), Ok(vec![0.0; 8]));
+}
+
 #[test]
 fn march_rejects_invalid_input_and_bounds_the_number_of_steps() {
     let density = uniform();

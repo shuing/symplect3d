@@ -44,6 +44,12 @@ fn retry(item: u32) -> bool {
     }
     doubtful = false;
     let slot = atomicAdd(&retries[3], 1u);
+    // Only a kernel with a second dispatch has room for the items. This catches native
+    // arithmetic that the host did not recognize, which must not write past the list.
+    if slot >= arrayLength(&retries) - 4u {
+        fail(item);
+        return true;
+    }
     atomicStore(&retries[slot + 4u], item);
     // Rows of 65,535 groups, the portable limit per dimension.
     let group = slot / 64u;

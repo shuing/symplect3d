@@ -48,6 +48,7 @@
 //!
 //! [math::portable]: crate::math::portable
 
+use std::f64::consts::{PI, TAU};
 use std::io::{self, Error, ErrorKind};
 
 use glam::{DMat3, DQuat, DVec3, Mat3, Quat, Vec2, Vec3};
@@ -597,13 +598,28 @@ fn normalized(q: DQuat) -> DQuat {
     DQuat::from_xyzw(q.x / n, q.y / n, q.z / n, q.w / n)
 }
 
+/// [sin_cos] of any finite angle. Angles up to 2, where its series holds, keep their bits.
+fn sin_cos_any(x: f64) -> (f64, f64) {
+    if x.abs() <= 2.0 {
+        return sin_cos(x);
+    }
+    // `%` is exact, so it gives the same bits on every platform.
+    let mut rest = x % TAU;
+    if rest.abs() > PI {
+        rest -= TAU.copysign(rest);
+    }
+    // Half of the rest is at most π/2.
+    let (sin, cos) = sin_cos(0.5 * rest);
+    (2.0 * sin * cos, (cos - sin) * (cos + sin))
+}
+
 /// `q` turned by the angular velocity `w` during `dt`.
 fn spun(q: DQuat, w: DVec3, dt: f64) -> DQuat {
     let angle = w.length() * dt;
     if angle <= 0.0 {
         return q;
     }
-    let (sin, cos) = sin_cos(0.5 * angle);
+    let (sin, cos) = sin_cos_any(0.5 * angle);
     let axis = w.normalize_or_zero() * sin;
     normalized(DQuat::from_xyzw(axis.x, axis.y, axis.z, cos) * q)
 }

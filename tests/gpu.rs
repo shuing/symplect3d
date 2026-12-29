@@ -297,6 +297,69 @@ fn a_native_kernel_that_ignores_doubtful_results_is_rejected() {
 }
 
 #[test]
+fn native_arithmetic_is_recognized_in_any_module_that_holds_it() {
+    let source = "fn kernel(item: u32) {
+        let half = mul(data[item], 0x3f000000u);
+        if retry(item) { return; }
+        data[item] = half;
+    }";
+    // Every item is doubtful, far more than a list of no room would hold.
+    let data = vec![1e-38_f32.to_bits(); 300];
+    let halves = vec![(1e-38_f32 * 0.5).to_bits(); 300];
+    let newline = format!("{NATIVE}\n");
+    let joined = format!("{NATIVE}{source}");
+    let modules: [&[&str]; 3] = [
+        &[&newline, source],
+        &[&joined],
+        &[NATIVE.trim_end(), source],
+    ];
+    // A changed copy is not recognized, so it gets no second dispatch and no list.
+    let changed = NATIVE.replace("IEEE 754", "IEEE-754");
+    assert_ne!(changed, NATIVE);
+    each_gpu(|gpu| {
+        for modules in modules {
+            let kernel = gpu.kernel(modules).unwrap();
+            let results = gpu.launch(&kernel, 300, &[[]], &data).unwrap();
+            assert_eq!(results, halves);
+        }
+        let kernel = gpu.kernel(&[&changed, source]).unwrap();
+        let error = gpu.launch(&kernel, 300, &[[]], &data).unwrap_err();
+        assert_eq!(error, GpuError::Rejected { pass: 0, item: 0 });
+    });
+}
+
+#[test]
+fn operands_that_could_overflow_never_reach_native_arithmetic() {
+    // WGSL leaves an overflow open. The results here are ordinary, so only the operands can
+    // make the items doubtful.
+    let source = "fn kernel(item: u32) {
+        let at = 3u * item;
+        let sum = add(data[at], data[at + 1u]);
+        let summed = doubtful;
+        doubtful = false;
+        let product = mul(data[at], data[at + 2u]);
+        data[at] = sum;
+        data[at + 1u] = product;
+        data[at + 2u] = u32(summed) + 2u * u32(doubtful);
+        doubtful = false;
+    }";
+    let huge = 2.0_f32.powi(127);
+    let data = [[huge, -0.5 * huge, 0.5], [0.5 * huge, -0.25 * huge, 0.5]];
+    let data: Vec<u32> = data.concat().into_iter().map(f32::to_bits).collect();
+    each_gpu(|gpu| {
+        if !gpu.native() {
+            return;
+        }
+        let kernel = gpu.kernel(&[NATIVE, source]).unwrap();
+        let results = gpu.launch(&kernel, 2, &[[]], &data).unwrap();
+        // The first item is doubtful in both, the second one in neither.
+        assert_eq!([results[2], results[5]], [3, 0]);
+        let ordinary = [0.25 * huge, 0.25 * huge].map(f32::to_bits);
+        assert_eq!(results[3..5], ordinary);
+    });
+}
+
+#[test]
 fn noise_matches_the_cpu_at_every_magnitude() {
     let mut points: Vec<Vec3> = (0..60_000)
         .map(|i| {

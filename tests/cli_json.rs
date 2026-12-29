@@ -605,6 +605,48 @@ fn a_variable_that_asks_for_too_many_threads_is_an_error() {
     dir.run(&[&["autotune"], &SMALL[..]].concat(), 0);
 }
 
+/// Rayon still reads the old name where the new one has no number.
+#[test]
+fn the_old_variable_for_the_number_of_threads_has_the_same_limit() {
+    let dir = Scratch::with_variables(&[("RAYON_RS_NUM_CPUS", "5000")]);
+    let info = |threads: Option<&str>| {
+        let mut command = dir.command(&["info"]);
+        match threads {
+            Some(threads) => command.env("RAYON_NUM_THREADS", threads),
+            None => command.env_remove("RAYON_NUM_THREADS"),
+        };
+        command.output().unwrap()
+    };
+    for threads in [None, Some(""), Some("many")] {
+        let output = info(threads);
+        assert_eq!(output.status.code(), Some(1), "{threads:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            "symplect3d: RAYON_RS_NUM_CPUS must be at most 4096, got 5000\n",
+        );
+    }
+    // A number under the new name wins, and 0 asks for the default.
+    for threads in ["2", "0"] {
+        assert!(info(Some(threads)).status.success(), "{threads}");
+    }
+}
+
+/// The paths of all frames would not fit in memory.
+#[test]
+fn a_huge_number_of_frames_fails_at_the_first_frame_that_cannot_be_written() {
+    let dir = Scratch::new();
+    // A directory in the place of the first image ends the run there.
+    fs::create_dir_all(dir.0.join("out/beauty_0000.png")).unwrap();
+    let size = ["--pass", "beauty", "--width", "8", "--height", "4"];
+    let args = [&["render", "--frames", "4294967295"], &size[..]].concat();
+    let (code, message) = fail(&dir, &args, 1);
+    assert_eq!(code, "io_error");
+    assert!(
+        message.starts_with("frame 0000: cannot write ") && message.contains("beauty_0000.png"),
+        "{message}"
+    );
+}
+
 /// No address space has room for such a stack, so the system refuses every thread, as it does
 /// in a container that has reached its limit.
 #[cfg(all(unix, target_pointer_width = "64"))]

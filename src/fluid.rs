@@ -73,7 +73,8 @@ pub struct FluidSource {
     pub position: Vec3,
     /// Velocity in m/s that the air is pulled toward.
     pub velocity: Vec3,
-    /// Radius in m. A sphere that holds no cell centre and no face centre does nothing.
+    /// Radius in m, positive, with a square that is neither zero nor infinite in f32. A sphere
+    /// that holds no cell centre and no face centre does nothing.
     pub radius: f32,
     /// How fast the centre approaches the velocity of the source and a concentration of 1,
     /// in 1/s. The pull fades as `(1 - (distance / radius)²)²`.
@@ -231,15 +232,19 @@ impl FluidGrid {
             return Err(invalid("dt must be finite and nonnegative"));
         }
         if sources.iter().any(|s| {
+            // `share` divides by the square, so 0 / 0 at the centre must not happen.
+            let square = s.radius * s.radius;
             !(s.position.is_finite()
                 && s.velocity.is_finite()
-                && s.radius.is_finite()
                 && s.radius > 0.0
+                && square > 0.0
+                && square.is_finite()
                 && s.rate.is_finite()
                 && s.rate >= 0.0)
         }) {
             return Err(invalid(
-                "sources need a finite position and velocity, a positive radius and a rate of 0 or more",
+                "sources need a finite position and velocity, a positive radius whose square is \
+                 finite and not zero, and a rate of 0 or more",
             ));
         }
         if dt == 0.0 {
@@ -390,6 +395,10 @@ impl FluidGrid {
                 let p = world(cells.point(cells.place(row, i)));
                 for source in sources {
                     *o += (1.0 - *o).max(0.0) * source.share(p, dt);
+                }
+                // No later check reads the concentration.
+                if !o.is_finite() {
+                    return Err("non-finite fluid update");
                 }
             }
             Ok(())
@@ -1487,6 +1496,28 @@ mod tests {
         assert_eq!(bits(&g), before);
         g.step(&[source], slope, 0.05).unwrap();
         assert!(g.velocity().iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn a_radius_whose_square_is_zero_or_infinite_is_an_error() {
+        let mut g = grid([9, 9, 9], SKY);
+        let before = (g.state_hash(), bits(&g));
+        // At the centre of a cell the first two would give 0 / 0.
+        for radius in [1e-30, f32::from_bits(1), 1e20, f32::MAX, -1.0] {
+            let source = FluidSource {
+                radius,
+                ..heap(Vec3::splat(4.5))
+            };
+            assert!(g.step(&[source], still, 0.05).is_err(), "{radius:e}");
+            assert_eq!((g.state_hash(), bits(&g)), before, "{radius:e}");
+        }
+        // A square that is subnormal still works.
+        let tiny = FluidSource {
+            radius: 1e-22,
+            ..heap(Vec3::splat(4.5))
+        };
+        g.step(&[tiny], still, 0.05).unwrap();
+        assert!(g.concentration().iter().all(|c| c.is_finite()));
     }
 
     #[test]
