@@ -63,7 +63,7 @@
 
 ### Linux と Windows
 
-この版では、Linux での測定をやり直していません。GitHub Actions が、プルリクエストのたびに [`.github/workflows`](../.github/workflows) の検査を実行します。内容は、Linux x86-64 の Rust 1.85.0 と stable での整形、テスト、ドキュメント生成、Clippy、macOS と Windows でのテスト、Linux での Python テストです。これらの実行環境に GPU はありません。Linux ARM64 と Intel Mac は未検証です。
+この版では、Linux での測定をやり直していません。GitHub Actions が、プルリクエストのたびに [`.github/workflows`](../.github/workflows) の検査を実行します。内容は、Linux x86-64 の Rust 1.85.0 と stable での整形、テスト、ドキュメント生成、Clippy、Windows でのテスト、Linux での Python テストです。macOS でのテストは、`main` へのマージ後と 1 日 1 回実行します。これらの実行環境に GPU はありません。Linux ARM64 と Intel Mac は未検証です。
 
 どの環境でも `cargo test --lib portable` を実行すると、正弦、指数関数、べき乗が基準値と同じビットを返すか確認できます。
 
