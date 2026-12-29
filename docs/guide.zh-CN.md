@@ -299,7 +299,7 @@ cargo run --release --example clear_water -- 1280 720 16 ./out/clear
 cargo run --release --example rock_pool -- --width 960 --height 540 --start 0 --frames 8 --fps 3 --diagnostics --out ./out/rock_pool
 ```
 
-海浪撞上岩石潮池的边缘，激起飞沫，从缺口涌入，退去时留下泡沫、气泡和湿润的岩石。这一切由同一个 `shore::Whitewater` 驱动。泡沫的起伏和飞沫的水滴是 Beauty 与 Clay 共用的几何；泡沫的白色、水下气泡和湿润程度只影响 Beauty 的着色。该命令为间隔 1/3 秒的 8 个时刻写出 `beauty_NNNN.png`、`clay_NNNN.png` 和 `qa_NNNN.json`。加上 `--diagnostics` 还会写出 `particles_NNNN.png`（气泡为蓝色，泡沫为黄色，飞沫为红色）和 `wetness_NNNN.png`（橙色为干，蓝色为湿），它们不属于这对图像，也不参与 QA。已有文件会被替换，但如果输出位置是链接，程序会报错。不带选项时渲染一帧 640×360 的图像。帧率必须能整除 60。海浪由公式给出，不是流体求解。
+海浪撞上岩石潮池的边缘，激起飞沫，从缺口涌入，退去时留下泡沫、气泡和湿润的岩石。这一切由同一个 `shore::Whitewater` 驱动。泡沫的起伏和飞沫的水滴是 Beauty 与 Clay 共用的几何；泡沫的白色、水下气泡和湿润程度只影响 Beauty 的着色。该命令为间隔 1/3 秒的 8 个时刻写出 `beauty_NNNN.png`、`clay_NNNN.png` 和 `qa_NNNN.json`。加上 `--diagnostics` 还会写出 `particles_NNNN.png`（气泡为蓝色，泡沫为黄色，飞沫为红色）和 `wetness_NNNN.png`（橙色为干，蓝色为湿），它们不属于这对图像，也不参与 QA。已有文件会被替换，但如果输出位置是符号链接或无法写入的文件，程序会报错。在 Unix 上，硬链接以及所有者或用户组不同的文件也会报错。不带选项时渲染一帧 640×360 的图像。帧率必须能整除 60。海浪由公式给出，不是流体求解。
 
 ### 在地面上铺一团云
 

@@ -1,6 +1,6 @@
 //! The rock pool example: matched passes, the course of a wave in the diagnostic views and
 //! equal output for any number of threads. The command line refuses options without an image
-//! and destinations that are links.
+//! and destinations that are links or belong to someone else.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -327,11 +327,11 @@ fn a_failed_write_keeps_the_old_files() {
     fs::create_dir(&pool).unwrap();
     fs::write(pool.join("a"), b"old").unwrap();
     let files: [(PathBuf, Save<'_>); 2] = [
-        (pool.join("a"), Box::new(|path| fs::write(path, b"new"))),
+        (pool.join("a"), Box::new(|writer| writer.write_all(b"new"))),
         (
             pool.join("b"),
-            Box::new(|path| {
-                fs::write(path, b"half")?;
+            Box::new(|writer| {
+                writer.write_all(b"half")?;
                 Err(io::Error::other("the disk is full"))
             }),
         ),
@@ -391,12 +391,12 @@ fn a_link_that_appears_late_is_not_followed() {
     fs::create_dir(&pool).unwrap();
     let (first, second) = (pool.join("a"), pool.join("b"));
     let files: [(PathBuf, Save<'_>); 2] = [
-        (first.clone(), Box::new(|path| fs::write(path, b"first"))),
+        (first.clone(), Box::new(|writer| writer.write_all(b"first"))),
         (
             second.clone(),
-            Box::new(|path| {
+            Box::new(|writer| {
                 std::os::unix::fs::symlink(&first, &second)?;
-                fs::write(path, b"second")
+                writer.write_all(b"second")
             }),
         ),
     ];
@@ -404,4 +404,171 @@ fn a_link_that_appears_late_is_not_followed() {
     assert!(publish(&files).is_err());
     assert_eq!(fs::read(&first).unwrap(), b"old");
     assert_eq!(dir.files().len(), 2, "a temporary file is left");
+}
+
+#[cfg(unix)]
+mod unix {
+    use super::*;
+    use std::os::unix::fs::{chown, symlink, MetadataExt, PermissionsExt};
+    use std::path::Path;
+
+    /// All twelve permission bits.
+    fn mode(path: &Path) -> u32 {
+        fs::symlink_metadata(path).unwrap().mode() & 0o7777
+    }
+
+    fn set_mode(path: &Path, mode: u32) {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(self::mode(path), mode);
+    }
+
+    /// The directory `pool` with one file in it.
+    fn old_file(dir: &Scratch, name: &str) -> PathBuf {
+        let pool = dir.0.join("pool");
+        fs::create_dir(&pool).unwrap();
+        fs::write(pool.join(name), b"old").unwrap();
+        pool.join(name)
+    }
+
+    /// The temporary files in `pool`.
+    fn parts(pool: &Path) -> Vec<PathBuf> {
+        let entries = fs::read_dir(pool).unwrap().map(|e| e.unwrap().path());
+        entries
+            .filter(|p| p.extension().is_some_and(|e| e == "part"))
+            .collect()
+    }
+
+    fn replace(path: &Path) -> io::Result<()> {
+        let save: Save<'_> = Box::new(|writer| writer.write_all(b"new"));
+        publish(&[(path.to_owned(), save)])
+    }
+
+    #[test]
+    fn nobody_else_can_open_a_file_before_it_is_complete() {
+        let dir = Scratch::new();
+        let secret = old_file(&dir, "secret");
+        let pool = dir.0.join("pool");
+        set_mode(&secret, 0o600);
+        fs::write(pool.join("shared"), b"old").unwrap();
+        set_mode(&pool.join("shared"), 0o664);
+        let seen = AtomicU32::new(0);
+        let files = ["secret", "shared", "fresh"].map(|name| {
+            let save: Save<'_> = Box::new(|writer| {
+                writer.write_all(b"new")?;
+                for part in parts(&pool) {
+                    assert_eq!(mode(&part), 0o600, "{}", part.display());
+                    seen.fetch_add(1, Ordering::Relaxed);
+                }
+                Ok(())
+            });
+            (pool.join(name), save)
+        });
+        publish(&files).unwrap();
+        // One part for the first file, two for the second and three for the last.
+        assert_eq!(seen.load(Ordering::Relaxed), 6);
+        assert!(dir.files().values().all(|f| f.as_deref() == Some(b"new")));
+        // Replaced files keep their permissions, and new ones get the usual ones.
+        assert_eq!(mode(&secret), 0o600);
+        assert_eq!(mode(&pool.join("shared")), 0o664);
+        fs::write(pool.join("usual"), b"").unwrap();
+        assert_eq!(mode(&pool.join("fresh")), mode(&pool.join("usual")));
+    }
+
+    #[test]
+    fn special_permission_bits_are_not_copied() {
+        let dir = Scratch::new();
+        let file = old_file(&dir, "file");
+        for special in [0o4000, 0o2000, 0o1000] {
+            let bits = fs::Permissions::from_mode(special | 0o755);
+            let set = fs::set_permissions(&file, bits).is_ok() && mode(&file) & special != 0;
+            // A system may keep the others from ordinary users.
+            assert!(set || special != 0o4000);
+            if !set {
+                eprintln!("skipped: {special:o} cannot be set");
+                continue;
+            }
+            replace(&file).unwrap();
+            assert_eq!(mode(&file), 0o755);
+            assert_eq!(fs::read(&file).unwrap(), b"new");
+        }
+    }
+
+    #[test]
+    fn files_that_this_process_cannot_write_are_refused() {
+        let line = "--width 40 --height 24 --samples 1 --fps 6";
+        // Nobody may write the first file. Only the group may write the second, but the
+        // permissions of the owner come first.
+        for bits in [0o444, 0o460] {
+            let dir = Scratch::new();
+            let file = old_file(&dir, "clay_0008.png");
+            set_mode(&file, bits);
+            if bits == 0o460 && fs::OpenOptions::new().write(true).open(&file).is_ok() {
+                // The superuser may write any file.
+                continue;
+            }
+            for error in [
+                dir.run(line).unwrap_err(),
+                replace(&file).unwrap_err().to_string(),
+            ] {
+                assert!(error.contains("clay_0008.png"), "{error}");
+            }
+            assert_eq!(mode(&file), bits);
+            let old = BTreeMap::from([("clay_0008.png".to_owned(), Some(b"old".to_vec()))]);
+            assert_eq!(dir.files(), old);
+        }
+    }
+
+    #[test]
+    fn files_of_another_group_are_refused() {
+        let dir = Scratch::new();
+        let file = old_file(&dir, "clay_0008.png");
+        let usual = fs::metadata(&file).unwrap().gid();
+        // The other groups of this user, and one that only the superuser can choose.
+        let output = std::process::Command::new("id").arg("-G").output().unwrap();
+        let groups = String::from_utf8(output.stdout).unwrap() + " 1";
+        let Some(group) = groups
+            .split_whitespace()
+            .map(|id| id.parse().unwrap())
+            .find(|&id| id != usual && chown(&file, None, Some(id)).is_ok())
+        else {
+            eprintln!("skipped: this user has only one group");
+            return;
+        };
+        for error in [
+            dir.run("--width 40 --height 24 --samples 1 --fps 6")
+                .unwrap_err(),
+            replace(&file).unwrap_err().to_string(),
+        ] {
+            assert!(error.contains("group"), "{error}");
+        }
+        assert_eq!(fs::metadata(&file).unwrap().gid(), group);
+        let old = BTreeMap::from([("clay_0008.png".to_owned(), Some(b"old".to_vec()))]);
+        assert_eq!(dir.files(), old);
+    }
+
+    /// Someone who can write the directory swaps a temporary file for a link.
+    #[test]
+    fn a_link_in_place_of_a_temporary_file_is_not_followed() {
+        let dir = Scratch::new();
+        let file = old_file(&dir, "file");
+        let pool = dir.0.join("pool");
+        let victim = dir.0.join("victim");
+        fs::write(&victim, b"victim").unwrap();
+        set_mode(&victim, 0o640);
+        set_mode(&file, 0o666);
+        let save: Save<'_> = Box::new(|writer| {
+            let [part] = &parts(&pool)[..] else {
+                panic!("one temporary file");
+            };
+            fs::remove_file(part)?;
+            symlink(&victim, part)?;
+            writer.write_all(b"new")
+        });
+        let error = publish(&[(file.clone(), save)]).unwrap_err().to_string();
+        assert!(error.contains("took the place"), "{error}");
+        assert_eq!(fs::read(&victim).unwrap(), b"victim");
+        assert_eq!(mode(&victim), 0o640);
+        let old = BTreeMap::from([("file".to_owned(), Some(b"old".to_vec()))]);
+        assert_eq!(dir.files(), old);
+    }
 }

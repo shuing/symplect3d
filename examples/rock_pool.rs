@@ -20,7 +20,8 @@
 //! `wetness_NNNN.png` the wetness of the rock, from orange for dry to blue for wet.
 //!
 //! The files of a frame get their names when all of them are complete. They replace older
-//! files, but a link in their place is refused before anything is rendered.
+//! files, but before anything is rendered the example refuses to replace a symbolic link or a
+//! file that it cannot write and, on Unix, a hard link or a file of another owner or group.
 //!
 //! Design inspiration (INT): Yong Su (jeantimex), "Intertidal: real-time water simulation
 //! with WebGPU", 2026, MIT,
@@ -29,9 +30,11 @@
 //! there. This file is original and holds no code, constants or assets of that work. See
 //! `THIRD_PARTY_NOTICES.md`.
 use std::error::Error;
-use std::fs::{self, OpenOptions, Permissions};
-use std::io::{self, ErrorKind};
+use std::fs::{self, File, Metadata, OpenOptions, Permissions};
+use std::io::{self, BufWriter, ErrorKind, Write};
 use std::ops::Range;
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
@@ -1286,9 +1289,10 @@ pub fn wetness_view(moment: &Moment<'_>, cfg: RenderConfig) -> io::Result<ImageB
 // ---------------------------------------------------------------------------------------
 // Files
 
-/// Refuses a destination that a write could reach under another name, such as a link to
-/// another output. Returns the permissions of a file that is there to be replaced.
-fn check_destination(path: &Path) -> io::Result<Option<Permissions>> {
+/// Refuses a destination that a rename must not replace: a link, a file that this process
+/// cannot write, or one whose owner or group differs from that of the file `ours`. Returns
+/// the permissions of a file that is there to be replaced. The file stays as it is.
+fn check_destination(path: &Path, ours: &Metadata) -> io::Result<Option<Permissions>> {
     let refuse = |why: &str| {
         let message = format!("cannot write {}: {why}", path.display());
         Err(io::Error::new(ErrorKind::InvalidInput, message))
@@ -1306,67 +1310,158 @@ fn check_destination(path: &Path) -> io::Result<Option<Permissions>> {
     }
     // Elsewhere the standard library cannot tell, but a rename leaves the other name alone.
     #[cfg(unix)]
-    if std::os::unix::fs::MetadataExt::nlink(&found) > 1 {
+    if found.nlink() > 1 {
         return refuse("it is a hard link to a file with another name");
     }
     if found.permissions().readonly() {
         return refuse("it is write-protected");
     }
-    Ok(Some(found.permissions()))
+    #[cfg(unix)]
+    if (found.uid(), found.gid()) != (ours.uid(), ours.gid()) {
+        return refuse("a new file would have another owner or group");
+    }
+    #[cfg(not(unix))]
+    let _ = ours;
+    // The permission bits do not tell whether they apply to this process. Opening the file
+    // does, and does not change it.
+    let opened = match OpenOptions::new().write(true).open(path) {
+        Ok(opened) => opened,
+        Err(e) => return refuse(&e.to_string()),
+    };
+    if !is_file(&opened, &found)? {
+        return refuse("another file took its place");
+    }
+    Ok(Some(plain_permissions(&found)))
+}
+
+/// Whether both are the same file, so that no link was followed between them.
+#[cfg(unix)]
+fn is_file(file: &File, found: &Metadata) -> io::Result<bool> {
+    let file = file.metadata()?;
+    Ok((file.dev(), file.ino()) == (found.dev(), found.ino()))
+}
+
+/// The standard library cannot tell on this platform.
+#[cfg(not(unix))]
+fn is_file(_: &File, _: &Metadata) -> io::Result<bool> {
+    Ok(true)
+}
+
+/// Who may read, write and execute a file, without its set-user-ID, set-group-ID and sticky
+/// bits: new contents must not inherit those.
+fn plain_permissions(file: &Metadata) -> Permissions {
+    #[cfg(unix)]
+    return Permissions::from_mode(file.mode() & 0o777);
+    #[cfg(not(unix))]
+    file.permissions()
 }
 
 /// A new file beside its destination, removed unless it gets the name of the destination.
-struct Part(PathBuf);
+struct Part {
+    path: PathBuf,
+    /// All access goes through this handle, whatever happens to the name.
+    file: File,
+}
 
 impl Part {
-    /// Takes a name that nothing has yet, so that it cannot follow a link.
-    fn beside(path: &Path) -> io::Result<Self> {
+    /// Only this user can open the file, because nobody knows yet who may read the output.
+    fn private(path: &Path) -> io::Result<Self> {
+        Self::beside(path, 0o600)
+    }
+
+    /// The owner, group and permissions that new files get in the directory of `path`. The
+    /// standard library can only tell by creating one.
+    fn usual(path: &Path) -> io::Result<Metadata> {
+        Self::beside(path, 0o666)?.file.metadata()
+    }
+
+    /// Takes a name that nothing has yet, so that it cannot follow a link. The umask limits
+    /// `mode`, which only Unix has.
+    fn beside(path: &Path, mode: u32) -> io::Result<Self> {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(mode);
+        #[cfg(not(unix))]
+        let _ = mode;
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let mut number = 0;
         loop {
-            let part = path.with_file_name(format!(".{name}.{}-{number}.part", std::process::id()));
-            match OpenOptions::new().write(true).create_new(true).open(&part) {
+            let path = path.with_file_name(format!(".{name}.{}-{number}.part", std::process::id()));
+            match options.open(&path) {
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => number += 1,
                 Err(e) => {
-                    let message = format!("cannot create {}: {e}", part.display());
+                    let message = format!("cannot create {}: {e}", path.display());
                     return Err(io::Error::new(e.kind(), message));
                 }
-                Ok(_) => return Ok(Self(part)),
+                Ok(file) => return Ok(Self { path, file }),
             }
         }
+    }
+
+    fn write(&self, save: &Save<'_>) -> io::Result<()> {
+        let mut writer = BufWriter::new(&self.file);
+        save(&mut writer)?;
+        writer.flush()
+    }
+
+    /// Gives the file the permissions of the one it replaces, or those of any new file.
+    fn prepare(&self, path: &Path) -> io::Result<()> {
+        let permissions = match check_destination(path, &self.file.metadata()?)? {
+            Some(permissions) => permissions,
+            None => plain_permissions(&Self::usual(path)?),
+        };
+        // A rename takes whatever has the name.
+        if !is_file(&self.file, &fs::symlink_metadata(&self.path)?)? {
+            let message = format!("another file took the place of {}", self.path.display());
+            return Err(io::Error::other(message));
+        }
+        self.file.set_permissions(permissions)
     }
 }
 
 impl Drop for Part {
     fn drop(&mut self) {
         // After the rename nothing has this name.
-        let _ = fs::remove_file(&self.0);
+        let _ = fs::remove_file(&self.path);
     }
 }
 
-/// Writes one file to the path it gets.
-pub type Save<'a> = Box<dyn Fn(&Path) -> io::Result<()> + 'a>;
+/// Writes the contents of one file.
+pub type Save<'a> = Box<dyn Fn(&mut dyn Write) -> io::Result<()> + 'a>;
+
+fn write_png(image: &ImageBuffer, writer: &mut dyn Write) -> io::Result<()> {
+    let mut encoder = png::Encoder::new(writer, image.width, image.height);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().map_err(io::Error::other)?;
+    writer
+        .write_image_data(&image.rgb)
+        .map_err(io::Error::other)?;
+    writer.finish().map_err(io::Error::other)
+}
 
 /// Writes files under temporary names beside their destinations and renames them when all are
 /// complete. An error before the first rename leaves every destination as it was. A rename
 /// replaces a name and never writes through a link, even one that appeared since the check.
+///
+/// On Unix only this user can open a file before it is complete. It then gets the read, write
+/// and execute permissions of the file it replaces.
 pub fn publish(files: &[(PathBuf, Save<'_>)]) -> io::Result<()> {
+    let fail = |path: &Path, e: io::Error| {
+        io::Error::new(e.kind(), format!("cannot write {}: {e}", path.display()))
+    };
     let mut parts = Vec::new();
     for (path, save) in files {
-        let part = Part::beside(path)?;
-        save(&part.0)?;
+        let part = Part::private(path)?;
+        part.write(save).map_err(|e| fail(path, e))?;
         parts.push((part, path));
     }
     for (part, path) in &parts {
-        if let Some(permissions) = check_destination(path)? {
-            fs::set_permissions(&part.0, permissions)?;
-        }
+        part.prepare(path)?;
     }
     for (part, path) in &parts {
-        fs::rename(&part.0, path).map_err(|e| {
-            let message = format!("cannot write {}: {e}", path.display());
-            io::Error::new(e.kind(), message)
-        })?;
+        fs::rename(&part.path, path).map_err(|e| fail(path, e))?;
     }
     Ok(())
 }
@@ -1485,8 +1580,9 @@ pub fn run(args: impl Iterator<Item = String>, detail: Detail) -> Result<(), Box
     let frames = args.frames(&detail)?;
     fs::create_dir_all(&args.out)
         .map_err(|e| format!("cannot create {}: {e}", args.out.display()))?;
+    let ours = Part::usual(&args.out.join("rock_pool"))?;
     for path in frames.clone().flat_map(|frame| args.files(frame)) {
-        check_destination(&path)?;
+        check_destination(&path, &ours)?;
     }
     let mut pool = RockPool::new(detail, args.fps)?;
     let mut passed = true;
@@ -1497,15 +1593,15 @@ pub fn run(args: impl Iterator<Item = String>, detail: Detail) -> Result<(), Box
         let cfg = args.config(frame);
         let (pair, qa) = render_pair(&moment, cfg)?;
         let mut saves: Vec<Save<'_>> = vec![
-            Box::new(|path| pair.beauty.save_png(path)),
-            Box::new(|path| pair.clay.save_png(path)),
-            Box::new(|path| qa.save_json(path)),
+            Box::new(|writer| write_png(&pair.beauty, writer)),
+            Box::new(|writer| write_png(&pair.clay, writer)),
+            Box::new(|writer| writer.write_all(qa.to_json().as_bytes())),
         ];
         if args.diagnostics {
             let particles = particle_view(&moment, cfg, &pair.clay);
             let wetness = wetness_view(&moment, cfg)?;
-            saves.push(Box::new(move |path| particles.save_png(path)));
-            saves.push(Box::new(move |path| wetness.save_png(path)));
+            saves.push(Box::new(move |writer| write_png(&particles, writer)));
+            saves.push(Box::new(move |writer| write_png(&wetness, writer)));
         }
         publish(&args.files(frame).zip(saves).collect::<Vec<_>>())?;
         passed &= qa.pass;
