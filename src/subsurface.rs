@@ -295,7 +295,68 @@ impl Subsurface {
 
     /// Radiance towards the viewer. This is the counterpart of [LightingRig::shade_beauty]
     /// for a translucent body under a glossy surface film.
+    ///
+    /// `point.shadow` also dims the light that passes the body from behind. Where the front
+    /// lies in shadow and the far side in the sun, use [Self::shade_with_back_shadow].
     pub fn shade(&self, rig: &LightingRig, view_dir: Vec3, point: &TranslucentPoint) -> Vec3 {
+        self.shade_with_back_shadow(rig, view_dir, point, None)
+    }
+
+    /// [Self::shade] with a sun visibility of its own for the far side. The light that passes
+    /// the body enters there, so `Some(back_shadow)` dims it instead of `point.shadow`. The
+    /// film and the light scattered back from the front keep `point.shadow`. `None` gives the
+    /// bits of [Self::shade], which `Some(point.shadow)` matches only up to rounding.
+    ///
+    /// Ask for `back_shadow` where the light enters, `point.thickness` below the point along
+    /// the inward normal, and about other bodies only, as for `shadow`. Nothing passes a body
+    /// of infinite thickness, which has no such place, so give `None` there.
+    ///
+    /// ```
+    /// use symplect3d::glam::Vec3;
+    /// use symplect3d::material::LightingRig;
+    /// use symplect3d::sdf::{path_inside, sd_sphere, soft_shadow, SdfSample};
+    /// use symplect3d::subsurface::{Skin, TranslucentPoint};
+    ///
+    /// let skin = Skin::LIGHT.subsurface()?;
+    /// // A low sun behind a slab of skin 2 mm thick.
+    /// let rig = LightingRig {
+    ///     sun_dir: Vec3::new(10.0, -1.0, 0.0).normalize(),
+    ///     sun_color: Vec3::ONE,
+    ///     sky_zenith: Vec3::ZERO,
+    ///     sky_horizon: Vec3::ZERO,
+    ///     ground_bounce: Vec3::ZERO,
+    ///     fog_density: 0.0,
+    /// };
+    /// let slab = |p: Vec3| SdfSample::new(p.y.abs() - 1e-3, 1);
+    /// // A bead in front of it hides the sun from the point, but not from the far side.
+    /// let bead = |p: Vec3| SdfSample::new(sd_sphere(p - Vec3::new(8e-3, 3e-3, 0.0), 3e-3), 2);
+    /// let sun = |from: Vec3| soft_shadow(from, rig.sun_dir, 1e-4, 0.1, 32.0, 128, bead);
+    ///
+    /// let (p, normal) = (Vec3::Y * 1e-3, Vec3::Y);
+    /// let thickness = path_inside(p, -normal, 0.05, 1e-4, slab);
+    /// let point = TranslucentPoint {
+    ///     normal,
+    ///     curvature: 0.0,
+    ///     thickness,
+    ///     roughness: 0.4,
+    ///     specular: 0.028,
+    ///     shadow: sun(p),
+    ///     ao: 1.0,
+    /// };
+    /// let back_shadow = sun(p - normal * thickness);
+    /// assert!(point.shadow == 0.0 && back_shadow == 1.0);
+    /// assert_eq!(skin.shade(&rig, normal, &point), Vec3::ZERO);
+    /// let lit = skin.shade_with_back_shadow(&rig, normal, &point, Some(back_shadow));
+    /// assert!(lit.x > 0.0);
+    /// # Ok::<(), &'static str>(())
+    /// ```
+    pub fn shade_with_back_shadow(
+        &self,
+        rig: &LightingRig,
+        view_dir: Vec3,
+        point: &TranslucentPoint,
+        back_shadow: Option<f32>,
+    ) -> Vec3 {
         let n = point.normal.normalize_or(Vec3::Y);
         let v = view_dir.normalize_or_zero();
         let cosine = n.dot(rig.sun_dir.normalize_or_zero());
@@ -310,7 +371,12 @@ impl Subsurface {
 
         // The far side of a slab or a ball faces the opposite way.
         let through = self.transmitted(point.thickness) * (-cosine).max(0.0);
-        let leaving = (self.diffuse(cosine, point.curvature) + through) * point.shadow;
+        let diffuse = self.diffuse(cosine, point.curvature);
+        let leaving = match back_shadow {
+            // One product, not two: the sum of two would change the last bits.
+            None => (diffuse + through) * point.shadow,
+            Some(back_shadow) => diffuse * point.shadow + through * back_shadow,
+        };
         let grazing = pow5(1.0 - n.dot(v).clamp(0.0, 1.0));
         let escape = 1.0 - (point.specular + (1.0 - point.specular) * grazing);
         reflected
@@ -336,6 +402,7 @@ pub struct TranslucentPoint {
     pub specular: f32,
     /// Sun visibility, from other bodies only. The body's own shadow is part of the
     /// scattering and would cut off the light behind the terminator.
+    /// The far side can have its own value, see [Subsurface::shade_with_back_shadow].
     pub shadow: f32,
     /// Ambient occlusion.
     pub ao: f32,
@@ -548,6 +615,99 @@ mod tests {
         );
         assert_eq!(skin.transmitted(f32::INFINITY), Vec3::ZERO);
         assert!((skin.transmitted(0.0) + albedo - 1.0).abs().max_element() < 1e-6);
+    }
+
+    #[test]
+    fn back_shadow_dims_only_the_light_that_passes_the_body() {
+        let skin = Skin::LIGHT.subsurface().unwrap();
+        let black = LightingRig {
+            sun_dir: Vec3::NEG_Y,
+            sun_color: Vec3::new(3.0, 2.0, 1.0),
+            sky_zenith: Vec3::ZERO,
+            sky_horizon: Vec3::ZERO,
+            ground_bounce: Vec3::ZERO,
+            fog_density: 0.0,
+        };
+        let point = TranslucentPoint {
+            normal: Vec3::Y,
+            curvature: 0.0,
+            thickness: 1e-3,
+            roughness: 0.4,
+            specular: 0.028,
+            shadow: 0.0,
+            ao: 1.0,
+        };
+        // Seen along the normal, the film lets all but `specular` of the light out.
+        let escape = 1.0 - point.specular;
+        let through =
+            skin.transmitted(point.thickness) * black.sun_color * (escape / std::f32::consts::PI);
+        assert!(through.min_element() > 0.0);
+        let shade = |back| skin.shade_with_back_shadow(&black, Vec3::Y, &point, back);
+        assert_eq!(skin.shade(&black, Vec3::Y, &point), Vec3::ZERO);
+        assert_eq!(shade(None), Vec3::ZERO);
+        assert_eq!(shade(Some(0.0)), Vec3::ZERO);
+        for back in [0.25, 1.0] {
+            let ratio = shade(Some(back)) / (through * back);
+            assert!((ratio - 1.0).abs().max_element() < 1e-5, "{back}: {ratio}");
+        }
+    }
+
+    #[test]
+    fn without_a_back_shadow_shading_keeps_its_bits() {
+        let skin = Skin::LIGHT.subsurface().unwrap();
+        let rig = LightingRig {
+            sun_dir: Vec3::new(0.3, 0.8, -0.5).normalize(),
+            sun_color: Vec3::new(3.1, 2.7, 2.2),
+            sky_zenith: Vec3::new(0.2, 0.3, 0.6),
+            sky_horizon: Vec3::new(0.5, 0.6, 0.7),
+            ground_bounce: Vec3::new(0.3, 0.2, 0.1),
+            fog_density: 0.0,
+        };
+        let mut random = random_numbers(3);
+        let mut draw = || random() as f32;
+        // The sum of two products rounds differently in some of these points.
+        let mut split_differs = false;
+        for _ in 0..1000 {
+            let mut vector = || Vec3::new(draw(), draw(), draw()) * 2.0 - 1.0;
+            let (normal, view) = (vector(), vector().normalize());
+            let point = TranslucentPoint {
+                normal,
+                curvature: 500.0 * draw(),
+                thickness: 5e-3 * draw(),
+                roughness: draw(),
+                specular: 0.1 * draw(),
+                shadow: draw(),
+                ao: draw(),
+            };
+            // The formula of `shade` before the far side had a value of its own.
+            let n = point.normal.normalize_or(Vec3::Y);
+            let cosine = n.dot(rig.sun_dir.normalize_or_zero());
+            let v = view.normalize_or_zero();
+            let film = Material {
+                albedo: Vec3::ZERO,
+                roughness: point.roughness,
+                metallic: 0.0,
+                specular: point.specular,
+            };
+            let through = skin.transmitted(point.thickness) * (-cosine).max(0.0);
+            let grazing = pow5(1.0 - n.dot(v).clamp(0.0, 1.0));
+            let escape = 1.0 - (point.specular + (1.0 - point.specular) * grazing);
+            let expected = rig.shade_beauty(&film, n, v, point.shadow, point.ao)
+                + (skin.diffuse(cosine, point.curvature) + through)
+                    * point.shadow
+                    * rig.sun_color
+                    * (escape / std::f32::consts::PI)
+                + rig.ambient(skin.albedo(), n, point.ao);
+            let bits = |v: Vec3| v.to_array().map(f32::to_bits);
+            let actual = skin.shade(&rig, view, &point);
+            let none = skin.shade_with_back_shadow(&rig, view, &point, None);
+            assert_eq!(bits(actual), bits(expected), "{point:?}");
+            assert_eq!(bits(none), bits(expected), "{point:?}");
+            let same = skin.shade_with_back_shadow(&rig, view, &point, Some(point.shadow));
+            assert!(same.distance(expected) < 1e-5, "{same} {expected}");
+            split_differs |= bits(same) != bits(expected);
+        }
+        assert!(split_differs);
     }
 
     #[test]

@@ -306,3 +306,127 @@ fn refining_leaves_the_state_alone_and_rejects_bad_input() {
     assert!(mesh.normals.iter().all(|&n| n == Vec3::ZERO));
     assert!(mesh.positions.iter().all(|p| p.distance(Vec3::ONE) < 1e-6));
 }
+
+/// The warp direction of the reference spline, at right angles to its normal.
+fn warp(cloth: &Cloth, u: f64, v: f64) -> DVec3 {
+    let (_, du, dv) = spline(cloth, u, v);
+    let normal = dv.cross(du).normalize();
+    dv.reject_from_normalized(normal).normalize()
+}
+
+#[test]
+fn the_weave_spans_the_sheet_and_follows_the_warp() {
+    for (columns, rows) in [(2, 2), (2, 7), (9, 2), (12, 9)] {
+        let cloth = crumpled(columns, rows);
+        for factor in [1, 2, 4, 8] {
+            let plain = cloth.refined_mesh(factor).unwrap();
+            let (mesh, weave) = cloth.refined_mesh_with_weave(factor).unwrap();
+            assert_eq!((mesh.columns, mesh.rows), (plain.columns, plain.rows));
+            assert_eq!(mesh.triangles, plain.triangles);
+            let bits = |v: &[Vec3]| -> Vec<u32> {
+                v.iter()
+                    .flat_map(|v| v.to_array().map(f32::to_bits))
+                    .collect()
+            };
+            assert_eq!(bits(&mesh.positions), bits(&plain.positions));
+            assert_eq!(bits(&mesh.normals), bits(&plain.normals));
+            let (fc, fr) = (mesh.columns, mesh.rows);
+            assert_eq!((weave.uvs.len(), weave.tangents.len()), (fc * fr, fc * fr));
+            for (i, (uv, t)) in weave.uvs.iter().zip(&weave.tangents).enumerate() {
+                let (column, row) = (i % fc, i / fc);
+                let expected = Vec2::new(
+                    column as f32 / (fc - 1) as f32,
+                    row as f32 / (fr - 1) as f32,
+                );
+                assert_eq!(*uv, expected);
+                assert!((t.length() - 1.0).abs() < 1e-5, "{t}");
+                assert!(t.dot(mesh.normals[i]).abs() < 1e-5, "{t}");
+                let step = factor as f64;
+                let exact = warp(&cloth, column as f64 / step, row as f64 / step);
+                assert!(t.as_dvec3().distance(exact) < 2e-5, "{t} {exact}");
+            }
+            assert_eq!(
+                (weave.uvs[0], weave.uvs[fc * fr - 1]),
+                (Vec2::ZERO, Vec2::ONE)
+            );
+        }
+    }
+}
+
+#[test]
+fn the_warp_runs_down_the_rows_of_a_sheared_sheet() {
+    let along = Vec3::new(0.9, 0.0, 1.2);
+    let down = Vec3::new(0.3, -0.8, 0.0);
+    let place = |uv: Vec2| along * uv.x + down * uv.y;
+    let cloth = Cloth::new(8, 6, Vec2::new(0.35, 0.25), Fabric::LINEN, place).unwrap();
+    let (mesh, weave) = cloth.refined_mesh_with_weave(5).unwrap();
+    for (n, t) in mesh.normals.iter().zip(&weave.tangents) {
+        assert!(t.distance(down.normalize()) < 2e-5, "{t}");
+        // Across the warp towards larger u, not along the sheared weft.
+        let across = along.reject_from_normalized(down.normalize()).normalize();
+        assert!(n.cross(*t).distance(across) < 3e-5);
+    }
+}
+
+#[test]
+fn collapsed_sheets_have_no_warp_or_a_unit_one() {
+    // All in one point, and all on one line along the columns or the rows.
+    let places: [fn(Vec2) -> Vec3; 3] = [
+        |_| Vec3::ONE,
+        |uv| Vec3::X * (uv.x + uv.y),
+        |uv| Vec3::Z * uv.y,
+    ];
+    for place in places {
+        let cloth = Cloth::new(5, 4, Vec2::ONE, Fabric::SILK, place).unwrap();
+        let (mesh, weave) = cloth.refined_mesh_with_weave(3).unwrap();
+        assert!(mesh.normals.iter().all(|&n| n == Vec3::ZERO));
+        assert!(weave.tangents.iter().all(|&t| t == Vec3::ZERO));
+    }
+    // Nearly on a slanted line, where rounding decides the normal.
+    for bend in [0.0, 1e-7, 1e-6, 1e-4] {
+        let place =
+            |uv: Vec2| Vec3::new(0.3, 0.5, 0.7) * (uv.x + 1.3 * uv.y) + Vec3::X * bend * uv.y;
+        let cloth = Cloth::new(9, 7, Vec2::ONE, Fabric::SILK, place).unwrap();
+        let (mesh, weave) = cloth.refined_mesh_with_weave(4).unwrap();
+        for (n, t) in mesh.normals.iter().zip(&weave.tangents) {
+            if *t != Vec3::ZERO {
+                assert!((t.length() - 1.0).abs() < 1e-5, "{bend}: {t}");
+                assert!(t.dot(*n).abs() < 1e-5, "{bend}: {t} {n}");
+            }
+            assert!(*n != Vec3::ZERO || *t == Vec3::ZERO);
+        }
+    }
+}
+
+#[test]
+fn the_warp_stays_at_right_angles_to_a_normal_made_of_rounding_error() {
+    // Four vertices on one line, found by a search. One projection of `down` leaves a
+    // cosine of 1.5e-5 to the normal here.
+    let points = [
+        [0, 0, 0],
+        [0xbaff_0d5c, 0x3ec0_0351, 0x3ec2_8afc],
+        [0xbb83_897c, 0x3f46_0d5a, 0x3f48_a963],
+        [0xbc4d_d41f, 0x401a_f4a0, 0x401c_ff4c],
+    ]
+    .map(|bits: [u32; 3]| Vec3::from_array(bits.map(f32::from_bits)));
+    let place = |uv: Vec2| points[uv.y as usize * 2 + uv.x as usize];
+    let cloth = Cloth::new(2, 2, Vec2::ONE, Fabric::SILK, place).unwrap();
+    let (mesh, weave) = cloth.refined_mesh_with_weave(1).unwrap();
+    assert!(mesh.normals.iter().any(|&n| n != Vec3::ZERO));
+    for (n, t) in mesh.normals.iter().zip(&weave.tangents) {
+        if *t != Vec3::ZERO {
+            assert!((t.length() - 1.0).abs() < 1e-5, "{t}");
+            assert!(t.dot(*n).abs() < 1e-5, "{t} {n}");
+        }
+    }
+}
+
+#[test]
+fn a_weave_is_refused_where_the_mesh_is() {
+    let mut cloth = crumpled(9, 7);
+    for factor in [0, 100_000, usize::MAX] {
+        assert!(cloth.refined_mesh_with_weave(factor).is_err(), "{factor}");
+    }
+    cloth.positions.x[5] = f32::NAN;
+    assert!(cloth.refined_mesh_with_weave(2).is_err());
+}
