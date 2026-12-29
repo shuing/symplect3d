@@ -1,7 +1,9 @@
 use std::time::Instant;
 
-use symplect3d::bvh::{ray_triangle, Aabb, Bvh};
-use symplect3d::glam::Vec3;
+use symplect3d::backend::CpuRayonBackend;
+use symplect3d::bvh::{capsule_box, ray_capsule, ray_triangle, Aabb, Bvh, TriangleBvh};
+use symplect3d::glam::{DVec3, Vec3, Vec3Swizzles};
+use symplect3d::math::portable::{cos, sin};
 use symplect3d::math::Ray;
 
 struct Random(u64);
@@ -390,6 +392,7 @@ fn leaks(count: usize, levels: u32) -> (usize, usize) {
             .map(|f| f.map(|i| points[i as usize]))
             .collect();
         let tree = Bvh::new(&boxes_of(&triangles)).unwrap();
+        let mesh = TriangleBvh::new(&points, &faces).unwrap();
         for i in 0..count {
             let face = faces[(random.unit() * faces.len() as f32) as usize];
             let [a, b] = [face[i % 3], face[(i + 1) % 3]].map(|v| points[v as usize]);
@@ -416,6 +419,8 @@ fn leaks(count: usize, levels: u32) -> (usize, usize) {
                 let [a, b, c] = triangles[p as usize];
                 ray_triangle(&ray, limit, a, b, c).map(|hit| hit.0)
             });
+            let same = mesh.closest(&ray, f32::INFINITY);
+            assert_eq!(bits(same.map(|(t, p, _)| (t, p))), bits(hit), "{ray:?}");
             rays += 1;
             // A hit on the far side from outside means a leak through the near side.
             let limit = if from_inside {
@@ -538,37 +543,529 @@ fn degenerate_parallel_and_surface_rays_miss() {
     assert!(hit(above, Vec3::ZERO, [a, b, c]).is_none());
 }
 
+/// Runs `work` on a number of threads.
+fn on<T: Send>(threads: usize, work: impl FnOnce() -> T + Send) -> T {
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads);
+    pool.build().unwrap().install(work)
+}
+
+fn mesh_of(triangles: &[[Vec3; 3]]) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+    let corners = (0..triangles.len() as u32).map(|i| [3 * i, 3 * i + 1, 3 * i + 2]);
+    (triangles.concat(), corners.collect())
+}
+
+/// The nearest triangle by a loop, with its weights.
+fn brute_triangles(
+    ray: &Ray,
+    t_max: f32,
+    triangles: &[[Vec3; 3]],
+) -> Option<(f32, u32, (f32, f32))> {
+    let test = |p: u32| {
+        let [a, b, c] = triangles[p as usize];
+        ray_triangle(ray, t_max, a, b, c)
+    };
+    let (t, p) = brute(triangles.len(), t_max, |p| test(p).map(|hit| hit.0))?;
+    test(p).map(|(_, u, v)| (t, p, (u, v)))
+}
+
+fn mesh_bits(hit: Option<(f32, u32, (f32, f32))>) -> Option<[u32; 4]> {
+    hit.map(|(t, p, (u, v))| [t.to_bits(), p, u.to_bits(), v.to_bits()])
+}
+
+/// Enough boxes that the threads divide the first levels of the tree together, and many
+/// ties between them.
 #[test]
 fn trees_and_queries_have_the_same_bits_at_any_thread_count() {
     let mut random = Random(7);
-    let triangles = triangle_soup(&mut random, 3000);
+    let mut triangles = triangle_soup(&mut random, 20_000);
+    for i in (5..triangles.len()).step_by(5) {
+        triangles[i] = triangles[i / 2];
+    }
     let boxes = boxes_of(&triangles);
+    let (positions, corners) = mesh_of(&triangles);
     let rays = rays(&mut random, &boxes, 4000);
-    let run = |threads| {
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .build()
-            .unwrap();
-        pool.install(|| {
+    let run = |threads: Option<usize>| {
+        on(threads.unwrap_or(1), || {
             use rayon::prelude::*;
-            let tree = Bvh::new(&boxes).unwrap();
+            let (tree, mesh) = if threads.is_some() {
+                (
+                    Bvh::new_with(&CpuRayonBackend, &boxes).unwrap(),
+                    TriangleBvh::new_with(&CpuRayonBackend, &positions, &corners).unwrap(),
+                )
+            } else {
+                (
+                    Bvh::new(&boxes).unwrap(),
+                    TriangleBvh::new(&positions, &corners).unwrap(),
+                )
+            };
             let hits: Vec<_> = rays
                 .par_iter()
                 .map(|ray| {
-                    bits(tree.closest(ray, 50.0, |p, limit| {
+                    let hit = tree.closest_with(ray, 50.0, |p, limit| {
                         let [a, b, c] = triangles[p as usize];
-                        ray_triangle(ray, limit, a, b, c).map(|hit| hit.0)
-                    }))
+                        ray_triangle(ray, limit, a, b, c).map(|(t, u, v)| (t, (u, v)))
+                    });
+                    assert_eq!(mesh_bits(mesh.closest(ray, 50.0)), mesh_bits(hit));
+                    mesh_bits(hit)
                 })
                 .collect();
-            (format!("{tree:?}"), hits)
+            (format!("{tree:?} {mesh:?}"), hits)
         })
     };
-    let one = run(1);
+    let one = run(None);
     assert!(one.1.iter().flatten().count() > 300);
-    for threads in [2, 5] {
-        assert!(run(threads) == one, "{threads} threads");
+    for (ray, hit) in rays.iter().zip(&one.1).take(300) {
+        assert_eq!(*hit, mesh_bits(brute_triangles(ray, 50.0, &triangles)));
     }
+    for threads in [1, 4, 11] {
+        assert!(run(Some(threads)) == one, "{threads} threads");
+    }
+}
+
+/// The reciprocal of such a direction is infinite. A [Ray] can be made without `Ray::new`,
+/// which would give it unit length.
+#[test]
+fn directions_too_short_for_a_reciprocal_still_meet_their_boxes() {
+    let start = Aabb::new(Vec3::X * 1e-39, Vec3::X * 2e-39);
+    let ray = Ray {
+        origin: Vec3::ZERO,
+        dir: Vec3::X * 1e-39,
+    };
+    let tree = Bvh::new(&[start]).unwrap();
+    assert!(tree.any(&ray, 10.0, |_, _| true));
+    let hit = tree.closest(&ray, 10.0, |_, limit| entry(&ray, &start, limit));
+    assert_eq!(hit, Some((1.0, 0)));
+
+    // Every length from the smallest to one, with several axes, both signs and boxes on
+    // each side. The middle of the box is where the ray is at 1, so only rounding or an
+    // infinite reciprocal can lose it.
+    let mut random = Random(11);
+    for exponent in 0..150 {
+        let length = (0..exponent).fold(1.0_f32, |v, _| v * 0.5);
+        for i in 0..200 {
+            let mut dir = random.point(1.0) * length;
+            if i % 3 > 0 {
+                dir[i % 3] *= random.unit() * 1e-3;
+            }
+            if i % 5 == 0 {
+                dir[i % 3] = 0.0;
+            }
+            if dir == Vec3::ZERO {
+                continue;
+            }
+            let origin = if i % 2 == 0 {
+                Vec3::ZERO
+            } else {
+                random.point(1.0) * length
+            };
+            let ray = Ray { origin, dir };
+            // The sum has the rounding of f32, which the box takes in.
+            let (at, size) = (origin + dir, dir.abs() * 0.25);
+            let target = Aabb::new(at - size, at + size);
+            let away = Aabb::new(origin - dir * 3.0 - size, origin - dir * 3.0 + size);
+            let tree = Bvh::new(&[away, target, away]).unwrap();
+            let mut seen = false;
+            tree.any(&ray, 2.0, |p, _| {
+                seen |= p == 1;
+                false
+            });
+            assert!(seen, "2^-{exponent}: {ray:?} {target:?}");
+            // Nor may the shorter distances of a scaled ray cut off what lies in range.
+            let near = tree.closest(&ray, 2.0, |p, _| (p == 1).then_some(1.0));
+            assert_eq!(near, Some((1.0, 1)));
+        }
+    }
+}
+
+#[test]
+fn a_hit_behind_its_box_does_not_hide_a_nearer_one() {
+    // The first box is entered first, but what it holds is hit after that of the second.
+    // The limit in between must be right for scaled rays as well.
+    for exponent in 0..130 {
+        let dir = Vec3::X * (0..exponent).fold(1.0_f32, |v, _| v * 0.5);
+        let size = Vec3::splat(dir.x * 0.25);
+        let boxes = [1.0, 3.0, 7.0].map(|t| Aabb::new(dir * t - size, dir * t + size));
+        let tree = Bvh::new(&boxes).unwrap();
+        let origin = Vec3::ZERO;
+        let mut seen = Vec::new();
+        let hit = tree.closest(&Ray { origin, dir }, 100.0, |i, _| {
+            seen.push(i);
+            Some([5.0, 3.5, 7.0][i as usize])
+        });
+        assert_eq!(hit, Some((3.5, 1)), "2^-{exponent}");
+        assert_eq!(seen, [0, 1], "2^-{exponent}");
+    }
+}
+
+#[test]
+fn a_box_beyond_the_range_of_f32_from_the_origin_is_not_lost() {
+    // The difference to the origin is infinite, and widening it gives NaN.
+    for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+        for side in [axis, -axis] {
+            let far = side * 3e38;
+            let tree = Bvh::new(&[Aabb::new(far - Vec3::ONE, far + Vec3::ONE)]).unwrap();
+            for across in [Vec3::ZERO, axis.yzx(), -axis.yzx()] {
+                let ray = Ray {
+                    origin: -far,
+                    dir: side * 1e10 + across,
+                };
+                assert!(tree.any(&ray, 1e30, |_, _| true), "{ray:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_payload_of_the_nearest_hit_comes_back() {
+    // Equal boxes in a tie, whichever is tested first.
+    let boxes = vec![Aabb::new(Vec3::splat(-1.0), Vec3::ONE); 40];
+    let tree = Bvh::new(&boxes).unwrap();
+    let ray = Ray::new(Vec3::Z * 5.0, Vec3::NEG_Z);
+    let name = |i: u32, _| Some((if i % 10 == 3 { 4.0 } else { 4.5 }, format!("box {i}")));
+    let hit = tree.closest_with(&ray, 9.0, name);
+    assert_eq!(hit, Some((4.0, 3, "box 3".to_string())));
+    assert_eq!(tree.closest_with(&ray, 4.0, name), None);
+}
+
+#[test]
+fn a_tie_still_passes_the_limit() {
+    // The origin lies in all boxes, so each of them is tested. After a hit the limit is the
+    // next number, which lets a test for less than the limit report a tie.
+    let boxes = vec![Aabb::new(Vec3::splat(-1.0), Vec3::ONE); 40];
+    let tree = Bvh::new(&boxes).unwrap();
+    let ray = Ray::new(Vec3::ZERO, Vec3::X);
+    for t in [0.0, 1e-45, 4.0, 1e30_f32] {
+        let mut limits = Vec::new();
+        let hit = tree.closest(&ray, f32::INFINITY, |_, limit| {
+            limits.push(limit);
+            (t < limit).then_some(t)
+        });
+        assert_eq!(hit, Some((t, 0)));
+        assert_eq!((limits.len(), limits[0]), (40, f32::INFINITY));
+        let next = f32::from_bits(t.to_bits() + 1);
+        assert!(limits[1..].iter().all(|&limit| limit == next));
+    }
+}
+
+/// Boxes moved by waves of a given height, still in contact with their old places.
+fn wave(boxes: &[Aabb], height: f32) -> Vec<Aabb> {
+    boxes
+        .iter()
+        .map(|b| {
+            let shift = Vec3::new(sin(b.min.y), cos(b.min.z), sin(b.min.x)) * height;
+            Aabb::new(b.min + shift, b.max + shift * 1.25 + height)
+        })
+        .collect()
+}
+
+#[test]
+fn a_refitted_tree_gives_the_hits_of_a_new_one() {
+    let mut random = Random(12);
+    let boxes = lattice_boxes(&mut random, 6000);
+    let mut tree = Bvh::new(&boxes).unwrap();
+    for height in [0.1, 5.0, 0.0, 1e4] {
+        let moved = wave(&boxes, height);
+        tree.refit(&moved).unwrap();
+        let fresh = Bvh::new(&moved).unwrap();
+        let mut hits = 0;
+        for (i, ray) in rays(&mut random, &moved, 600).iter().enumerate() {
+            let test = |p: u32, limit| entry(ray, &moved[p as usize], limit);
+            let hit = tree.closest(ray, 1e5, test);
+            assert_eq!(bits(hit), bits(fresh.closest(ray, 1e5, test)));
+            if i % 6 == 0 {
+                let expected = brute(moved.len(), 1e5, |p| test(p, 1e5));
+                assert_eq!(bits(hit), bits(expected), "height {height}, ray {i}");
+            }
+            hits += u32::from(hit.is_some());
+        }
+        assert!(hits > 200, "{hits}");
+    }
+}
+
+#[test]
+fn a_failed_refit_leaves_the_tree_as_it_was() {
+    let mut random = Random(13);
+    let boxes = lattice_boxes(&mut random, 500);
+    let mut tree = Bvh::new(&boxes).unwrap();
+    let before = format!("{tree:?}");
+    let moved = wave(&boxes, 2.0);
+    let with = |at: usize, b: Aabb| {
+        let mut boxes = moved.clone();
+        boxes[at] = b;
+        boxes
+    };
+    let mut bad = vec![
+        vec![],
+        moved[1..].to_vec(),
+        [&moved[..], &moved[..1]].concat(),
+    ];
+    for at in [0, 250, 499] {
+        bad.push(with(at, Aabb::new(Vec3::NAN, Vec3::ONE)));
+        bad.push(with(at, Aabb::new(Vec3::ZERO, Vec3::X * f32::INFINITY)));
+        bad.push(with(at, Aabb::new(Vec3::ONE, Vec3::ZERO)));
+    }
+    for boxes in bad {
+        let error = tree.refit(&boxes).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(format!("{tree:?}"), before);
+    }
+    tree.refit(&moved).unwrap();
+    assert_ne!(format!("{tree:?}"), before);
+    Bvh::new(&[]).unwrap().refit(&[]).unwrap();
+
+    let (positions, corners) = mesh_of(&triangle_soup(&mut random, 100));
+    let mut mesh = TriangleBvh::new(&positions, &corners).unwrap();
+    let before = format!("{mesh:?}");
+    let mut nan = positions.clone();
+    nan[299].y = f32::NAN;
+    let mut outside = corners.clone();
+    outside[99][2] = 300;
+    for (positions, corners) in [
+        (&nan, &corners[..]),
+        (&positions, &outside[..]),
+        (&positions, &corners[1..]),
+    ] {
+        let error = mesh.refit(positions, corners).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert_eq!(format!("{mesh:?}"), before);
+    }
+    for (positions, corners) in [(&nan, &corners), (&positions, &outside)] {
+        let error = TriangleBvh::new(positions, corners).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    }
+}
+
+/// Triangles whose edges, corners and planes meet the rays exactly, copies in ties, and
+/// triangles without area.
+#[test]
+fn a_mesh_gives_the_bits_of_a_loop_over_its_triangles() {
+    let mut random = Random(14);
+    for count in [1, 3, 4, 5, 900] {
+        let mut triangles = triangle_soup(&mut random, count);
+        for i in 0..count {
+            let snap = |p: Vec3| (p * 2.0).round() * 0.5;
+            match i % 6 {
+                0..=2 => triangles[i] = triangles[i].map(snap),
+                3 => triangles[i] = triangles[i / 2],
+                4 => triangles[i][2] = triangles[i][i % 2],
+                _ => {}
+            }
+        }
+        let (mut positions, corners) = mesh_of(&triangles);
+        let mut mesh = TriangleBvh::new(&positions, &corners).unwrap();
+        for pass in 0..2 {
+            if pass == 1 {
+                positions
+                    .iter_mut()
+                    .for_each(|p| *p = Vec3::new(p.y, -p.x, p.z * 1.5));
+                triangles = positions.chunks(3).map(|p| [p[0], p[1], p[2]]).collect();
+                mesh.refit(&positions, &corners).unwrap();
+            }
+            let boxes = boxes_of(&triangles);
+            let (mut hits, mut zero_edges) = (0, 0);
+            for (i, ray) in rays(&mut random, &boxes, 1500).iter().enumerate() {
+                let t_max = if i % 2 == 0 { 100.0 } else { 3.0 };
+                let expected = brute_triangles(ray, t_max, &triangles);
+                let hit = mesh.closest(ray, t_max);
+                assert_eq!(mesh_bits(hit), mesh_bits(expected), "ray {i} {ray:?}");
+                assert_eq!(mesh.any(ray, t_max), expected.is_some());
+                hits += u32::from(hit.is_some());
+                let on_edge = |(_, _, (u, v)): (f32, u32, (f32, f32))| u * v * (1.0 - u - v) == 0.0;
+                zero_edges += u32::from(hit.is_some_and(on_edge));
+            }
+            if count == 900 {
+                assert!(hits > 150 && zero_edges > 25, "{hits} {zero_edges}");
+            }
+        }
+    }
+    let empty = TriangleBvh::new(&[], &[]).unwrap();
+    let ray = Ray::new(Vec3::ZERO, Vec3::X);
+    assert!(empty.closest(&ray, 1.0).is_none() && !empty.any(&ray, 1.0));
+}
+
+/// Signed distance to a capsule in `f64`, without the formulas of [ray_capsule].
+fn capsule_distance(p: DVec3, a: Vec3, b: Vec3, radius: f32) -> f64 {
+    let (a, b) = (a.as_dvec3(), b.as_dvec3());
+    let along = (p - a).dot(b - a) / (b - a).length_squared().max(f64::MIN_POSITIVE);
+    p.distance(a + (b - a) * along.clamp(0.0, 1.0)) - f64::from(radius)
+}
+
+/// The first crossing by bisection. The distance to a convex body is convex along a ray, so
+/// a search in thirds finds its minimum. `None` also comes with how closely the ray passes.
+fn capsule_crossing(ray: &Ray, a: Vec3, b: Vec3, radius: f32) -> (Option<f64>, f64) {
+    let at = |t: f64| ray.origin.as_dvec3() + ray.dir.as_dvec3() * t;
+    let f = |t: f64| capsule_distance(at(t), a, b, radius);
+    let (mut low, mut high) = (0.0, 1e3 / f64::from(ray.dir.length()));
+    let end = high;
+    for _ in 0..200 {
+        let third = (high - low) / 3.0;
+        if f(low + third) < f(high - third) {
+            high -= third;
+        } else {
+            low += third;
+        }
+    }
+    let closest = f(low);
+    let (mut outside, mut inside) = if f(0.0) < 0.0 {
+        (end, 0.0)
+    } else if closest < 0.0 {
+        (0.0, low)
+    } else {
+        return (None, closest);
+    };
+    for _ in 0..200 {
+        let middle = 0.5 * (outside + inside);
+        if f(middle) < 0.0 {
+            inside = middle;
+        } else {
+            outside = middle;
+        }
+    }
+    (Some(outside), closest)
+}
+
+#[test]
+fn capsules_are_hit_where_their_distance_is_zero() {
+    let mut random = Random(15);
+    let (mut sides, mut caps, mut inside, mut misses) = (0, 0, 0, 0);
+    for i in 0..20_000 {
+        let a = random.point(3.0);
+        let mut b = a + random.point(2.0);
+        let radius = [0.001, 0.05, 0.5, 2.0][i % 4] * (0.5 + random.unit());
+        let target = a.lerp(b, random.unit() * 1.4 - 0.2) + random.point(1.0) * radius;
+        let mut origin = random.point(6.0);
+        if i % 5 == 0 {
+            origin = target;
+        }
+        let mut dir = (target - origin) * (0.1 + random.unit());
+        match i % 7 {
+            0 => b = a,
+            1 => dir = b - a,
+            _ if i % 5 == 0 => dir = random.point(1.0),
+            _ => {}
+        }
+        if dir.length() < 1e-3 {
+            continue;
+        }
+        let ray = Ray { origin, dir };
+        let (expected, closest) = capsule_crossing(&ray, a, b, radius);
+        let start = capsule_distance(origin.as_dvec3(), a, b, radius);
+        if closest.abs() < 1e-7 || start.abs() < 1e-7 {
+            continue;
+        }
+        let hit = ray_capsule(&ray, f32::INFINITY, a, b, radius);
+        let (Some((t, normal)), Some(exact)) = (hit, expected) else {
+            assert_eq!(
+                hit.is_some(),
+                expected.is_some(),
+                "{ray:?} {a} {b} {radius}"
+            );
+            misses += 1;
+            continue;
+        };
+        let error = (f64::from(t) - exact).abs();
+        assert!(error <= 1e-6 * exact + 1e-9, "{t} {exact}: {ray:?} {a} {b}");
+        assert_eq!(
+            ray_capsule(&ray, t, a, b, radius),
+            None,
+            "t_max is excluded"
+        );
+        // The normal is the direction in which the distance grows.
+        let p = ray.origin.as_dvec3() + ray.dir.as_dvec3() * exact;
+        let step = 1e-3 * f64::from(radius);
+        let grown = capsule_distance(p + normal.as_dvec3() * step, a, b, radius);
+        assert!((grown - step).abs() < 1e-3 * step, "{normal} {grown}");
+        assert!((normal.length() - 1.0).abs() < 1e-6);
+        let axis = (b - a).as_dvec3();
+        let along = (p - a.as_dvec3()).dot(axis);
+        if along > 0.0 && along < axis.length_squared() {
+            sides += 1;
+        } else {
+            caps += 1;
+        }
+        inside += u32::from(start < 0.0);
+        // The box holds the hit, with room for the rounding of the point itself.
+        let bounds = capsule_box(a, b, radius);
+        let slack = DVec3::splat(1e-9);
+        assert!(p.cmpge(bounds.min.as_dvec3() - slack).all());
+        assert!(p.cmple(bounds.max.as_dvec3() + slack).all());
+    }
+    let enough = sides > 2000 && caps > 2000 && inside > 1000 && misses > 1000;
+    assert!(enough, "{sides} {caps} {inside} {misses}");
+}
+
+#[test]
+fn capsule_corner_cases() {
+    let (a, b) = (Vec3::ZERO, Vec3::Y * 2.0);
+    let hit = |origin, dir| ray_capsule(&Ray { origin, dir }, 100.0, a, b, 0.5);
+    // The side, both caps from outside and inside, and along the axis.
+    let side = hit(Vec3::new(3.0, 1.0, 0.0), Vec3::NEG_X * 2.0);
+    assert_eq!(side, Some((1.25, Vec3::X)));
+    let below = hit(Vec3::NEG_Y * 3.0, Vec3::Y);
+    assert_eq!(below, Some((2.5, Vec3::NEG_Y)));
+    let above = hit(Vec3::Y * 5.0, Vec3::NEG_Y);
+    assert_eq!(above, Some((2.5, Vec3::Y)));
+    let within = hit(Vec3::Y, Vec3::Y);
+    assert_eq!(within, Some((1.5, Vec3::Y)));
+    assert_eq!(hit(Vec3::Y, Vec3::X), Some((0.5, Vec3::X)));
+    // Behind the origin, beside it in parallel, and past the ends.
+    assert_eq!(hit(Vec3::X * 3.0, Vec3::X), None);
+    assert_eq!(hit(Vec3::new(0.6, -5.0, 0.0), Vec3::Y), None);
+    assert_eq!(hit(Vec3::new(3.0, 2.6, 0.0), Vec3::NEG_X), None);
+    // From the surface outward there is nothing left to hit.
+    assert_eq!(hit(Vec3::new(0.5, 1.0, 0.0), Vec3::X), None);
+    // Sizes at which f32 squares vanish or overflow.
+    for scale in [1e-30_f32, 1e-10, 1e10, 1e30] {
+        let ray = Ray {
+            origin: Vec3::new(3.0, 1.0, 0.0) * scale,
+            dir: Vec3::NEG_X * scale,
+        };
+        let (t, n) = ray_capsule(&ray, 9.0, a * scale, b * scale, 0.5 * scale).unwrap();
+        assert!((t - 2.5).abs() < 1e-6 && n.distance(Vec3::X) < 1e-6);
+    }
+    let ray = Ray::new(Vec3::X * 3.0, Vec3::NEG_X);
+    for bad in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+        assert_eq!(ray_capsule(&ray, 100.0, a, b, bad), None);
+    }
+    for bad in [f32::NAN, f32::INFINITY] {
+        assert_eq!(ray_capsule(&ray, 100.0, a * bad, b, 0.5), None);
+        assert_eq!(ray_capsule(&ray, 100.0, a, b * bad, 0.5), None);
+        assert_eq!(hit(Vec3::splat(bad), Vec3::X), None);
+        assert_eq!(hit(Vec3::X * 3.0, Vec3::splat(bad)), None);
+    }
+    assert_eq!(ray_capsule(&ray, f32::NAN, a, b, 0.5), None);
+    assert_eq!(hit(Vec3::X * 3.0, Vec3::ZERO), None);
+}
+
+#[test]
+fn a_tree_of_capsules_matches_a_loop() {
+    let mut random = Random(16);
+    let threads: Vec<_> = (0..2000)
+        .map(|_| {
+            let a = random.point(4.0);
+            (a, a + random.point(0.7), 0.002 + 0.05 * random.unit())
+        })
+        .collect();
+    let boxes: Vec<_> = threads
+        .iter()
+        .map(|&(a, b, r)| capsule_box(a, b, r))
+        .collect();
+    let tree = Bvh::new_with(&CpuRayonBackend, &boxes).unwrap();
+    let mut hits = 0;
+    for ray in rays(&mut random, &boxes, 1500) {
+        let test = |p: u32, limit| {
+            let (a, b, r) = threads[p as usize];
+            ray_capsule(&ray, limit, a, b, r)
+        };
+        let expected = brute(threads.len(), 50.0, |p| test(p, 50.0).map(|hit| hit.0));
+        let hit = tree.closest_with(&ray, 50.0, test);
+        assert_eq!(bits(hit.map(|(t, p, _)| (t, p))), bits(expected));
+        if let Some((t, p, normal)) = hit {
+            hits += 1;
+            assert_eq!(test(p, 50.0), Some((t, normal)));
+        }
+    }
+    assert!(hits > 300, "{hits}");
 }
 
 #[test]
