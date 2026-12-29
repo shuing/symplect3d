@@ -424,6 +424,9 @@ impl Glass {
 
 /// Smith shadowing term of the Charlie distribution, fitted by Estevez and Kulla (2017).
 fn sheen_lambda(mu: f32, alpha: f32) -> f32 {
+    // The cosine of two unit vectors can round to just above 1, and the fit raises 1 - mu
+    // to a fractional power.
+    let mu = mu.clamp(0.0, 1.0);
     let t = (1.0 - alpha) * (1.0 - alpha);
     let mix = |smooth: f32, rough: f32| smooth * t + rough * (1.0 - t);
     let a = mix(25.3245, 21.5473);

@@ -1223,3 +1223,28 @@ fn luminance_irradiance_approximates_the_cosine_integral() {
         );
     }
 }
+
+#[test]
+fn a_dim_texel_beside_a_far_brighter_one_keeps_its_pdf_and_is_drawn() {
+    // The running sum of the row swallows the green light: its steps are 1e-20 of the sum.
+    let map = map_of(8, 1, |x, _| match x {
+        0 => Vec3::X * 1e20,
+        4 => Vec3::Y,
+        _ => Vec3::ZERO,
+    });
+    let angle = PI / 8.0;
+    let green = Vec3::new(angle.sin() as f32, 0.0, -angle.cos() as f32);
+    assert_eq!(map.sample(green).x, 0.0);
+    assert!(map.sample(green).y > 0.9);
+    assert!(map.pdf(green) > 0.0);
+
+    // The green light lies between the red light and its blur in the last column, which
+    // holds the last 1/8 of the numbers for the azimuth.
+    let drawn = (0..256_i32).find_map(|i| {
+        let u = 0.875 + (i - 128) as f32 * f32::EPSILON / 2.0;
+        let (dir, radiance, pdf) = map.sample_direction(u, 0.5);
+        (radiance.x == 0.0 && radiance.y > 0.5).then_some((dir, pdf))
+    });
+    let (dir, pdf) = drawn.expect("the green light is never drawn");
+    assert!(pdf > 0.0 && pdf == map.pdf(dir), "{pdf}");
+}

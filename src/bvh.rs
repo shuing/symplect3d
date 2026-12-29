@@ -310,13 +310,25 @@ impl TriangleBvh {
     /// its second and third corner. Equal distances resolve to the lower index. See
     /// [ray_triangle] for what counts as a hit.
     pub fn closest(&self, ray: &Ray, t_max: f32) -> Option<(f32, u32, (f32, f32))> {
+        self.closest_where(ray, t_max, |_| true)
+    }
+
+    /// [TriangleBvh::closest] among the triangles that `keep` accepts.
+    pub(crate) fn closest_where(
+        &self,
+        ray: &Ray,
+        t_max: f32,
+        keep: impl Fn(u32) -> bool,
+    ) -> Option<(f32, u32, (f32, f32))> {
         let shear = Shear::new(ray)?;
         let mut nearest = Nearest::new(t_max);
         walk::<true>(&self.nodes, ray, t_max, |block| {
             let block = &self.blocks[block as usize];
             shear.block(block, |lane, edges, along| {
                 if let Some((t, u, v)) = shear.finish(nearest.limit, edges, along) {
-                    nearest.offer(t, block.indices[lane], (u, v));
+                    if keep(block.indices[lane]) {
+                        nearest.offer(t, block.indices[lane], (u, v));
+                    }
                 }
                 false
             });
@@ -1324,7 +1336,15 @@ pub fn ray_capsule(ray: &Ray, t_max: f32, a: Vec3, b: Vec3, radius: f32) -> Opti
         (t, normal) = crossing(1.0)?;
     }
     let t = t as f32;
-    (t > 0.0 && t < t_max).then(|| (t, (normal / normal.length()).as_vec3()))
+    // A radius far below the rounding of the distance can leave the point on the axis,
+    // which has no direction of its own. The normal then faces the origin of the ray.
+    let length = normal.length();
+    let normal = if length > 0.0 {
+        normal / length
+    } else {
+        -d / d.length()
+    };
+    (t > 0.0 && t < t_max).then(|| (t, normal.as_vec3()))
 }
 
 /// The box of a capsule for [ray_capsule], rounded outward. `radius` must not be negative.

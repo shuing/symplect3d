@@ -42,13 +42,24 @@ impl HdrImage {
         Ok(())
     }
 
-    /// The image with another exposure.
+    /// The image with another exposure. A finite value that would leave the range of f32
+    /// stays at ±[f32::MAX]. Values that were not finite before are multiplied as they are.
     pub fn expose(&self, exposure: ExposureSettings) -> io::Result<Self> {
         self.validate()?;
         exposure.validate()?;
         let gain = exposure.multiplier();
         Ok(Self {
-            rgb: self.rgb.iter().map(|&c| c * gain).collect(),
+            rgb: self
+                .rgb
+                .iter()
+                .map(|&c| {
+                    let scaled = |x: f32| match x * gain {
+                        y if y.is_infinite() && x.is_finite() => f32::MAX.copysign(y),
+                        y => y,
+                    };
+                    Vec3::new(scaled(c.x), scaled(c.y), scaled(c.z))
+                })
+                .collect(),
             ..*self
         })
     }

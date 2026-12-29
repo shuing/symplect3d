@@ -20,6 +20,11 @@
 //! [EnvMap::sample] already returns the light of a neighbor, and estimates would lose
 //! that light. A map without any light is sampled uniformly over the sphere.
 //!
+//! A lit texel counts as at least 2^-23 of its row and a lit row as at least 2^-23 of the
+//! map. Without this a light beside a far brighter one would be too rare for any pair of
+//! uniform numbers to pick it. [EnvMap::pdf] is the density of the directions as they are
+//! drawn, with this floor.
+//!
 //! All results come from additions, multiplications, divisions and square roots in a
 //! fixed order, so they have the same bits on every platform and with any number of
 //! threads.
@@ -446,15 +451,13 @@ impl EnvMap {
         let mut conditional = filled(texels.len(), 0.0)?;
         let mut marginal = filled(height, 0.0)?;
         let mut coefficients = [0.0; 9];
-        let mut total = 0.0;
         for row in 0..height {
             blur_row((row + 1).min(height - 1), &mut below);
             let (sin, cos) = row_center[row];
-            let mut along = 0.0;
+            let weights = &mut conditional[row * width..(row + 1) * width];
             for column in 0..width {
                 let filtered = (above[column] + 6.0 * here[column] + below[column]) * 0.125;
-                along += filtered;
-                conditional[row * width + column] = along;
+                weights[column] = filtered;
                 let (sin_azimuth, cos_azimuth) = column_center[column];
                 let basis = harmonics(sin * sin_azimuth, cos, -sin * cos_azimuth);
                 let weight = filtered * row_omega[row];
@@ -462,11 +465,12 @@ impl EnvMap {
                     *coefficient += weight * value;
                 }
             }
-            total += along * row_omega[row];
-            marginal[row] = total;
+            marginal[row] = accumulate(weights) * row_omega[row];
             std::mem::swap(&mut above, &mut here);
             std::mem::swap(&mut here, &mut below);
         }
+
+        accumulate(&mut marginal);
 
         let peak = texels
             .iter()
@@ -509,6 +513,24 @@ fn harmonics(x: f64, y: f64, z: f64) -> [f64; 9] {
         product * x * z,
         square * (x * x - y * y),
     ]
+}
+
+/// The least share of a lit entry in its running sum. It is twice the smallest step of an
+/// f32 below 1, so that some uniform number picks every lit entry.
+const LEAST_SHARE: f64 = f32::EPSILON as f64;
+
+/// Turns weights into their running sum, and returns the last. A weight above zero counts as
+/// at least [LEAST_SHARE] of the sum, so a dim entry cannot vanish beside a bright one.
+fn accumulate(weights: &mut [f64]) -> f64 {
+    let least = weights.iter().fold(0.0, |sum, &w| sum + w) * LEAST_SHARE;
+    let mut along = 0.0;
+    for weight in weights {
+        if *weight > 0.0 {
+            along += weight.max(least);
+        }
+        *weight = along;
+    }
+    along
 }
 
 /// The increase of a running sum at `index`.

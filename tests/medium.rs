@@ -793,3 +793,16 @@ fn a_sweep_rejects_what_the_integral_rejects() {
     );
     assert_eq!(run(&huge, Vec3::X, 0.0), Ok(vec![0.0; 8]));
 }
+
+#[test]
+fn a_sweep_averages_long_paths_before_it_caps_them() {
+    let g = grid(Vec3::ZERO, 1.0, [4, 2, 1], |_| 40.0);
+    let dir = Vec3::new(1.0, 0.25, 0.0);
+    let swept = optical_depth_sweep(&g, dir, |_| 0.0, &CpuRayonBackend).unwrap();
+    // The centre (0.5, 1.5, 0.5) leaves by the top, half a cell up, after sqrt(17) / 2 m.
+    // Its neighbour rays are longer than 100.
+    let expected = 40.0 * 17.0_f32.sqrt() / 2.0;
+    let depth = swept.data()[4];
+    assert!(close(depth, expected, 1e-5), "{depth} {expected}");
+    assert!(swept.data().iter().all(|&d| d <= 100.0));
+}
