@@ -222,6 +222,31 @@ class ArtifactTests(unittest.TestCase):
         self.definition.write_text('{"artifacts": [], "artifacts": []}')
         self.assertIn("duplicate JSON", self.cli(2, "--compare", self.definition, self.definition))
 
+    def test_a_wrong_type_is_a_schema_error_before_any_mismatch(self):
+        def rustc(**changes):
+            return lambda run: run["rustc"].update(changes)
+
+        for label, change in [
+            ("rustc host", rustc(host=5)),
+            ("no rustc host", rustc(host=None)),
+            ("target", lambda run: run.update(target=5)),
+            ("os", lambda run: run.update(os=[])),
+            ("arch", lambda run: run.update(arch={})),
+            ("features behind arch", lambda run: run.update(arch="unknown", features=5)),
+            ("a row behind target", lambda run: (run.update(target="other"),
+                                                 run["artifacts"][0].update(size="3"))),
+            ("a row behind a repeated one", lambda run: run["artifacts"].extend(
+                [run["artifacts"][0], {**run["artifacts"][0], "tick": "60"}])),
+        ]:
+            with self.subTest(label):
+                other = deepcopy(self.mac)
+                change(other)
+                self.compare(2, self.linux, other)
+
+    def test_an_unsupported_system_is_missing_evidence(self):
+        with self.assertRaisesRegex(tool.GateFailure, "unsupported"):
+            self.manifest("Windows", "x86_64", "x86_64-pc-windows-msvc")
+
     def test_cli_usage(self):
         self.cli(2, "--emit", self.root)
         self.cli(2, "--compare", self.definition)
