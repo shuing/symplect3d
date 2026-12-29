@@ -165,15 +165,15 @@ impl Snapshot {
         Ok(bytes)
     }
 
-    /// Replaces the file only when a complete and valid snapshot is on the disk.
+    /// Replaces the file only with a complete and valid snapshot. The contents are synced before
+    /// the rename, but see [publish] for what a power failure can still undo.
     pub fn save(&self, path: &Path) -> io::Result<()> {
         let bytes = self.encode()?;
-        let (part, mut file) = create_part(path)?;
-        let written = file.write_all(&bytes).and_then(|()| file.sync_all());
-        drop(file);
-        written
-            .and_then(|()| fs::rename(&part, path))
-            .inspect_err(|_| drop(fs::remove_file(&part)))
+        publish(path, |part| {
+            let mut file = File::options().write(true).open(part)?;
+            file.write_all(&bytes)?;
+            file.sync_all()
+        })
     }
 
     /// Refuses links and pipes as well as every file that [Self::decode] refuses.
@@ -253,14 +253,25 @@ impl Snapshot {
     }
 }
 
-/// Creates a file next to `path` under a name that nothing has yet.
-fn create_part(path: &Path) -> io::Result<(PathBuf, File)> {
+/// Lets `write` fill a new file beside `path` and renames it when it is complete. A failed or
+/// interrupted write therefore leaves what `path` had before. A link at `path` is replaced and
+/// not followed, so the file that it names, or shares its contents with, never changes. This
+/// is no protection from a power failure: the folder is not synced, so the rename can be lost.
+pub fn publish(path: &Path, write: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+    let part = create_part(path)?;
+    write(&part)
+        .and_then(|()| fs::rename(&part, path))
+        .inspect_err(|_| drop(fs::remove_file(&part)))
+}
+
+/// Creates an empty file next to `path` under a name that nothing has yet.
+fn create_part(path: &Path) -> io::Result<PathBuf> {
     let mut number = 0;
     loop {
         let part = path.with_extension(format!("{}-{number}.part", std::process::id()));
         match File::create_new(&part) {
             Err(e) if e.kind() == ErrorKind::AlreadyExists => number += 1,
-            file => return Ok((part, file?)),
+            file => return file.map(|_| part),
         }
     }
 }

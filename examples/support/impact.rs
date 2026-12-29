@@ -16,7 +16,7 @@ use symplect3d::render::{try_render_dual, DualRenderOutput, RenderConfig, Scene}
 use symplect3d::rigid::{ContactMaterial, RigidBody, RigidShape, RigidWorld};
 use symplect3d::sdf::Hit;
 
-use crate::take::{Case, Pose, Snapshot};
+use super::take::{Case, Pose, Snapshot};
 
 const HZ: u32 = 240;
 pub const CASE: Case = Case {

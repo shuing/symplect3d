@@ -9,11 +9,12 @@ use symplect3d::glam::{Quat, Vec2, Vec3};
 use symplect3d::qa::QaReport;
 use symplect3d::rigid::ContactEvent;
 
-#[path = "../examples/support/impact.rs"]
-mod impact;
-#[path = "../examples/support/take.rs"]
-mod take;
+// Only `main` is not used here. Cargo does not tell a test where the program of an example is.
+#[allow(dead_code)]
+#[path = "../examples/impact_take.rs"]
+mod example;
 
+use example::{impact, take};
 use impact::{Bake, CASE, PAD};
 use take::{Case, Pose, Snapshot};
 
@@ -478,6 +479,60 @@ fn a_refused_snapshot_never_replaces_a_valid_file() {
             std::os::unix::fs::symlink(&path, &link).unwrap();
             let error = Snapshot::load(&link, CASE, TICK).unwrap_err();
             assert_eq!(error.to_string(), "it is not a regular file");
+        }
+    });
+}
+
+#[test]
+fn the_program_never_writes_through_a_link_to_a_snapshot() {
+    with_folder("program", |folder| {
+        let run = |op: &str, ticks: &[&str]| {
+            let args = [&[op, folder.to_str().unwrap()], ticks].concat();
+            example::run(&args.into_iter().map(String::from).collect::<Vec<_>>())
+        };
+        run("bake", &[]).unwrap();
+        let takes = contents(folder);
+        run("render", &["48", "56"]).unwrap();
+        let drawn = contents(folder);
+        assert!(takes.iter().all(|take| drawn.contains(take)));
+        let others: Vec<_> = drawn
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .filter(|name| !name.ends_with(".take"))
+            .collect();
+        assert_eq!(
+            others,
+            [
+                "beauty_0048.png",
+                "beauty_0056.png",
+                "clay_0048.png",
+                "clay_0056.png",
+                "credits.txt",
+                "qa_0048.json",
+                "qa_0056.json"
+            ]
+        );
+
+        type Link = fn(&Path, &Path) -> io::Result<()>;
+        let links: &[(Link, &[&str])] = &[
+            (|to, at| fs::hard_link(to, at), &["48"]),
+            // Tick 56 is read before its file could be damaged, so only the bytes can tell.
+            #[cfg(unix)]
+            (|to, at| std::os::unix::fs::symlink(to, at), &["56", "48"]),
+        ];
+        for (link, ticks) in links {
+            for (name, tick) in [
+                ("beauty_0048.png", 56),
+                ("clay_0048.png", 55),
+                ("qa_0048.json", 54),
+                ("credits.txt", 53),
+            ] {
+                fs::remove_file(folder.join(name)).unwrap();
+                link(&impact::path(folder, tick), &folder.join(name)).unwrap();
+            }
+            run("render", ticks).unwrap();
+            // Symlinks are not listed, so this also shows that files took their place.
+            assert!(contents(folder) == drawn, "ticks {ticks:?}");
         }
     });
 }

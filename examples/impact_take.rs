@@ -17,13 +17,14 @@
 //! ```
 
 #[path = "support/impact.rs"]
-mod impact;
+pub mod impact;
 #[path = "support/take.rs"]
-mod take;
+pub mod take;
 
 use std::error::Error;
 use std::fs;
 use std::path::Path;
+
 use symplect3d::qa::QaReport;
 
 fn draw(dir: &Path, tick: u32) -> Result<(), Box<dyn Error>> {
@@ -35,11 +36,11 @@ fn draw(dir: &Path, tick: u32) -> Result<(), Box<dyn Error>> {
     if !qa.pass {
         return Err(qa.to_json().into());
     }
-    pair.beauty
-        .save_png(dir.join(format!("beauty_{tick:04}.png")))?;
-    pair.clay
-        .save_png(dir.join(format!("clay_{tick:04}.png")))?;
-    qa.save_json(dir.join(format!("qa_{tick:04}.json")))?;
+    // Saving in place would follow a link, perhaps to a snapshot.
+    let out = |name: &str, kind: &str| dir.join(format!("{name}_{tick:04}.{kind}"));
+    take::publish(&out("beauty", "png"), |part| pair.beauty.save_png(part))?;
+    take::publish(&out("clay", "png"), |part| pair.clay.save_png(part))?;
+    take::publish(&out("qa", "json"), |part| qa.save_json(part))?;
     println!(
         "tick {tick}, {} contacts, geometry {}",
         frame.events.len(),
@@ -55,9 +56,13 @@ fn draw(dir: &Path, tick: u32) -> Result<(), Box<dyn Error>> {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
+    run(&std::env::args().skip(1).collect::<Vec<_>>())
+}
+
+/// The whole program for these arguments.
+pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
     let dir = Path::new(args.get(1).map_or("out/impact_take", String::as_str));
-    match &args[..] {
+    match args {
         [] => {
             let first = impact::bake(dir)?;
             println!("First contact at tick {first}");
@@ -92,6 +97,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         .map(|s| &s[3..])
         .collect::<Vec<_>>()
         .join("\n");
-    fs::write(dir.join("credits.txt"), credits)?;
+    take::publish(&dir.join("credits.txt"), |part| fs::write(part, credits))?;
     Ok(())
 }
