@@ -1212,6 +1212,7 @@ $`\mathbf p`$: 画素の中心。$`\mathbf X_{t'}`$: その画素に今写って
 | `examples/autumn_leaves.rs` | 葉が積もり、低い太陽を背に落ちる |
 | `examples/lens_and_light.rs` | 薄肉レンズ、トーンカーブ、ブルーム、8 ビットを超えるファイル |
 | `examples/saved_states.rs` | フレームごとの状態を保存し、ファイルから描画 |
+| `examples/impact_take.rs` | 2 個のブロックの衝突を 1 ステップ 1 ファイルに保存し、任意の順番で描く例 |
 | `examples/kernel_bench.rs` | 各シミュレーションの 1 ステップを計時し、結果をハッシュ化 |
 | `scripts/farm.py` | 連番を複数のマシン向けのジョブに分割 |
 | `scripts/pgo.py` | 出力のバイト一致を確認するプロファイル最適化ビルド |

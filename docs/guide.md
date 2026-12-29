@@ -1212,6 +1212,7 @@ Rows use columns. Read a row to see what a module depends on. The figure shows t
 | `examples/autumn_leaves.rs` | Leaves pile up and fall against a low sun |
 | `examples/lens_and_light.rs` | A thin lens, tone curves, bloom and files with more than 8 bits |
 | `examples/saved_states.rs` | Saves a simulation per frame and renders from the files |
+| `examples/impact_take.rs` | Bakes the collision of two blocks into one file per step and draws the steps in any order |
 | `examples/kernel_bench.rs` | Times one step of each simulation and hashes the result |
 | `scripts/farm.py` | Splits a sequence into jobs for several machines |
 | `scripts/pgo.py` | Profile-guided build that checks the output bytes |

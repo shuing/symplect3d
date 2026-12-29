@@ -6,6 +6,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ### Added
 
+- An example that computes a collision of two rigid blocks once and then draws any step from its own file, in any order and with the same bits (`examples/impact_take.rs`). Its files have a version, size limits and a CRC32, and a refused step or snapshot leaves the last valid file in place. They hold what a frame shows and not the full state of the solver, so a simulation cannot go on from one. The format is private to the example, and the files of `saved_states` are unchanged. Baking and replay are inspired by Physika by voyager-so, without its code (see `THIRD_PARTY_NOTICES.md`).
 - A prompt recipe in three languages for a 15-second close-up of a slug on a rainy wooden deck (`prompts/recipes*.md`).
 
 ## [0.3.0] - 2026-12-29
