@@ -96,52 +96,62 @@ const LEAST_CLOSING: f32 = 0.25;
 const NEARLY_DOWN: f32 = 1.0 / 16.0;
 
 /// Where a beam from `start` at the height `level` meets the floor, by the secant method.
-/// A start on dry ground stays where it is.
+/// A start on dry ground stays where it is. `None` if the floor is not finite at a point read.
 ///
 /// Exact to rounding for a plane floor that falls away along the beam by at most 9/10 of its
 /// descent, and for any that rises. A steep or bumpy floor can make the secant method alone land
 /// hundreds of metres away, so two rules hold it back. Once a point under the ground is
 /// known, the landing stays between it and the last point above. Before that, a beam that
-/// barely closes on the ground takes the long step only if that goes on and brings it nearly
-/// down, as it does on a plane, and otherwise goes on by its height above the ground.
+/// barely closes on the ground first tries the long step. It takes it if that brings it
+/// nearly down, as on a plane. If the try is farther under the ground, the landing is found
+/// between it and the points above by straight lines only. Otherwise the beam goes on by its
+/// height above the ground.
 fn land(start: Vec2, level: f32, run: Vec2, floor: &impl Fn(Vec2) -> f32) -> Option<Vec2> {
     // Height of the beam above the ground after it has dropped by `t`.
-    let above = |t: f32| level - t - floor(start + run * t);
-    // Whether the drop `t` brings a beam at `height` above the ground nearly down to it.
-    let lands = |t: f32, height: f32| above(t).abs() < NEARLY_DOWN * height;
-    let (mut t0, mut g0) = (0.0_f32, above(0.0));
-    if !g0.is_finite() {
-        return None;
-    }
+    let above = |t: f32| {
+        let height = level - t - floor(start + run * t);
+        height.is_finite().then_some(height)
+    };
+    // Where the line between a point above the ground and one under it meets the ground.
+    let between = |over: (f32, f32), under: (f32, f32)| {
+        over.0 + (under.0 - over.0) * (over.1 / (over.1 - under.1))
+    };
+    let (mut t0, mut g0) = (0.0_f32, above(0.0)?);
     if g0 <= 0.0 {
         return Some(start);
     }
-    // The last point found above the ground and the last one found under it, with their
-    // heights.
+    // The last point found above the ground and, once there is one, the nearest point found
+    // under it, with their heights.
     let (mut over, mut under) = ((0.0_f32, g0), None::<(f32, f32)>);
+    // Whether a try found the point under the ground. It can lie far off, and the secant
+    // method could leap anywhere short of it.
+    let mut tried = false;
     let mut t1 = g0;
     for _ in 0..2 {
-        let g1 = above(t1);
-        if !g1.is_finite() {
-            return None;
-        }
+        let g1 = above(t1)?;
         if g1 > 0.0 {
             over = (t1, g1);
         } else {
             under = Some((t1, g1));
         }
-        if g1 == g0 {
-            break;
-        }
-        let secant = (t1 - g1 * (t1 - t0) / (g1 - g0)).max(0.0);
-        let next = match under {
-            Some(under) if !(over.0..=under.0).contains(&secant) => {
-                over.0 + (under.0 - over.0) * (over.1 / (over.1 - under.1))
+        // No line through two equal heights meets the ground.
+        let secant = (g1 != g0).then(|| (t1 - g1 * (t1 - t0) / (g1 - g0)).max(0.0));
+        let next = match (under, secant) {
+            (Some(under), Some(secant)) if !tried && (over.0..=under.0).contains(&secant) => secant,
+            (Some(under), _) => between(over, under),
+            (None, Some(secant)) if g0 - g1 >= LEAST_CLOSING * (t1 - t0) => secant,
+            (None, Some(secant)) if secant > t1 && secant.is_finite() => {
+                let there = above(secant)?;
+                if there.abs() < NEARLY_DOWN * g1 {
+                    secant
+                } else if there <= 0.0 {
+                    (under, tried) = (Some((secant, there)), true);
+                    between(over, (secant, there))
+                } else {
+                    t1 + g1
+                }
             }
-            None if g0 - g1 < LEAST_CLOSING * (t1 - t0) && !(secant > t1 && lands(secant, g1)) => {
-                t1 + g1
-            }
-            _ => secant,
+            (None, _) => t1 + g1,
         };
         (t0, g0, t1) = (t1, g1, next);
     }
@@ -734,6 +744,43 @@ mod tests {
         let step = |p: Vec2| if p.x < 0.005 { -0.01 } else { -1.0 };
         let hit = land(Vec2::ZERO, 0.0, Vec2::X, &step).unwrap();
         assert!((hit.x - 1.0).abs() < 1e-5, "{hit}");
+    }
+
+    #[test]
+    fn a_long_step_that_passes_under_the_ground_keeps_the_crossing() {
+        // The try at 8 m is under the ground. A later, longer one finds ground at 897 m.
+        let points = [
+            (0.0, -1.0),
+            (1.0, -1.875),
+            (1.875, -2.749_145_5),
+            (8.0, -2.0),
+            (897.0, -897.0),
+        ];
+        let bank = |p: Vec2| profile(&points, p.x);
+        let hit = land(Vec2::ZERO, 0.0, Vec2::X, &bank).unwrap();
+        assert!(hit.x < 8.0 && (hit.x + bank(hit)).abs() < 1e-5, "{hit}");
+    }
+
+    #[test]
+    fn a_non_finite_height_at_a_tried_point_is_not_swallowed() {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let floor = |p: Vec2| {
+                if p.x == 8.0 {
+                    bad
+                } else {
+                    profile(&[(0.0, -1.0), (1.0, -1.875)], p.x)
+                }
+            };
+            assert_eq!(land(Vec2::ZERO, 0.0, Vec2::X, &floor), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_beam_goes_on_from_two_equal_heights_above_the_ground() {
+        // The ground falls as fast as the beam for 1 m, then lies 2 m deep.
+        let slide = |p: Vec2| profile(&[(0.0, -1.0), (1.0, -2.0)], p.x);
+        let hit = land(Vec2::ZERO, 0.0, Vec2::X, &slide).unwrap();
+        assert_eq!(hit, Vec2::new(2.0, 0.0));
     }
 
     #[test]

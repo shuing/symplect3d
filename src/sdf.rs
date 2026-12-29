@@ -711,7 +711,8 @@ where
 /// `t` along the ray. Both are 0 by default, so that no step is longer than the distance to
 /// the scene. A least step saves steps where a ray skims a surface, but **the ray can then
 /// jump over parts thinner than the step**: `min_step_per_distance: 0.002` steps 2 mm at
-/// 1 m and 1 cm at 5 m, too long for a 2 mm wire.
+/// 1 m and 1 cm at 5 m, too long for a 2 mm wire. A value of either that is negative or not
+/// finite counts as 0.
 ///
 /// ```
 /// use symplect3d::sdf::ShadowConfig;
@@ -780,6 +781,15 @@ where
     // A fixed length would not fit both small and large scenes.
     let contact = (t_max / 50_000.0).min(1e-4);
     let longest = t_max * 3.0 / 10.0;
+    // A NaN or endless least step would make every step the longest one.
+    let length = |least: f32| {
+        if least.is_finite() && least > 0.0 {
+            least
+        } else {
+            0.0
+        }
+    };
+    let (min_step, min_step_per_distance) = (length(min_step), length(min_step_per_distance));
     // The distances at the last two points and the step from the last one, 0 before the first.
     let (mut before, mut last, mut step) = (0.0f32, 0.0f32, 0.0f32);
     for _ in 0..max_steps {
@@ -1637,6 +1647,27 @@ mod tests {
                     (actual - least).abs() < 0.005,
                     "{min_step} {floor}: {actual} {least}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn a_least_step_that_is_no_length_counts_as_none() {
+        let ball = |p: Vec3| SdfSample::new(sd_sphere(p - Vec3::X, 0.25), 1);
+        let config = ShadowConfig::default();
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0] {
+            for least in [
+                ShadowConfig {
+                    min_step: bad,
+                    ..config
+                },
+                ShadowConfig {
+                    min_step_per_distance: bad,
+                    ..config
+                },
+            ] {
+                let shadow = soft_shadow_with(Vec3::ZERO, Vec3::X, least, ball);
+                assert_eq!(shadow, 0.0, "{least:?}");
             }
         }
     }
