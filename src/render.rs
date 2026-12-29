@@ -1,6 +1,7 @@
 //! Dual-pass Beauty & Clay renderer guaranteeing exact 0 px geometry parity
 //! and 0 chroma offset neutral grey Clay, with 1-frame hard-cut timeline support.
 
+use std::convert::Infallible;
 use std::io::{self, ErrorKind, Write};
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -10,10 +11,12 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use glam::{DVec3, Vec3};
 
 use crate::backend::{try_for_each_in_order, ComputeBackend};
-use crate::camera::Camera;
-use crate::color::{BlockQuantizer, Lanes, BLOCK};
-use crate::math::Ray;
+use crate::camera::{Camera, Lens};
+use crate::color::{BlockQuantizer, Lanes, ToneMapper, BLOCK};
+use crate::hdr::{AovBuffers, HdrImage};
+use crate::math::{hash_u32, Ray};
 use crate::output::replace_file;
+use crate::post::{bloom_region, BloomConfig, ExposureSettings};
 use crate::sdf::Hit;
 
 /// Which pass(es) to output.
@@ -180,6 +183,16 @@ pub struct RenderLayers {
     /// asked for, or if no sample of the rendered region returned a value. The image would
     /// then have the bytes of [DualRenderOutput::clay].
     pub clay_behind: Option<ImageBuffer>,
+    /// Mean Beauty radiance of the samples, asked for with [RenderOptions::hdr]. It comes
+    /// before exposure, bloom and tone mapping, so all three can be changed without tracing
+    /// again: [HdrImage::expose], then [bloom](crate::post::bloom), then
+    /// [HdrImage::tone_map] give the bytes of [DualRenderOutput::beauty].
+    pub beauty_hdr: Option<HdrImage>,
+    /// Mean Clay luminance in all three channels, before its own compression to 8 bits.
+    /// Asked for with [RenderOptions::hdr].
+    pub clay_hdr: Option<HdrImage>,
+    /// Asked for with [RenderOptions::aovs].
+    pub aovs: Option<AovBuffers>,
 }
 
 /// Rendering configuration.
@@ -231,12 +244,43 @@ pub struct RenderOptions {
     ///   preparation grow with the sample count.
     /// - A scene that uses [RenderConfig::frame] as an index into stored states gets other
     ///   numbers here. It has to take its moment from [RenderConfig::time_sec].
-    /// - The camera stands still at the time of the frame.
+    /// - The camera stands still at the time of the frame, unless [Self::moving_camera] is
+    ///   set.
     /// - The moments have the precision of [RenderConfig::time_sec], an `f32`.
     pub shutter: Option<NonZeroU32>,
     /// Also render [RenderLayers::clay_behind]. Only [try_render_layers] can return it, so
     /// [try_render_with] returns [ErrorKind::InvalidInput] if this is set.
     pub clay_behind: bool,
+    /// Depth of field. Every sample starts at its own point of the lens, and Beauty and Clay
+    /// share its ray. The points spread evenly over the lens and depend only on the pixel of
+    /// the whole frame, the sample and [RenderConfig::frame].
+    ///
+    /// Sample 0 starts at the center of the lens. [DualRenderOutput::geometry] and its hash
+    /// are therefore those of the picture without a lens, and 1 sample per pixel shows no
+    /// blur. The sharp sample is `1 / samples` of a pixel, visible as a faint sharp picture
+    /// at low sample counts. [Self::lens_every_sample] removes it.
+    pub lens: Option<Lens>,
+    /// Spread sample 0 over [Self::lens] too. The blur is then free of the sharp picture, but
+    /// the geometry and its hash are those of blurred rays. Needs [Self::lens].
+    pub lens_every_sample: bool,
+    /// Blur by the motion of the camera. Every sample after the first gets the
+    /// [Scene::camera] of its own moment of [Self::shutter], which this needs. The scene must
+    /// not cut to another view during the exposure.
+    pub moving_camera: bool,
+    /// Exposure of Beauty before bloom and tone mapping. `None` leaves the radiance alone.
+    pub exposure: Option<ExposureSettings>,
+    /// The curve of Beauty. Clay keeps its own.
+    pub tone_mapper: ToneMapper,
+    /// Bloom of Beauty. With [Self::region], the pixels of [BloomConfig::area] are traced
+    /// too, so that light from outside of the region reaches into it. They take time and
+    /// memory, and an error there stops the render.
+    pub bloom: Option<BloomConfig>,
+    /// Also return [RenderLayers::beauty_hdr] and [RenderLayers::clay_hdr]. Like
+    /// [Self::clay_behind], this needs [try_render_layers].
+    pub hdr: bool,
+    /// Also return [RenderLayers::aovs]. Like [Self::clay_behind], this needs
+    /// [try_render_layers].
+    pub aovs: bool,
 }
 
 impl RenderOptions {
@@ -255,6 +299,54 @@ impl RenderOptions {
     /// Sets [Self::clay_behind].
     pub fn clay_behind(mut self) -> Self {
         self.clay_behind = true;
+        self
+    }
+
+    /// Sets [Self::lens].
+    pub fn lens(mut self, lens: Lens) -> Self {
+        self.lens = Some(lens);
+        self
+    }
+
+    /// Sets [Self::lens_every_sample].
+    pub fn lens_every_sample(mut self) -> Self {
+        self.lens_every_sample = true;
+        self
+    }
+
+    /// Sets [Self::moving_camera].
+    pub fn moving_camera(mut self) -> Self {
+        self.moving_camera = true;
+        self
+    }
+
+    /// Sets [Self::exposure].
+    pub fn exposure(mut self, exposure: ExposureSettings) -> Self {
+        self.exposure = Some(exposure);
+        self
+    }
+
+    /// Sets [Self::tone_mapper].
+    pub fn tone_mapper(mut self, tone_mapper: ToneMapper) -> Self {
+        self.tone_mapper = tone_mapper;
+        self
+    }
+
+    /// Sets [Self::bloom].
+    pub fn bloom(mut self, bloom: BloomConfig) -> Self {
+        self.bloom = Some(bloom);
+        self
+    }
+
+    /// Sets [Self::hdr].
+    pub fn hdr(mut self) -> Self {
+        self.hdr = true;
+        self
+    }
+
+    /// Sets [Self::aovs].
+    pub fn aovs(mut self) -> Self {
+        self.aovs = true;
         self
     }
 
@@ -282,6 +374,19 @@ impl RenderOptions {
                     "frame or fps times samples and shutter part exceeds u32",
                 ));
             }
+        } else if self.moving_camera {
+            return Err(invalid("moving_camera needs a shutter"));
+        }
+        if let Some(lens) = self.lens {
+            lens.validate()?;
+        } else if self.lens_every_sample {
+            return Err(invalid("lens_every_sample needs a lens"));
+        }
+        if let Some(exposure) = self.exposure {
+            exposure.validate()?;
+        }
+        if let Some(bloom) = self.bloom {
+            bloom.validate()?;
         }
         Ok(())
     }
@@ -291,7 +396,7 @@ fn invalid(msg: &'static str) -> io::Error {
     io::Error::new(ErrorKind::InvalidInput, msg)
 }
 
-fn pixel_count(width: u32, height: u32) -> io::Result<usize> {
+pub(crate) fn pixel_count(width: u32, height: u32) -> io::Result<usize> {
     if width == 0 || height == 0 {
         return Err(invalid("width and height must be positive"));
     }
@@ -344,7 +449,8 @@ pub struct SampleId {
 /// shades them one after another. With it, every sample has its own frame, and a frame gets
 /// one sample of each of up to 64 neighboring pixels in a row. A frame may use this to cache
 /// work, for example in a thread local keyed by the pixel, but its results must be the same
-/// without it.
+/// without it. With [RenderOptions::lens] or [RenderOptions::moving_camera], the rays of a
+/// batch start at different points.
 pub trait SceneFrame: Sync {
     /// Intersect one primary ray.
     fn trace_primary(&self, ray: &Ray) -> Option<Hit>;
@@ -388,6 +494,17 @@ pub trait SceneFrame: Sync {
         let _ = (ray, hit, id);
         None
     }
+
+    /// Color of the surface without light, linear and from 0 to 1, for
+    /// [AovBuffers::albedo]. `None` if the frame does not know it, as by default.
+    ///
+    /// The renderer calls this only with [RenderOptions::aovs], once for every sample with a
+    /// hit, after its shading and on the same thread. The value changes that buffer only. One
+    /// that is not finite stops the render.
+    fn albedo(&self, ray: &Ray, hit: &Hit, id: SampleId) -> Option<Vec3> {
+        let _ = (ray, hit, id);
+        None
+    }
 }
 
 struct DirectFrame<'a, S: ?Sized> {
@@ -403,6 +520,21 @@ impl<S: Scene + ?Sized> SceneFrame for DirectFrame<'_, S> {
     fn shade_pair(&self, ray: &Ray, hit: Option<&Hit>) -> (Vec3, f32) {
         self.scene.shade_pair(ray, hit, self.time_sec)
     }
+
+    fn albedo(&self, _: &Ray, hit: &Hit, _: SampleId) -> Option<Vec3> {
+        self.scene.albedo(hit, self.time_sec)
+    }
+}
+
+/// The moment of sample `s` with [RenderOptions::shutter]. [RenderOptions::validate] has
+/// checked that the numbers fit.
+fn moment(cfg: RenderConfig, part: NonZeroU32, s: u32) -> RenderConfig {
+    let k = cfg.samples * part.get();
+    RenderConfig {
+        frame: cfg.frame * k + s,
+        fps: cfg.fps * k,
+        ..cfg
+    }
 }
 
 /// Prepares one frame per sample for [RenderOptions::shutter], each at its own moment of the
@@ -413,15 +545,9 @@ fn prepare_moments<'a, S: Scene + ?Sized>(
     part: NonZeroU32,
     first: Box<dyn SceneFrame + 'a>,
 ) -> io::Result<Vec<Box<dyn SceneFrame + 'a>>> {
-    // [RenderOptions::validate] has checked that these numbers fit.
-    let k = cfg.samples * part.get();
     let mut moments = vec![first];
     for s in 1..cfg.samples {
-        moments.push(scene.prepare_frame(RenderConfig {
-            frame: cfg.frame * k + s,
-            fps: cfg.fps * k,
-            ..cfg
-        })?);
+        moments.push(scene.prepare_frame(moment(cfg, part, s))?);
     }
     Ok(moments)
 }
@@ -475,6 +601,14 @@ pub trait Scene: Send + Sync {
     /// on the arguments and on the scene, and a result that is not finite is an error.
     fn position_at(&self, hit: &Hit, from: f32, to: f32) -> Option<Vec3> {
         let _ = (hit, from, to);
+        None
+    }
+
+    /// Color of the surface without light at time_sec, for [SceneFrame::albedo]. Only the
+    /// default [Self::prepare_frame] calls it. `None` if the scene does not know it, as by
+    /// default.
+    fn albedo(&self, hit: &Hit, time_sec: f32) -> Option<Vec3> {
+        let _ = (hit, time_sec);
         None
     }
 }
@@ -545,6 +679,110 @@ impl Sums {
     }
 }
 
+/// Like [Sums], for [AovBuffers].
+#[derive(Clone, Copy)]
+struct AovSums {
+    albedo: DVec3,
+    normal: DVec3,
+    /// Luminance of the first sample. The others count as their distance from it, which
+    /// keeps small variances of bright pixels exact.
+    first: f64,
+    distance: f64,
+    square: f64,
+}
+
+impl AovSums {
+    const ZERO: Self = Self {
+        albedo: DVec3::ZERO,
+        normal: DVec3::ZERO,
+        first: 0.0,
+        distance: 0.0,
+        square: 0.0,
+    };
+
+    fn add_light(&mut self, rgb: Vec3, sample: u32) {
+        let rgb = rgb.as_dvec3();
+        let luminance = 0.2126 * rgb.x + 0.7152 * rgb.y + 0.0722 * rgb.z;
+        if sample == 0 {
+            self.first = luminance;
+        }
+        let distance = luminance - self.first;
+        self.distance += distance;
+        self.square += distance * distance;
+    }
+
+    /// Between the samples, with one less of them in the denominator.
+    fn variance(&self, samples: u32) -> f32 {
+        let n = f64::from(samples);
+        let sum = self.square - self.distance * self.distance / n;
+        // Rounding can push a sum of zero below it.
+        (sum.max(0.0) / (n - 1.0).max(1.0)).min(f64::from(f32::MAX)) as f32
+    }
+}
+
+/// Parts of the output that one row of the picture writes.
+struct Rows<'a> {
+    /// `None` if the bytes have to wait for the bloom.
+    beauty: Option<&'a mut [u8]>,
+    clay: &'a mut [u8],
+    geometry: &'a mut [PixelGeometry],
+    behind: Option<&'a mut [u8]>,
+    beauty_linear: Option<&'a mut [Vec3]>,
+    clay_linear: Option<&'a mut [Vec3]>,
+    aovs: Option<AovRows<'a>>,
+}
+
+/// One row of [AovBuffers].
+struct AovRows<'a> {
+    albedo: &'a mut [Vec3],
+    normal: &'a mut [Vec3],
+    depth: &'a mut [f32],
+    variance: &'a mut [f32],
+}
+
+/// The next `n` elements, taken out of `rest`.
+fn take_row<'a, T>(rest: &mut &'a mut [T], n: usize) -> &'a mut [T] {
+    let (row, tail) = std::mem::take(rest).split_at_mut(n);
+    *rest = tail;
+    row
+}
+
+/// The pixels of `region` out of those of `area`, which contains it.
+fn crop<T: Copy>(values: Vec<T>, area: Region, region: Region, channels: usize) -> Vec<T> {
+    if area == region {
+        return values;
+    }
+    let left = (region.x - area.x) as usize * channels;
+    let width = region.width as usize * channels;
+    values
+        .chunks_exact(area.width as usize * channels)
+        .skip((region.y - area.y) as usize)
+        .take(region.height as usize)
+        .flat_map(|row| &row[left..left + width])
+        .copied()
+        .collect()
+}
+
+/// The numbers for [Lens::point] of a sample. The points of a pixel follow the R2 sequence of
+/// Roberts, which fills the square evenly at any sample count. Its start differs from pixel
+/// to pixel and from frame to frame, so that the blur turns into grain and not into copies.
+#[inline]
+fn on_lens(id: SampleId, frame: u32, every_sample: bool) -> (f32, f32) {
+    if id.sample == 0 && !every_sample {
+        return (0.5, 0.5);
+    }
+    let seed = hash_u32(hash_u32(hash_u32(id.x).wrapping_add(id.y)).wrapping_add(frame));
+    let part = |start: u32, step: u32| {
+        let u = start.wrapping_add(id.sample.wrapping_mul(step));
+        (u >> 8) as f32 / 16_777_216.0
+    };
+    // The steps are 2^32 divided by the plastic number and by its square.
+    (
+        part(seed, 0xC13F_A9A9),
+        part(hash_u32(seed ^ 0x9E37_79B9), 0x91E1_0DA5),
+    )
+}
+
 /// Validates the configuration and renders directly into disjoint output rows.
 /// Each primary ray is traced exactly once, including misses and multisampling.
 pub fn try_render_dual<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
@@ -563,8 +801,8 @@ pub fn try_render_with<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
     cfg: RenderConfig,
     options: RenderOptions,
 ) -> io::Result<DualRenderOutput> {
-    if options.clay_behind {
-        return Err(invalid("clay_behind needs try_render_layers"));
+    if options.clay_behind || options.hdr || options.aovs {
+        return Err(invalid("clay_behind, hdr and aovs need try_render_layers"));
     }
     Ok(try_render_layers(scene, backend, cfg, options)?.pair)
 }
@@ -595,45 +833,89 @@ pub fn try_render_layers<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
     // sample of neighboring pixels instead, so that each frame still gets full batches. The
     // samples of this many pixels alternate, and only their sums are kept.
     let span = if frames.len() > 1 { BATCH as u32 } else { 1 };
-    let cam = scene.camera(cfg.time_sec());
+    // One camera for all samples, or one per sample.
+    let mut cameras = vec![scene.camera(cfg.time_sec())];
+    if let Some(part) = options.shutter.filter(|_| options.moving_camera) {
+        cameras.extend((1..cfg.samples).map(|s| scene.camera(moment(cfg, part, s).time_sec())));
+    }
     let offsets: Vec<_> = (0..cfg.samples).map(|s| subpixel(s, cfg.samples)).collect();
     let inv_spp = 1.0 / f64::from(cfg.samples);
-    let w = region.width as usize;
+    let gain = options.exposure.map(|e| e.multiplier());
+    // What is traced. Bloom needs the light around the region, too.
+    let area = options
+        .bloom
+        .map_or(region, |bloom| bloom.area(cfg.width, cfg.height, region));
+    let (w, h) = (area.width as usize, area.height as usize);
+    let n = pixel_count(area.width, area.height)?;
     let mut beauty = ImageBuffer::try_new(region.width, region.height)?;
-    let mut clay = ImageBuffer::try_new(region.width, region.height)?;
-    let mut geometry = vec![PixelGeometry::default(); w * region.height as usize];
-    let mut behind = match options.clay_behind {
-        true => Some(ImageBuffer::try_new(region.width, region.height)?),
-        false => None,
-    };
-    // Whether any sample returned a value of its own.
+    let mut clay = vec![0; n * 3];
+    let mut geometry = vec![PixelGeometry::default(); n];
+    let mut behind = options.clay_behind.then(|| vec![0; n * 3]);
+    let keep_linear = options.hdr || options.bloom.is_some();
+    let mut beauty_linear = keep_linear.then(|| vec![Vec3::ZERO; n]);
+    let mut clay_linear = options.hdr.then(|| vec![Vec3::ZERO; n]);
+    let mut aovs = options.aovs.then(|| AovBuffers {
+        width: region.width,
+        height: region.height,
+        albedo: vec![Vec3::ZERO; n],
+        normal: vec![Vec3::ZERO; n],
+        depth: vec![0.0; n],
+        variance: vec![0.0; n],
+    });
+    // Whether any sample of the region returned a value of its own.
     let any_behind = AtomicBool::new(false);
-    let mut behind_rows = behind.as_mut().map(|b| b.rgb.chunks_exact_mut(w * 3));
-    let hasher = RowHasher::new(region.height as usize);
+    let any_albedo = AtomicBool::new(false);
+    let hasher = RowHasher::new(h);
 
-    let mut rows: Vec<_> = beauty
-        .rgb
-        .chunks_exact_mut(w * 3)
-        .zip(clay.rgb.chunks_exact_mut(w * 3))
-        .zip(geometry.chunks_exact_mut(w))
-        .map(|rows| (rows, behind_rows.as_mut().and_then(Iterator::next)))
-        .collect();
-    try_for_each_in_order(backend, &mut rows, |y, (rows, behind_row)| {
-        let ((beauty_row, clay_row), geo_row) = rows;
+    let in_region = |id: SampleId| {
+        let inside = |at: u32, start: u32, size: u32| at.wrapping_sub(start) < size;
+        inside(id.x, region.x, region.width) && inside(id.y, region.y, region.height)
+    };
+
+    let mut rows: Vec<_> = {
+        let mut beauty = options.bloom.is_none().then_some(&mut beauty.rgb[..]);
+        let (mut clay, mut geometry) = (&mut clay[..], &mut geometry[..]);
+        let mut behind = behind.as_deref_mut();
+        let mut beauty_linear = beauty_linear.as_deref_mut();
+        let mut clay_linear = clay_linear.as_deref_mut();
+        let mut aovs = aovs.as_mut().map(|a| AovRows {
+            albedo: &mut a.albedo,
+            normal: &mut a.normal,
+            depth: &mut a.depth,
+            variance: &mut a.variance,
+        });
+        let next = |_| Rows {
+            beauty: beauty.as_mut().map(|b| take_row(b, w * 3)),
+            clay: take_row(&mut clay, w * 3),
+            geometry: take_row(&mut geometry, w),
+            behind: behind.as_mut().map(|b| take_row(b, w * 3)),
+            beauty_linear: beauty_linear.as_mut().map(|b| take_row(b, w)),
+            clay_linear: clay_linear.as_mut().map(|c| take_row(c, w)),
+            aovs: aovs.as_mut().map(|a| AovRows {
+                albedo: take_row(&mut a.albedo, w),
+                normal: take_row(&mut a.normal, w),
+                depth: take_row(&mut a.depth, w),
+                variance: take_row(&mut a.variance, w),
+            }),
+        };
+        (0..h).map(next).collect()
+    };
+    try_for_each_in_order(backend, &mut rows, |y, rows| {
         // Rays, ids and dither use the pixel numbers of the whole frame.
         let mut next = SampleId {
-            x: region.x,
-            y: region.y + y as u32,
+            x: area.x,
+            y: area.y + y as u32,
             sample: 0,
         };
-        let end = region.x + region.width;
+        let end = area.x + area.width;
         // The pixels whose samples alternate.
-        let (mut left, mut right) = (region.x, end.min(region.x + span));
+        let (mut left, mut right) = (area.x, end.min(area.x + span));
         let mut rays = [Ray::new(Vec3::ZERO, Vec3::Z); BATCH];
         let mut ids = [next; BATCH];
         let mut hits = [None; BATCH];
         // Of the pixels that are not finished, by their column modulo BATCH.
         let mut sums = [Sums::ZERO; BATCH];
+        let mut aov_sums = rows.aovs.is_some().then_some([AovSums::ZERO; BATCH]);
         // Averages of the pixels since the last multiple of BLOCK.
         let mut beauty = [[0.0; BLOCK]; 3];
         let mut clay: Lanes = [0.0; BLOCK];
@@ -643,7 +925,15 @@ pub fn try_render_layers<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
             let mut finite = true;
             while count < BATCH && next.x < end {
                 let offset = offsets[next.sample as usize];
-                let ray = cam.ray(next.x, next.y, cfg.width, cfg.height, offset);
+                let camera = cameras.get(next.sample as usize).unwrap_or(&cameras[0]);
+                let (px, py, width, height) = (next.x, next.y, cfg.width, cfg.height);
+                let ray = match &options.lens {
+                    None => camera.ray(px, py, width, height, offset),
+                    Some(lens) => {
+                        let point = on_lens(next, cfg.frame, options.lens_every_sample);
+                        camera.ray_with_lens(px, py, width, height, offset, lens, point)
+                    }
+                };
                 finite &= ray.is_finite();
                 (rays[count], ids[count]) = (ray, next);
                 count += 1;
@@ -675,7 +965,7 @@ pub fn try_render_layers<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
             let frame = &frames[ids[0].sample as usize % frames.len()];
             frame.trace_samples(&rays[..count], &ids[..count], &mut hits[..count]);
             for ((ray, &id), hit) in rays[..count].iter().zip(&ids).zip(&hits) {
-                let x = (id.x - region.x) as usize;
+                let x = (id.x - area.x) as usize;
                 if let Some(h) = hit {
                     if !h.t.is_finite()
                         || h.t < 0.0
@@ -688,22 +978,38 @@ pub fn try_render_layers<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
                         ));
                     }
                     if id.sample == 0 {
-                        geo_row[x] = PixelGeometry {
+                        rows.geometry[x] = PixelGeometry {
                             surface_id: h.surface_id,
                             depth: h.t,
                         };
+                        if let Some(aovs) = &mut rows.aovs {
+                            aovs.depth[x] = cameras[0].depth_of(h.position);
+                        }
                     }
                 }
                 let (rgb, luma) = frame.shade_sample(ray, hit.as_ref(), id);
                 let sum = &mut sums[x % BATCH];
                 sum.beauty += rgb.as_dvec3();
                 sum.clay += f64::from(luma);
-                if behind_row.is_some() {
+                if rows.behind.is_some() {
                     let own = hit.and_then(|h| frame.shade_clay_behind(ray, &h, id));
-                    if own.is_some() {
+                    if own.is_some() && in_region(id) {
                         any_behind.store(true, Ordering::Relaxed);
                     }
                     sum.behind += f64::from(own.unwrap_or(luma));
+                }
+                if let Some(sums) = &mut aov_sums {
+                    let sum = &mut sums[x % BATCH];
+                    sum.add_light(rgb, id.sample);
+                    if let Some(h) = hit {
+                        sum.normal += h.normal.as_dvec3();
+                        if let Some(albedo) = frame.albedo(ray, h, id) {
+                            if in_region(id) {
+                                any_albedo.store(true, Ordering::Relaxed);
+                            }
+                            sum.albedo += albedo.as_dvec3();
+                        }
+                    }
                 }
                 if id.sample + 1 < cfg.samples {
                     continue;
@@ -720,31 +1026,117 @@ pub fn try_render_layers<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
                 clay[i] = (sum.clay * inv_spp) as f32;
                 behind[i] = (sum.behind * inv_spp) as f32;
                 *sum = Sums::ZERO;
+                if let Some(row) = &mut rows.beauty_linear {
+                    row[x] = rgb;
+                }
+                if let Some(row) = &mut rows.clay_linear {
+                    row[x] = Vec3::splat(clay[i]);
+                }
+                if let (Some(sums), Some(aovs)) = (&mut aov_sums, &mut rows.aovs) {
+                    let sum = std::mem::replace(&mut sums[x % BATCH], AovSums::ZERO);
+                    if !sum.albedo.is_finite() || !aovs.depth[x].is_finite() {
+                        return Err(io::Error::new(
+                            ErrorKind::InvalidData,
+                            "non-finite albedo or depth",
+                        ));
+                    }
+                    aovs.albedo[x] = (sum.albedo * inv_spp).as_vec3();
+                    aovs.normal[x] = (sum.normal * inv_spp).as_vec3();
+                    aovs.variance[x] = sum.variance(cfg.samples);
+                }
                 if i + 1 == BLOCK || x + 1 == w {
                     let bytes = (x - i) * 3..(x + 1) * 3;
                     let quantizer = BlockQuantizer::new(id.x - i as u32, id.y, cfg.frame);
-                    quantizer.beauty(&beauty, &mut beauty_row[bytes.clone()]);
-                    quantizer.clay(&clay, &mut clay_row[bytes.clone()]);
-                    if let Some(row) = behind_row {
+                    if let Some(row) = &mut rows.beauty {
+                        if let Some(gain) = gain {
+                            beauty.iter_mut().flatten().for_each(|v| *v *= gain);
+                        }
+                        let row = &mut row[bytes.clone()];
+                        quantizer.beauty(options.tone_mapper, &beauty, row);
+                    }
+                    quantizer.clay(&clay, &mut rows.clay[bytes.clone()]);
+                    if let Some(row) = &mut rows.behind {
                         quantizer.clay(&behind, &mut row[bytes]);
                     }
                 }
             }
         }
-        let finished: &mut [_] = std::mem::take(geo_row);
+        let finished: &mut [_] = std::mem::take(&mut rows.geometry);
         hasher.finish(y, finished);
         Ok(())
     })?;
-    let geometry_hash = hasher.into_hash();
+    let hash = hasher.into_hash();
+    let geometry = crop(geometry, area, region, 1);
+    let geometry_hash = if area == region {
+        hash
+    } else {
+        hash_geometry(&geometry)
+    };
+    if let (Some(bloom), Some(linear)) = (&options.bloom, &beauty_linear) {
+        let light = linear.iter().map(|&c| gain.map_or(c, |gain| c * gain));
+        let size = [cfg.width, cfg.height];
+        let light = bloom_region(light.collect(), backend, bloom, size, region);
+        let tone = options.tone_mapper;
+        quantize(&light, backend, tone, cfg.frame, region, &mut beauty);
+    }
+    let image = |rgb| ImageBuffer {
+        width: region.width,
+        height: region.height,
+        rgb: crop(rgb, area, region, 3),
+    };
+    let linear = |rgb| HdrImage {
+        width: region.width,
+        height: region.height,
+        rgb: crop(rgb, area, region, 1),
+    };
+    let any_albedo = any_albedo.into_inner();
     Ok(RenderLayers {
         pair: DualRenderOutput {
             beauty,
-            clay,
+            clay: image(clay),
             geometry,
             geometry_hash,
         },
-        clay_behind: behind.filter(|_| any_behind.into_inner()),
+        clay_behind: behind.filter(|_| any_behind.into_inner()).map(image),
+        beauty_hdr: beauty_linear.filter(|_| options.hdr).map(linear),
+        clay_hdr: clay_linear.map(linear),
+        aovs: aovs.map(|a| AovBuffers {
+            albedo: match any_albedo {
+                true => crop(a.albedo, area, region, 1),
+                false => Vec::new(),
+            },
+            normal: crop(a.normal, area, region, 1),
+            depth: crop(a.depth, area, region, 1),
+            variance: crop(a.variance, area, region, 1),
+            ..a
+        }),
     })
+}
+
+/// Writes the Beauty bytes of a finished linear picture of `region`.
+fn quantize<B: ComputeBackend + ?Sized>(
+    light: &[Vec3],
+    backend: &B,
+    tone: ToneMapper,
+    frame: u32,
+    region: Region,
+    out: &mut ImageBuffer,
+) {
+    let w = region.width as usize;
+    let rows = out.rgb.chunks_exact_mut(w * 3).zip(light.chunks_exact(w));
+    let mut rows: Vec<_> = rows.collect();
+    let Ok(()) = try_for_each_in_order(backend, &mut rows, |y, (bytes, light)| {
+        let mut x = region.x;
+        for (bytes, light) in bytes.chunks_mut(BLOCK * 3).zip(light.chunks(BLOCK)) {
+            let mut lanes = [[0.0; BLOCK]; 3];
+            for (i, c) in light.iter().enumerate() {
+                [lanes[0][i], lanes[1][i], lanes[2][i]] = c.to_array();
+            }
+            BlockQuantizer::new(x, region.y + y as u32, frame).beauty(tone, &lanes, bytes);
+            x += light.len() as u32;
+        }
+        Ok::<_, Infallible>(())
+    });
 }
 
 /// Left half Beauty, right half Clay. Panics on invalid images or a size mismatch.
