@@ -31,9 +31,15 @@ struct Ahead {
 }
 
 thread_local! {
-    static AHEAD: RefCell<[Ahead; BATCH]> = const {
-        RefCell::new([Ahead { frame: 0, ray: NO_RAY, sky: Vec4::ZERO }; BATCH])
+    /// The skies of the last batch, and the factor of the column in their [place]s.
+    static AHEAD: RefCell<(u32, [Ahead; BATCH])> = const {
+        RefCell::new((0, [Ahead { frame: 0, ray: NO_RAY, sky: Vec4::ZERO }; BATCH]))
     };
+}
+
+/// Where [AHEAD] keeps the sky of a sample.
+fn place(stride: u32, id: SampleId) -> usize {
+    id.x.wrapping_mul(stride).wrapping_add(id.sample) as usize % BATCH
 }
 
 /// Counts the frames. An old sky can stay in [AHEAD] for any time, so no number comes again:
@@ -205,16 +211,11 @@ impl<'a> Skies<'a> {
         })
     }
 
-    /// Different for all samples of a batch, which are consecutive in a row.
-    fn place(&self, id: SampleId) -> usize {
-        id.x.wrapping_mul(self.samples).wrapping_add(id.sample) as usize % BATCH
-    }
-
     /// The sky behind a ray, with the bits of [SunsetPoleCloudsScene::shade_sky].
     #[inline]
     pub(super) fn shade(&self, ray: &Ray, id: SampleId) -> (Vec3, f32) {
         let bits = |ray: &Ray| [ray.origin, ray.dir].map(|v| v.to_array().map(f32::to_bits));
-        let ahead = AHEAD.with_borrow(|ahead| ahead[self.place(id)]);
+        let ahead = AHEAD.with_borrow(|(stride, ahead)| ahead[place(*stride, id)]);
         if ahead.frame == self.frame && bits(&ahead.ray) == bits(ray) {
             return (ahead.sky.truncate(), ahead.sky.w);
         }
@@ -223,13 +224,17 @@ impl<'a> Skies<'a> {
 
     /// Computes the skies of the rays that hit nothing.
     pub(super) fn prepare(&self, rays: &[Ray], ids: &[SampleId], hits: &[Option<Hit>]) {
+        // The places must differ for all samples of a batch. It holds consecutive samples of
+        // a row, or with a shutter one sample of consecutive pixels.
+        let across = matches!(ids, [a, b, ..] if a.sample == b.sample);
+        let stride = if across { 1 } else { self.samples };
         let mut open = [(0, NO_RAY); BATCH];
         let mut count = 0;
         for ((ray, id), _) in (rays.iter().zip(ids).zip(hits))
             .filter(|((ray, _), hit)| hit.is_none() && near(ray.origin) && near(ray.dir))
             .take(BATCH)
         {
-            open[count] = (self.place(*id), *ray);
+            open[count] = (place(stride, *id), *ray);
             count += 1;
         }
         let open = &open[..count];
@@ -241,7 +246,8 @@ impl<'a> Skies<'a> {
             *march = self.start(rays);
         }
         self.march(marches);
-        AHEAD.with_borrow_mut(|ahead| {
+        AHEAD.with_borrow_mut(|(last, ahead)| {
+            *last = stride;
             for (march, open) in marches.iter().zip(open.chunks(4)) {
                 for (&(place, ray), sky) in open.iter().zip(self.behind(march)) {
                     let frame = self.frame;
@@ -582,7 +588,7 @@ mod tests {
     }
 
     fn kept(skies: &Skies) -> usize {
-        AHEAD.with_borrow(|ahead| ahead.iter().filter(|a| a.frame == skies.frame).count())
+        AHEAD.with_borrow(|(_, ahead)| ahead.iter().filter(|a| a.frame == skies.frame).count())
     }
 
     #[test]
@@ -612,6 +618,27 @@ mod tests {
             }
         }
         assert!(hazy > 1000 && opaque > 50, "{hazy} hazy, {opaque} opaque");
+    }
+
+    #[test]
+    fn a_batch_of_one_sample_per_pixel_keeps_all_its_skies() {
+        let scene = SunsetPoleCloudsScene::new();
+        // With an even number of samples, the places of a batch of consecutive samples
+        // would collide.
+        for samples in [2, 4, 64, 70] {
+            let cfg = frame(0, samples);
+            let skies = Skies::new(&scene, &cfg).unwrap();
+            let ids: Vec<_> = (0..BATCH as u32)
+                .map(|x| SampleId { x, y: 7, sample: 1 })
+                .collect();
+            let rays = rays(1, BATCH);
+            skies.prepare(&rays, &ids, &[None; BATCH]);
+            assert_eq!(kept(&skies), BATCH, "{samples} spp");
+            for (ray, id) in rays.iter().zip(ids) {
+                let sky = scene.shade_sky(ray, cfg.time_sec());
+                assert_eq!(bits(skies.shade(ray, id)), bits(sky), "{ray:?}");
+            }
+        }
     }
 
     #[test]

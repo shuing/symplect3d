@@ -1134,7 +1134,7 @@ $`\mathbf p`$: 画素の中心。$`\mathbf X_{t'}`$: その画素に今写って
 
 ### 中核となる不変条件
 
-1. **C1 · 形状**　各サンプルの交差判定は 1 回だけ行います。`SceneFrame::trace_samples` は 1 行の連続するサンプルを受け取り、既定では `SceneFrame::trace_batch` を呼びます。`trace_batch` は 1 つずつ `SceneFrame::trace_primary` を呼びます。交差の有無と結果は、`SceneFrame::shade_sample`（既定では `SceneFrame::shade_pair`）が共有します。1 サンプルでは画素中心、4 サンプルでは 2×2 格子、それ以外では基数 2 と 3 の決定論的な Halton 列を使います。
+1. **C1 · 形状**　各サンプルの交差判定は 1 回だけ行います。`SceneFrame::trace_samples` は 1 行の連続するサンプル（シャッター使用時は、隣り合う画素の同じ番号のサンプル）を受け取り、既定では `SceneFrame::trace_batch` を呼びます。`trace_batch` は 1 つずつ `SceneFrame::trace_primary` を呼びます。交差の有無と結果は、`SceneFrame::shade_sample`（既定では `SceneFrame::shade_pair`）が共有します。1 サンプルでは画素中心、4 サンプルでは 2×2 格子、それ以外では基数 2 と 3 の決定論的な Halton 列を使います。
 2. **C2 · Clay**　`clay_to_u8` はディザと量子化の後で `[v, v, v]` を書き込み、全画素で `R == G == B` を保証します。
 3. **C3 · タイムライン**　`TimelineSchedule::is_clay_frame` はフレームごとに片方のパスだけを選び、混ぜずに切り替えます。
 4. **C4 · ハイライト**　`tonemap_agx` は sRGB 変換前に高輝度域を滑らかに圧縮し、`triangular_dither` はグラデーションの縞を抑えます。

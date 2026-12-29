@@ -1134,7 +1134,7 @@ $`\mathbf p`$：像素中心。$`\mathbf X_{t'}`$：该像素当前显示的点�
 
 ### 核心不变量
 
-1. **C1 · 几何**　每个采样点只求交一次。`SceneFrame::trace_samples` 接收同一行中连续的采样点，默认调用 `SceneFrame::trace_batch`，后者对每个采样点调用 `SceneFrame::trace_primary`。命中与否及其结果由 `SceneFrame::shade_sample`（默认是 `SceneFrame::shade_pair`）共享。单次采样使用像素中心，4 次采样使用 2×2 网格，其余采样数使用以 2 和 3 为底的确定性 Halton 序列。
+1. **C1 · 几何**　每个采样点只求交一次。`SceneFrame::trace_samples` 接收同一行中连续的采样点（启用快门时为相邻像素的同一编号采样点），默认调用 `SceneFrame::trace_batch`，后者对每个采样点调用 `SceneFrame::trace_primary`。命中与否及其结果由 `SceneFrame::shade_sample`（默认是 `SceneFrame::shade_pair`）共享。单次采样使用像素中心，4 次采样使用 2×2 网格，其余采样数使用以 2 和 3 为底的确定性 Halton 序列。
 2. **C2 · Clay**　`clay_to_u8` 在抖动和量化后写入 `[v, v, v]`，确保每个像素都满足 `R == G == B`。
 3. **C3 · 时间轴**　`TimelineSchedule::is_clay_frame` 每帧选择一个完整通道，切换时不混合。
 4. **C4 · 高光**　`tonemap_agx` 在 sRGB 编码前平滑压缩高光，`triangular_dither` 减少渐变色带。

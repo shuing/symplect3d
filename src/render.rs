@@ -339,15 +339,17 @@ pub struct SampleId {
 /// The renderer calls [Self::trace_samples] and [Self::shade_sample], which by default drop
 /// the [SampleId] and call [Self::trace_batch] and [Self::shade_pair].
 ///
-/// The current renderer shades the samples of a pixel one after another, in the order of
-/// [SampleId::sample], on one thread. It may trace them in separate batches. A frame may use
-/// this to cache work, for example in a thread local keyed by the pixel, but its results
-/// must be the same without it.
+/// The current renderer shades the samples of a pixel in the order of [SampleId::sample],
+/// on one thread. It may trace them in separate batches. Without [RenderOptions::shutter] it
+/// shades them one after another. With it, every sample has its own frame, and a frame gets
+/// one sample of each of up to 64 neighboring pixels in a row. A frame may use this to cache
+/// work, for example in a thread local keyed by the pixel, but its results must be the same
+/// without it.
 pub trait SceneFrame: Sync {
     /// Intersect one primary ray.
     fn trace_primary(&self, ray: &Ray) -> Option<Hit>;
 
-    /// Intersect consecutive samples of a row and write the hit of `rays[i]` to `hits[i]`.
+    /// Intersect neighboring samples of a row and write the hit of `rays[i]` to `hits[i]`.
     /// The default [Self::trace_samples] passes every sample here once, in slices of equal
     /// length with `hits` full of misses. Override it to share work between neighboring rays.
     fn trace_batch(&self, rays: &[Ray], hits: &mut [Option<Hit>]) {
@@ -403,69 +405,25 @@ impl<S: Scene + ?Sized> SceneFrame for DirectFrame<'_, S> {
     }
 }
 
-/// One prepared frame per sample, each at its own moment of the exposure.
-struct Exposure<'a> {
-    moments: Vec<Box<dyn SceneFrame + 'a>>,
-}
-
-impl<'a> Exposure<'a> {
-    /// Prepares the moments of [RenderOptions::shutter] after `first`, the frame of sample 0.
-    fn prepare<S: Scene + ?Sized>(
-        scene: &'a S,
-        cfg: RenderConfig,
-        part: NonZeroU32,
-        first: Box<dyn SceneFrame + 'a>,
-    ) -> io::Result<Self> {
-        // [RenderOptions::validate] has checked that these numbers fit.
-        let k = cfg.samples * part.get();
-        let mut moments = vec![first];
-        for s in 1..cfg.samples {
-            moments.push(scene.prepare_frame(RenderConfig {
-                frame: cfg.frame * k + s,
-                fps: cfg.fps * k,
-                ..cfg
-            })?);
-        }
-        Ok(Self { moments })
+/// Prepares one frame per sample for [RenderOptions::shutter], each at its own moment of the
+/// exposure. `first` is the frame of sample 0.
+fn prepare_moments<'a, S: Scene + ?Sized>(
+    scene: &'a S,
+    cfg: RenderConfig,
+    part: NonZeroU32,
+    first: Box<dyn SceneFrame + 'a>,
+) -> io::Result<Vec<Box<dyn SceneFrame + 'a>>> {
+    // [RenderOptions::validate] has checked that these numbers fit.
+    let k = cfg.samples * part.get();
+    let mut moments = vec![first];
+    for s in 1..cfg.samples {
+        moments.push(scene.prepare_frame(RenderConfig {
+            frame: cfg.frame * k + s,
+            fps: cfg.fps * k,
+            ..cfg
+        })?);
     }
-}
-
-impl SceneFrame for Exposure<'_> {
-    fn trace_primary(&self, ray: &Ray) -> Option<Hit> {
-        self.moments[0].trace_primary(ray)
-    }
-
-    fn trace_samples(&self, rays: &[Ray], ids: &[SampleId], hits: &mut [Option<Hit>]) {
-        let step = self.moments.len();
-        let (mut own_rays, mut own_ids, mut own_hits) = (Vec::new(), Vec::new(), Vec::new());
-        // The renderer passes consecutive samples, so every `step`-th ray belongs to the
-        // same moment. Each moment can still share work between those rays.
-        for first in 0..rays.len().min(step) {
-            own_rays.clear();
-            own_rays.extend(rays[first..].iter().step_by(step));
-            own_ids.clear();
-            own_ids.extend(ids[first..].iter().step_by(step));
-            own_hits.clear();
-            own_hits.resize(own_rays.len(), None);
-            let moment = &self.moments[ids[first].sample as usize];
-            moment.trace_samples(&own_rays, &own_ids, &mut own_hits);
-            for (hit, own) in hits[first..].iter_mut().step_by(step).zip(&own_hits) {
-                *hit = *own;
-            }
-        }
-    }
-
-    fn shade_pair(&self, ray: &Ray, hit: Option<&Hit>) -> (Vec3, f32) {
-        self.moments[0].shade_pair(ray, hit)
-    }
-
-    fn shade_sample(&self, ray: &Ray, hit: Option<&Hit>, id: SampleId) -> (Vec3, f32) {
-        self.moments[id.sample as usize].shade_sample(ray, hit, id)
-    }
-
-    fn shade_clay_behind(&self, ray: &Ray, hit: &Hit, id: SampleId) -> Option<f32> {
-        self.moments[id.sample as usize].shade_clay_behind(ray, hit, id)
-    }
+    Ok(moments)
 }
 
 /// Trait implemented by every procedural 3D scene in symplect3d.
@@ -562,9 +520,30 @@ pub fn render_dual<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
     try_render_dual(scene, backend, cfg).expect("dual render failed")
 }
 
-/// Consecutive samples of a row to trace before shading them. Neighbors can share more
-/// work in longer batches, but rays and hits should stay in the first-level cache.
+/// Samples of a row to trace before shading them. Neighbors can share more work in longer
+/// batches, but rays and hits should stay in the first-level cache.
 const BATCH: usize = 64;
+
+/// Sums of the samples of a pixel. A long run of bright, finite f32 samples must not
+/// overflow the average.
+#[derive(Clone, Copy)]
+struct Sums {
+    beauty: DVec3,
+    clay: f64,
+    behind: f64,
+}
+
+impl Sums {
+    const ZERO: Self = Self {
+        beauty: DVec3::ZERO,
+        clay: 0.0,
+        behind: 0.0,
+    };
+
+    fn is_finite(&self) -> bool {
+        self.beauty.is_finite() && self.clay.is_finite() && self.behind.is_finite()
+    }
+}
 
 /// Validates the configuration and renders directly into disjoint output rows.
 /// Each primary ray is traced exactly once, including misses and multisampling.
@@ -606,10 +585,16 @@ pub fn try_render_layers<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
         width: cfg.width,
         height: cfg.height,
     });
-    let mut frame = scene.prepare_frame(cfg)?;
-    if let Some(part) = options.shutter.filter(|_| cfg.samples > 1) {
-        frame = Box::new(Exposure::prepare(scene, cfg, part, frame)?);
-    }
+    let first = scene.prepare_frame(cfg)?;
+    // One frame for all samples, or with a shutter one per sample.
+    let frames = match options.shutter.filter(|_| cfg.samples > 1) {
+        Some(part) => prepare_moments(scene, cfg, part, first)?,
+        None => vec![first],
+    };
+    // A batch holds consecutive samples of a row. With one frame per sample, it holds one
+    // sample of neighboring pixels instead, so that each frame still gets full batches. The
+    // samples of this many pixels alternate, and only their sums are kept.
+    let span = if frames.len() > 1 { BATCH as u32 } else { 1 };
     let cam = scene.camera(cfg.time_sec());
     let offsets: Vec<_> = (0..cfg.samples).map(|s| subpixel(s, cfg.samples)).collect();
     let inv_spp = 1.0 / f64::from(cfg.samples);
@@ -642,13 +627,13 @@ pub fn try_render_layers<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
             sample: 0,
         };
         let end = region.x + region.width;
+        // The pixels whose samples alternate.
+        let (mut left, mut right) = (region.x, end.min(region.x + span));
         let mut rays = [Ray::new(Vec3::ZERO, Vec3::Z); BATCH];
         let mut ids = [next; BATCH];
         let mut hits = [None; BATCH];
-        // A long run of bright, finite f32 samples must not overflow the average.
-        let mut beauty_acc = DVec3::ZERO;
-        let mut clay_acc = 0.0f64;
-        let mut behind_acc = 0.0f64;
+        // Of the pixels that are not finished, by their column modulo BATCH.
+        let mut sums = [Sums::ZERO; BATCH];
         // Averages of the pixels since the last multiple of BLOCK.
         let mut beauty = [[0.0; BLOCK]; 3];
         let mut clay: Lanes = [0.0; BLOCK];
@@ -662,9 +647,22 @@ pub fn try_render_layers<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
                 finite &= ray.is_finite();
                 (rays[count], ids[count]) = (ray, next);
                 count += 1;
-                next.sample += 1;
-                if next.sample == cfg.samples {
-                    (next.x, next.sample) = (next.x + 1, 0);
+                if span == 1 {
+                    next.sample += 1;
+                    if next.sample == cfg.samples {
+                        (next.x, next.sample) = (next.x + 1, 0);
+                    }
+                    continue;
+                }
+                next.x += 1;
+                if next.x == right {
+                    (next.x, next.sample) = (left, next.sample + 1);
+                    if next.sample == cfg.samples {
+                        (left, right) = (right, end.min(right + span));
+                        (next.x, next.sample) = (left, 0);
+                    }
+                    // The next sample number has a frame of its own.
+                    break;
                 }
             }
             if !finite {
@@ -674,6 +672,7 @@ pub fn try_render_layers<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
                 ));
             }
             hits.fill(None);
+            let frame = &frames[ids[0].sample as usize % frames.len()];
             frame.trace_samples(&rays[..count], &ids[..count], &mut hits[..count]);
             for ((ray, &id), hit) in rays[..count].iter().zip(&ids).zip(&hits) {
                 let x = (id.x - region.x) as usize;
@@ -696,30 +695,31 @@ pub fn try_render_layers<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
                     }
                 }
                 let (rgb, luma) = frame.shade_sample(ray, hit.as_ref(), id);
-                beauty_acc += rgb.as_dvec3();
-                clay_acc += f64::from(luma);
+                let sum = &mut sums[x % BATCH];
+                sum.beauty += rgb.as_dvec3();
+                sum.clay += f64::from(luma);
                 if behind_row.is_some() {
                     let own = hit.and_then(|h| frame.shade_clay_behind(ray, &h, id));
                     if own.is_some() {
                         any_behind.store(true, Ordering::Relaxed);
                     }
-                    behind_acc += f64::from(own.unwrap_or(luma));
+                    sum.behind += f64::from(own.unwrap_or(luma));
                 }
                 if id.sample + 1 < cfg.samples {
                     continue;
                 }
-                if !beauty_acc.is_finite() || !clay_acc.is_finite() || !behind_acc.is_finite() {
+                if !sum.is_finite() {
                     return Err(io::Error::new(
                         ErrorKind::InvalidData,
                         "non-finite shading result",
                     ));
                 }
                 let i = x % BLOCK;
-                let rgb = (beauty_acc * inv_spp).as_vec3();
+                let rgb = (sum.beauty * inv_spp).as_vec3();
                 [beauty[0][i], beauty[1][i], beauty[2][i]] = rgb.to_array();
-                clay[i] = (clay_acc * inv_spp) as f32;
-                behind[i] = (behind_acc * inv_spp) as f32;
-                (beauty_acc, clay_acc, behind_acc) = (DVec3::ZERO, 0.0, 0.0);
+                clay[i] = (sum.clay * inv_spp) as f32;
+                behind[i] = (sum.behind * inv_spp) as f32;
+                *sum = Sums::ZERO;
                 if i + 1 == BLOCK || x + 1 == w {
                     let bytes = (x - i) * 3..(x + 1) * 3;
                     let quantizer = BlockQuantizer::new(id.x - i as u32, id.y, cfg.frame);
