@@ -3,6 +3,7 @@
 //! Snow-dusted shoreline with weathered coastal boulders, wet reflective sand,
 //! breaking shoreline surf with lacy foam, and distant atmospheric snow peaks.
 
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{LazyLock, OnceLock};
 
@@ -13,7 +14,9 @@ use crate::field::{WaveField, WaveFrame};
 use crate::material::{snow_material, wet_sand_material, LightingRig, Material};
 use crate::math::{any, lerp, portable::exp, sin4, smoothstep, Fbm2Batch, Fbm2Table, Ray};
 use crate::render::{RenderConfig, Scene, SceneFrame};
-use crate::sdf::{smooth_union4, sphere_trace_batch, Hit, SdfBatch, SdfLanes};
+use crate::sdf::{
+    lanes_of, smooth_union4, soft_shadow, sphere_trace_batch, Hit, SdfBatch, SdfLanes, SdfSample,
+};
 
 const SURF_SNOW: u16 = 10;
 const SURF_WET_SAND: u16 = 11;
@@ -48,6 +51,20 @@ const FAR: f32 = 95.0;
 // ridge. Early exit still handles close hits.
 const STEPS: u32 = 1024;
 const EPSILON: f32 = 1.5e-3;
+
+/// Contact shadows start this far above a surface, so that the surface does not shade itself.
+const SHADOW_LIFT: f32 = 0.02;
+/// Shadow rays are followed this far, which reaches from the near shore to the peaks.
+const SHADOW_FAR: f32 = 40.0;
+/// Larger values give harder penumbras.
+const SHADOW_HARDNESS: f32 = 16.0;
+const SHADOW_STEPS: u32 = 128;
+/// Heights above a surface at which ambient occlusion reads the distance, and the weight of
+/// each reading.
+const AO_TAPS: [(f32, f32); 3] = [(0.08, 0.4), (0.2, 0.3), (0.45, 0.2)];
+/// The distance to the ground is scaled down to this share. Above open ground the field is at
+/// least this share of the height, so only other surfaces nearby occlude.
+const GROUND_SCALE: f32 = 0.65;
 
 /// Noise cells per unit of length on the ground.
 const UNDULATION: f32 = 0.28;
@@ -263,6 +280,10 @@ impl SineLanes {
 pub struct SnowShoreMacroScene {
     pub waves: WaveField,
     pub lighting: LightingRig,
+    /// Soft shadows of the sun and ambient occlusion on the ground, the boulders and the
+    /// water, in Beauty and Clay. Off by default. It reads the distance field many more times
+    /// for every hit.
+    pub contact_shadows: bool,
 }
 
 struct ShoreFrame<'a> {
@@ -273,6 +294,7 @@ struct ShoreFrame<'a> {
     /// The horizon from the origin of the first ray, which is the camera.
     horizon: OnceLock<Box<Horizon>>,
     lighting: &'a LightingRig,
+    contact_shadows: bool,
 }
 
 impl Default for SnowShoreMacroScene {
@@ -299,6 +321,7 @@ impl SnowShoreMacroScene {
                 ground_bounce: Vec3::new(0.24, 0.26, 0.30),
                 fog_density: 0.011,
             },
+            contact_shadows: false,
         }
     }
 
@@ -310,6 +333,7 @@ impl SnowShoreMacroScene {
             ripples: &RIPPLES,
             horizon: OnceLock::new(),
             lighting: &self.lighting,
+            contact_shadows: self.contact_shadows,
         }
     }
 }
@@ -348,7 +372,7 @@ impl ShoreFrame<'_> {
         const WET_SAND: Vec4 = SdfBatch::id(SURF_WET_SAND);
         const WATER: Vec4 = SdfBatch::id(SURF_WATER);
         const SNOW_LINE: Vec4 = Vec4::splat(0.22);
-        let mut dist = (y - gh) * 0.65;
+        let mut dist = (y - gh) * GROUND_SCALE;
         let mut surface_id = Vec4::select(y.cmpgt(SNOW_LINE), SNOW, WET_SAND);
 
         // Most steps are so far away from the boulders in Z that they need no square root.
@@ -482,7 +506,8 @@ impl SceneFrame for ShoreFrame<'_> {
     }
 
     fn shade_pair(&self, ray: &Ray, hit: Option<&Hit>) -> (Vec3, f32) {
-        (self.shade_beauty(ray, hit), self.shade_clay(ray, hit))
+        let light = self.visibility(hit);
+        (self.beauty(ray, hit, light), self.clay(ray, hit, light))
     }
 }
 
@@ -572,6 +597,51 @@ impl ShoreFrame<'_> {
     }
 
     fn shade_beauty(&self, ray: &Ray, hit: Option<&Hit>) -> Vec3 {
+        self.beauty(ray, hit, self.visibility(hit))
+    }
+
+    fn shade_clay(&self, ray: &Ray, hit: Option<&Hit>) -> f32 {
+        self.clay(ray, hit, self.visibility(hit))
+    }
+
+    /// How much of the sunlight and of the ambient light reach a hit, each from 0 to 1.
+    fn visibility(&self, hit: Option<&Hit>) -> (f32, f32) {
+        let Some(h) = hit.filter(|_| self.contact_shadows) else {
+            return (1.0, 1.0);
+        };
+        let noise = RefCell::new(RayNoise::default());
+        let field = |p: Vec3| {
+            let at = OffTable(self).sample(lanes_of([p; 4]), &mut noise.borrow_mut());
+            // Only the distance matters here.
+            SdfSample::new(at.dist.x, h.surface_id)
+        };
+        let sun = self.lighting.sun_dir.normalize_or_zero();
+        // Both shaders multiply the shadow by the cosine of the angle to the sun.
+        let shadow = if h.normal.dot(sun) > 0.0 {
+            soft_shadow(
+                h.position + h.normal * SHADOW_LIFT,
+                sun,
+                SHADOW_LIFT,
+                SHADOW_FAR,
+                SHADOW_HARDNESS,
+                SHADOW_STEPS,
+                field,
+            )
+        } else {
+            0.0
+        };
+        let hidden: f32 = AO_TAPS
+            .iter()
+            .map(|&(height, weight)| {
+                let open = GROUND_SCALE * height;
+                let distance = field(h.position + h.normal * height).dist;
+                weight * ((open - distance) / open).clamp(0.0, 1.0)
+            })
+            .sum();
+        (shadow, 1.0 - hidden)
+    }
+
+    fn beauty(&self, ray: &Ray, hit: Option<&Hit>, (shadow, ao): (f32, f32)) -> Vec3 {
         if let Some(h) = hit {
             let xz = Vec2::new(h.position.x, h.position.z);
             let mat = match h.surface_id {
@@ -605,16 +675,16 @@ impl ShoreFrame<'_> {
             };
             let col = self
                 .lighting
-                .shade_beauty(&mat, h.normal, -ray.dir, 1.0, 1.0);
+                .shade_beauty(&mat, h.normal, -ray.dir, shadow, ao);
             self.lighting.apply_aerial_perspective(col, ray.dir, h.t)
         } else {
             self.lighting.sample_sky(ray.dir)
         }
     }
 
-    fn shade_clay(&self, ray: &Ray, hit: Option<&Hit>) -> f32 {
+    fn clay(&self, ray: &Ray, hit: Option<&Hit>, (shadow, ao): (f32, f32)) -> f32 {
         if let Some(h) = hit {
-            let base = self.lighting.shade_clay(h.normal, -ray.dir, 1.0, 1.0);
+            let base = self.lighting.shade_clay(h.normal, -ray.dir, shadow, ao);
             // Subtle neutral depth fog for clean distant mountain readability
             let fog = 1.0 - exp(-h.t * self.lighting.fog_density);
             lerp(base, 0.42, fog.clamp(0.0, 0.75))
@@ -1120,5 +1190,37 @@ mod tests {
                 .collect();
             assert_plain_hits(&scene, &rays, 0.0);
         }
+    }
+
+    #[test]
+    fn contact_shadows_darken_behind_the_boulders_and_leave_open_ground_lit() {
+        let mut scene = SnowShoreMacroScene::new();
+        let down = |x, z| Ray::new(Vec3::new(x, 5.0, z), -Vec3::Y);
+        // One metre and more from the first boulder, away from the sun, and open ground.
+        let (behind, open) = (down(-2.69, 4.25), down(-4.0, 3.0));
+
+        let plain = scene.frame(0.0);
+        let hit = plain.trace_primary(&behind).unwrap();
+        assert_eq!(plain.visibility(Some(&hit)), (1.0, 1.0));
+        let lit = plain.shade_pair(&behind, Some(&hit));
+
+        scene.contact_shadows = true;
+        let frame = scene.frame(0.0);
+        let (shadow, ao) = frame.visibility(Some(&hit));
+        assert!(shadow < 0.05 && ao > 0.95, "{shadow} {ao}");
+        let shaded = frame.shade_pair(&behind, Some(&hit));
+        assert!(shaded.0.length() < 0.8 * lit.0.length() && shaded.1 < lit.1);
+        // Both passes see the same light, one by one as well as together.
+        assert_eq!(shaded.0, frame.shade_beauty(&behind, Some(&hit)));
+        assert_eq!(shaded.1, frame.shade_clay(&behind, Some(&hit)));
+
+        let hit = frame.trace_primary(&open).unwrap();
+        let (shadow, ao) = frame.visibility(Some(&hit));
+        assert!(shadow > 0.95 && ao > 0.95, "{shadow} {ao}");
+
+        // At the foot of the boulder the ambient light is partly hidden.
+        let foot = frame.trace_primary(&down(-2.62, 5.2)).unwrap();
+        let (_, ao) = frame.visibility(Some(&foot));
+        assert!(ao < 0.9, "{} {ao}", foot.position);
     }
 }

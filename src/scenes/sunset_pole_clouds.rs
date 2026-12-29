@@ -30,6 +30,9 @@ const END_DROP: f32 = 1.10;
 const ANCHOR_RISE: f32 = 0.18;
 const ANCHOR_Z: f32 = 0.14;
 const MID_DROP: f32 = 0.62;
+/// Shadow steps are never longer than the distance to the scene, so rays that pass along the
+/// wires take many of them.
+const SHADOW_STEPS: u32 = 64;
 const WIRE_X: f32 = 0.95;
 const WIRE_RADIUS: f32 = 0.011;
 const WIRE_ANCHORS: [(f32, f32); 4] = [
@@ -894,7 +897,7 @@ impl PoleFrame<'_> {
             return 0.0;
         }
         let origin = hit.position + hit.normal * 0.015;
-        soft_shadow(origin, sun_dir, 0.03, 5.0, 10.0, 20, |p| {
+        soft_shadow(origin, sun_dir, 0.03, 5.0, 10.0, SHADOW_STEPS, |p| {
             self.geometry.eval_sdf(p)
         })
     }
@@ -1718,7 +1721,7 @@ mod tests {
                 };
                 let origin = hit.position + hit.normal * 0.015;
                 let sun_dir = scene.lighting.sun_dir;
-                let shadow = soft_shadow(origin, sun_dir, 0.03, 5.0, 10.0, 20, |p| {
+                let shadow = soft_shadow(origin, sun_dir, 0.03, 5.0, 10.0, SHADOW_STEPS, |p| {
                     frame.geometry.eval_sdf(p)
                 });
                 if frame.shadow(&hit).to_bits() == shadow.to_bits() {

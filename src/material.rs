@@ -3,7 +3,7 @@
 use glam::Vec3;
 
 use crate::math::portable::{exp, powf};
-use crate::math::{fbm3, lerp, pow5, smoothstep};
+use crate::math::{fbm3, lerp, max, min, pow5, smoothstep};
 
 /// Physically-based surface material parameters evaluated at a hit point.
 #[derive(Debug, Clone, Copy)]
@@ -75,6 +75,9 @@ impl LightingRig {
     }
 
     /// Evaluates physically-based direct + hemispherical + rim shading for Beauty pass.
+    /// The sun's highlight is a GGX distribution with the height-correlated Smith visibility
+    /// of Heitz (2014), with `alpha = roughness²` kept between 0.002 and 1. Metals have no
+    /// diffuse light, neither from the sun nor from the sky and the ground.
     /// The sky reflection uses Schlick's term of `n·v`, which rises to `max(1 - roughness, f0)`
     /// at grazing angles instead of 1. A normal that faces away counts as grazing.
     #[inline]
@@ -100,19 +103,32 @@ impl LightingRig {
         let f0 = Vec3::splat(mat.specular).lerp(mat.albedo, mat.metallic);
         let fresnel = f0 + (Vec3::ONE - f0) * pow5(1.0 - vdh);
 
-        // GGX microfacet specular
-        let a = (mat.roughness * mat.roughness).max(0.002);
-        let a2 = a * a;
-        let denom = ndh * ndh * (a2 - 1.0) + 1.0;
-        let d = a2 / (std::f32::consts::PI * denom * denom).max(1e-6);
-        let spec = fresnel * (d / (4.0 * ndl * ndv + 0.08));
+        // GGX microfacet specular. Without a sun above the surface, or when the half vector
+        // is zero or below the surface, no microfacet mirrors the sun.
+        let spec = if ndl > 0.0 && ndh > 0.0 {
+            // Unlike clamp, a NaN roughness becomes the smoothest surface.
+            let a = min(max(mat.roughness * mat.roughness, 0.002), 1.0);
+            let a2 = a * a;
+            // |n × h|² is 1 - (n·h)², but keeps its digits near the mirror direction, where
+            // the distribution of a smooth surface has its narrow peak.
+            let k = a / (n.cross(h).length_squared() + ndh * ndh * a2);
+            let d = k * k / std::f32::consts::PI;
+            // G2 / (4 n·l n·v) in one term, so the cosines are not divided out again.
+            let along = |x: f32| (x * x * (1.0 - a2) + a2).sqrt();
+            let visibility = 0.5 / (ndl * along(ndv) + ndv * along(ndl));
+            fresnel * (d * visibility)
+        } else {
+            Vec3::ZERO
+        };
 
-        let kd = (Vec3::ONE - fresnel) * (1.0 - mat.metallic);
+        let dielectric = (1.0 - mat.metallic).clamp(0.0, 1.0);
+        let kd = (Vec3::ONE - fresnel) * dielectric;
         let diffuse = kd * mat.albedo / std::f32::consts::PI;
 
         let direct = (diffuse + spec) * self.sun_color * ndl * shadow;
 
-        let ambient = self.ambient(mat.albedo, n, ao);
+        // Only the diffuse part. [Self::ambient] also lights scattering bodies and media.
+        let ambient = self.ambient(mat.albedo, n, ao) * dielectric;
 
         // Subtle grazing specular sky reflection (crucial for wet sand & porcelain insulators)
         let r_dir = (-v).reflect(n);
