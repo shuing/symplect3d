@@ -160,6 +160,28 @@ impl ShoreRegion {
         p.cmpge(self.origin).all() && p.cmple(self.end()).all()
     }
 
+    /// The share of the straight way `way` from a point inside that lies in the region, from
+    /// 0 to 1.
+    fn share_inside(&self, from: Vec3, way: Vec3) -> f32 {
+        let end = self.end();
+        (0..3).fold(1.0, |share, axis| {
+            let border = if way[axis] > 0.0 {
+                end[axis]
+            } else if way[axis] < 0.0 {
+                self.origin[axis]
+            } else {
+                return share;
+            };
+            max(min((border - from[axis]) / way[axis], share), 0.0)
+        })
+    }
+
+    /// The nearest point in the region.
+    fn nearest(&self, p: Vec3) -> Vec3 {
+        let end = self.end();
+        Vec3::from([0, 1, 2].map(|axis| max(min(p[axis], end[axis]), self.origin[axis])))
+    }
+
     /// Number of a cell, which also numbers its site.
     fn index(&self, [i, j, k]: [u32; 3]) -> u32 {
         (k * self.cells[1] + j) * self.cells[0] + i
@@ -358,10 +380,14 @@ impl WaterSample {
     ///
     /// This is the speed of the surface along its normal. The front of a wave moves forward
     /// and hits a wall, and flat water that rises does not. A current along the surface
-    /// leaves no trace in the height, so add it to [Self::velocity]. A `dt` of zero gives a
-    /// velocity that is not finite, which a step rejects.
+    /// leaves no trace in the height, so add it to [Self::velocity]. If `dt` is not
+    /// finite and positive, the velocity is NaN, which a step rejects.
     pub fn from_motion(before: f32, now: f32, slope: Vec2, dt: f32) -> Self {
-        let rise = (now - before) / dt;
+        let rise = if dt.is_finite() && dt > 0.0 {
+            (now - before) / dt
+        } else {
+            f32::NAN
+        };
         let steepness = 1.0 + slope.x * slope.x + slope.y * slope.y;
         Self {
             height: now,
@@ -422,7 +448,8 @@ pub struct RockSite {
     pub position: Vec3,
     /// Unit normal that points out of the rock.
     pub normal: Vec3,
-    /// Where tracers start, clear of the rock, or `None` in a crack too narrow for them.
+    /// Where tracers start, clear of the rock and inside the region, or `None` if there is no
+    /// room for them, as in a narrow crack or right at the end of the region.
     pub outlet: Option<Vec3>,
 }
 
@@ -612,24 +639,34 @@ impl<R: Fn(Vec3) -> SdfSample> Rock<'_, R> {
     }
 
     /// Where a sphere on its way from `from` to `to` first touches rock that it moves
-    /// towards, with the normal there. The search ends with the region, where tracers end too.
+    /// towards, with the normal there. The search ends where the way leaves the region,
+    /// so the place always lies inside.
     fn touch(
         &self,
         from: Vec3,
         to: Vec3,
         radius: f32,
     ) -> Result<Option<(Vec3, Vec3)>, &'static str> {
+        if !self.region.contains(from) {
+            return Ok(None);
+        }
         let way = to - from;
         let length = way.length();
+        let share = self.region.share_inside(from, way);
+        let last = length * share;
         let shortest = min(length * STEP_OF_WAY, self.region.cell * STEP_OF_CELL);
         let shortest = max(shortest, 0.5 * radius);
         let mut along = 0.0;
         loop {
-            let p = if along < length {
+            let p = if along < last {
                 from + way * (along / length)
+            } else if share < 1.0 {
+                from + way * share
             } else {
                 to
             };
+            // Rounding may put the end of the way a little outside.
+            let p = self.region.nearest(p);
             let d = self.distance(p)?;
             if d < radius {
                 let n = self.normal(p)?;
@@ -637,10 +674,10 @@ impl<R: Fn(Vec3) -> SdfSample> Rock<'_, R> {
                     return Ok(Some((p, n)));
                 }
             }
-            if along >= length || !self.region.contains(p) {
+            if along >= last {
                 return Ok(None);
             }
-            along = min(along + max(d - radius, shortest), length);
+            along = min(along + max(d - radius, shortest), last);
         }
     }
 }
@@ -767,7 +804,7 @@ impl Whitewater {
     /// New tracers start at the end of the step and move from the next one on. The state does
     /// not depend on the backend. It is replaced only when all of the next one is known, so
     /// it stays as it was if water or rock are not finite somewhere, a tracer leaves the
-    /// range of 1e6 m or m/s, or a counter overflows.
+    /// range of 1e6 m or m/s along an axis, or a counter overflows.
     pub fn step_with<B, W, R>(
         &mut self,
         backend: &B,
@@ -908,11 +945,12 @@ fn find_sites<B: ComputeBackend + ?Sized>(
             let normal = rock.normal(center)?;
             let position = center - normal * d;
             let outlet = position + normal * (1.5 * large);
+            let open = region.contains(outlet) && rock.distance(outlet)? >= large;
             sites.push(RockSite {
                 cell: region.index(index),
                 position,
                 normal,
-                outlet: (rock.distance(outlet)? >= large).then_some(outlet),
+                outlet: open.then_some(outlet),
             });
         }
         Ok(sites)
@@ -971,11 +1009,11 @@ fn start(
     let outlet = site.outlet.unwrap_or(site.position);
     let half = 0.5 * config.region.cell;
     let spread = outlet + a * (centered(1) * half) + b * (centered(2) * half);
-    let position = match rock.clear(spread, radius)? {
-        // A push may end on the far side of a thin rock.
-        Some(p) if p.distance(outlet) <= 2.0 * config.region.cell => p,
-        _ => outlet,
-    };
+    // A push may end on the far side of a thin rock, and a site at the end of the region
+    // reaches over it.
+    let region = &config.region;
+    let fits = |p: &Vec3| p.distance(outlet) <= 2.0 * region.cell && region.contains(*p);
+    let position = rock.clear(spread, radius)?.filter(fits).unwrap_or(outlet);
     let depth = impact.height - position.y;
     let kind = if depth > config.surface_band {
         Kind::Bubble
@@ -1023,6 +1061,7 @@ fn advance(
     water: &impl Fn(Vec2) -> Result<WaterSample, &'static str>,
     rock: &Rock<impl Fn(Vec3) -> SdfSample>,
 ) -> Result<Moved, &'static str> {
+    const TOO_FAR: &str = "a particle left the range of 1e6 m or m/s";
     let dt = config.dt;
     let band = config.surface_band;
     let mut next = *old;
@@ -1049,7 +1088,7 @@ fn advance(
     };
     let mut to = p + v * dt;
     if !within_reach(to) || !within_reach(v) {
-        return Err("a particle left the range of 1e6 m or m/s");
+        return Err(TOO_FAR);
     }
     if let Some((at, normal)) = rock.touch(p, to, old.radius)? {
         if old.kind == Kind::Spray {
@@ -1095,6 +1134,10 @@ fn advance(
     }
     if !config.region.contains(to) {
         return Ok(Moved::Ended);
+    }
+    // The rock may have turned the velocity towards an axis, which makes that part larger.
+    if !within_reach(to) || !within_reach(v) {
+        return Err(TOO_FAR);
     }
     next.position = to;
     next.velocity = v;
@@ -1238,7 +1281,7 @@ impl ShoreFrame {
             .iter()
             .map(|p| {
                 // Foam that appears or vanishes at once would flicker.
-                let age = (self.tick - p.changed + 1) as f32 * self.dt;
+                let age = (self.tick - p.changed).saturating_add(1) as f32 * self.dt;
                 let size = min(age / GROW, 1.0) * min(p.remaining / SHRINK, 1.0);
                 let raft = Raft {
                     center: Vec2::new(p.position.x, p.position.z),
@@ -1430,6 +1473,28 @@ mod tests {
         let mean = (0..4096).map(|n| unit(0, 0, 0, n, 0)).sum::<f32>() / 4096.0;
         assert!((mean - 0.5).abs() < 0.02, "{mean}");
         assert!((0..4096).all(|n| (0.0..1.0).contains(&unit(7, n, 1, 0, 0))));
+    }
+
+    #[test]
+    fn a_touch_at_the_end_of_the_region_lies_inside() {
+        let region = WhitewaterConfig::default().region;
+        let end = region.end();
+        // A wall that a tracer reaches just before it would leave. It comes from far away,
+        // so that rounding may put the place beyond the end.
+        let wall = |p: Vec3| SdfSample::new(end.x - p.x, 1);
+        let rock = Rock {
+            sdf: &wall,
+            region: &region,
+        };
+        for n in 0..2000 {
+            let [x, y, z] = [0, 1, 2].map(|channel| unit(3, 0, 0, n, channel) - 0.5);
+            let from = Vec3::new(end.x - 2.5 - x, 0.1 * y, 0.1 * z);
+            let to = from + Vec3::new(4.0 + x, 0.1 * z, 0.1 * y);
+            // So small that only the last place of the search is near enough.
+            let (at, normal) = rock.touch(from, to, 1e-6).unwrap().unwrap();
+            assert!(region.contains(at), "{n}: {at:?}");
+            assert!(normal.x < -0.99);
+        }
     }
 
     #[test]
