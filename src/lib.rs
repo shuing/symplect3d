@@ -7,6 +7,28 @@
 //! dependency. The cargo feature `wgpu` adds the `gpu` module, whose WGSL kernels run on
 //! any vendor's GPU (Metal / Vulkan / DirectX 12 / OpenGL ES) and return the bits of the CPU.
 //!
+//! ## Module map
+//!
+//! The 40 public modules, including `gpu` (feature `wgpu`), in four layers. The layers are
+//! a reading guide, not a dependency rule.
+//!
+//! **1. Foundation and drawing**: numbers, compute, shapes and the Beauty/Clay renderer.
+//! - [`math`], [`backend`], `gpu`
+//! - [`sdf`], [`bvh`], [`mesh`], [`heightmap`]
+//! - [`camera`], [`render`], [`motion`], [`color`]
+//!
+//! **2. Appearance and light transport**: what light does at surfaces and between them.
+//! - [`material`], [`subsurface`], [`refraction`], [`caustics`], [`medium`]
+//! - [`envmap`], [`path`], [`sampling`], [`denoise`], [`hdr`], [`post`]
+//!
+//! **3. Physics simulation**: things that move, independent of the built-in scenes.
+//! - [`field`], [`sea`], [`fluid`], [`film`], [`drip`], [`foam`]
+//! - [`cloth`], [`strand`], [`rope`], [`leaf`], [`foliage`]
+//! - [`rigid`], [`balloon`], [`slug`], [`shishi_odoshi`]
+//!
+//! **4. Built-in scenes and verification**
+//! - [`scenes`], [`audio`], [`qa`]
+//!
 //! ## Core Invariants
 //! - **0 px Beauty/Clay Geometry Parity**: [render::render_dual] evaluates one primary ray
 //!   and at most one [sdf::Hit] per sample, passing the exact same geometry to both Beauty and Clay.

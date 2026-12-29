@@ -4,24 +4,66 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
-The Beauty images of both built-in scenes differ from those of v0.2.0. Their Clay images and `geometry_hash` are unchanged, except that the sunset scene's Clay can differ slightly where a shadow changed.
+## [0.3.0] - 2026-12-29
+
+symplect3d now draws water balloons that burst and a slug on its mucus, simulates drops, threads of liquid and twisted ropes, and gives its library a path tracer, a material model, environment maps, lenses, denoising and adaptive sampling. The command line can describe and time the computer it runs on, and a sequence can be rendered on several machines. Several parts are much faster. The pull request numbers in this section cover every merge since v0.2.0 (#69 to #74 and #104 to #129).
+
+**The Beauty images of both built-in scenes differ from those of v0.2.0** (#118, for #91 and #95). The highlight of the sun now follows GGX with the height-correlated Smith visibility, metals no longer take diffuse light from the sky and the ground, and soft shadows no longer jump over thin parts. These are physical corrections, so the golden image hashes in `tests/scenes.rs` were updated on purpose. At 960×540, compared with the commit before the change, 2.15% of the Beauty pixels of the sunset scene and 9.7% of those of the shore differ by more than 2 of 255 levels; the largest differences are 100 and 73 levels. `geometry_hash` is the same for both scenes. The Clay image of the shore is identical, and that of the sunset scene differs in 0.002% of its pixels, by at most 2 levels, where a shadow changed. Compare new Beauty images and checksums only with each other. The other changes keep the default output, as far as their tests and comparisons show.
+
+Timings below were measured on an Apple M3 Pro in the pull request that made the change, under different loads, and were not all measured again for this release. Unless a line says otherwise, x86-64 and Linux timings were not measured.
+
+For the release as a whole, `scripts/bench.py` alternated v0.2.0 and v0.3.0 on the same Mac at 640×360, 1 sample, with 1, 2 and 4 threads and 11 runs each. Both built-in scenes took 47 to 52% less CPU time. Both versions were built with Rust 1.101.0.
 
 ### Added
 
-- `SnowShoreMacroScene::contact_shadows` turns on soft shadows of the sun and ambient occlusion on the ground, the boulders and the water, in Beauty and Clay. It is off by default, and the images are then those without it. At 960×540 it made a frame take about four to five times as long. A struct literal of `SnowShoreMacroScene` now needs this field.
-- `Subsurface::shade_with_back_shadow` takes the sun visibility of the far side on its own, so a translucent body whose front is in shadow can still pass the light behind it. `shade` gives the same bits as before.
-- `Cloth::refined_mesh_with_weave` returns the mesh of `refined_mesh` with a `ClothWeave`: the place of every vertex on the flat sheet (`uvs`) and the direction of the warp yarns (`tangents`), for textures and anisotropic shading. It takes 20 bytes per vertex more. `refined_mesh` and `ClothMesh` are unchanged.
+- Water balloons. `balloon::Balloon` is a rubber membrane (neo-Hookean) around a fixed volume of water, with contact, friction and tearing, after which the water flies as points. `examples/water_balloon.rs` draws one that bounces and one that bursts. No air, self-collision, bending or strain stiffening; the water sits on the skin, so it does not slosh. (#107)
+- Drops and liquid threads. The new `drip` module follows a thread of liquid in one dimension, with surface tension, Trouton viscosity and optional Oldroyd-B elasticity, until it breaks into drops that keep its volume. `examples/liquid_threads.rs` shows it. No contact angle, air drag, shear thinning or splashes; only checked on macOS arm64. (#70)
+- A slug. `slug::Slug` crawls with waves along its foot and leaves mucus that `Film::pour` lets flow. `examples/garden_slug.rs` draws it on a wet stone. Its parameters are representative and were not compared with measurements. (#105)
+- Twist, contact between strands and laid ropes. `Strands::step_with_contacts`, `Strands::step_twisted` with `rope::Twist`, and `rope::Lay`; `examples/twisted_rope.rs`. `step_with` is unchanged. Strands in contact need little or no damping and short substeps, and 100 strands of 64 points took about 175 ms per step on three threads. (#69)
+- Leaf shapes, light through leaves and contact between leaves. The `foliage` module has outlines of maple, ginkgo, camphor and bamboo leaves with veins; `Leaves::step_with_contacts` keeps the leaves of one swarm apart; `examples/autumn_leaves.rs`. Leaves may still overlap by up to 40% of their outer spheres, piles twitch, and a step with contacts costs far more. (#71)
+- Environment maps. `envmap::EnvMap` reads Radiance `.hdr` and single-part scanline OpenEXR (uncompressed or RLE; PIZ is refused), turns and samples them by importance. No built-in scene and no command line option uses it yet. (#121, refs #88)
+- A path tracer. The `path` module has next event estimation with multiple importance sampling, area, sun disk and environment lights, and the same bits at any thread count. Beauty and Clay do not use it. (#127, refs #78)
+- A material model. `material::Bsdf` evaluates and samples diffuse, anisotropic GGX with multiple scattering, clearcoat, sheen and transmission. `Material` and `shade_beauty` give the same output as before; thin films, emission and dispersion are not included. (#124, refs #77)
+- Sampling and denoising. `sampling` offers Owen-scrambled Sobol points with blue-noise decorrelation, adaptive sampling and ray cones; `denoise` is an edge-stopping À-Trous filter. In a test at 1920×1080, adaptive sampling was 4.5 to 5 times as fast as 16 samples in every pixel, and its picture was 45.1 dB (pole) and 54.1 dB (shore) from that one. `AovBuffers` has a new field, `clay_variance`. There are no command line flags, reconstruction filters or temporal accumulation. (#128, refs #75)
+- Lenses and images beyond 8 bits. `camera` has a thin lens with depth of field, `post` exposure and bloom, and `hdr` writes linear images and buffers for compositing as 16-bit PNG, Radiance HDR and OpenEXR, with `HdrQaReport`. `examples/lens_and_light.rs`. The default render writes the same files as before. (#122, refs #76)
+- Triangle meshes for water and thin shells. `mesh::TriangleMesh` has a watertight ray test, a shadow terminator offset, checks of closed shells and meshes of choppy seas. Breaking waves and spray are not included, and very choppy seas can cross themselves. (#125, refs #81)
+- Command line. `symplect3d info --json`, `benchmark` (with `--estimate W,H,SPP`) and `autotune` describe and time the computer; `render --threads <n>` and `--progress` set the thread count and report progress as JSON lines; `--errors json` writes errors as JSON. The estimate covers rendering only, and `autotune` recommends a thread count without changing anything. (#106, closes #65)
+- Distributed rendering. `scripts/farm.py` plans, renders, checks and joins a sequence in a shared folder, and `examples/saved_states.rs` renders a simulation from saved states. `docs/distributed-rendering.md` gives the trust model: whoever can write to the folder can replace results. It has not run on separate machines, on NFS or SMB, or with the real renderer on Linux or Windows. (#111)
+- `scripts/pgo.py` builds with profile-guided optimization (3 to 4% fewer cycles on the built-in scenes; code that the profile does not cover can become slower), and `benchmarks/languages/` compares Rust, C++ and ISPC kernels. The project stays in Rust. (#112)
+- `scripts/review_sheet.py` builds contact sheets, crops and difference pictures of frames for review. (#113)
+- Benchmarks. `examples/kernel_bench.rs` and more options of `scripts/bench.py`, with a workflow for Linux x86-64 and arm64. (#72)
+- `SnowShoreMacroScene::contact_shadows` turns on soft shadows of the sun and ambient occlusion on the ground, the boulders and the water, in Beauty and Clay. It is off by default, and the images are then those without it. At 960×540 it made a frame take about four to five times as long. A struct literal of `SnowShoreMacroScene` now needs this field. (#118)
+- `Subsurface::shade_with_back_shadow` takes the sun visibility of the far side on its own, so a translucent body whose front is in shadow can still pass the light behind it. `shade` gives the same bits as before. (#116, #92)
+- `Cloth::refined_mesh_with_weave` returns the mesh of `refined_mesh` with a `ClothWeave`: the place of every vertex on the flat sheet (`uvs`) and the direction of the warp yarns (`tangents`). It takes about 20 bytes per vertex more. (#116, #94)
+- 13 prompt recipes in three languages (`prompts/recipes*.md`). (#114)
+- A cover film and still in the README. (#73, #74)
 
-### Changed
+### Changed & Performance
 
-- `sdf::soft_shadow` never steps farther than the distance to the scene, and reads one more distance where a ray passes something between two steps. Penumbras have fewer rings. A ray that skims a surface needs more steps than before, so check `max_steps`; when they run out, the rest of the ray counts as clear. The sunset scene now uses 64 instead of 20.
-- Motion blur renders faster and gives the same bytes as before. With a shutter, each frame now gets full batches of one sample of up to 64 neighboring pixels, instead of every `samples`-th ray of 64, and no memory is allocated per batch. A `SceneFrame` still shades the samples of a pixel in order on one thread, but with a shutter it shades other pixels between them.
+- `sdf::soft_shadow` never steps farther than the distance to the scene, and reads one more distance where a ray passes something between two steps. Penumbras have fewer rings. A ray that skims a surface needs more steps than before, so check `max_steps`; when they run out, the rest of the ray counts as clear. The sunset scene now uses 64 instead of 20. (#118)
+- The shore scene takes about 46% less CPU time (2,065 ms to 1,122 ms at 1920×1080 on one thread), with about 4 MiB more memory and the same bytes. (#104)
+- The pole scene shares work between neighboring rays: about 40% less CPU time, with the same output. (#109)
+- Blocks of pixels are converted and hashed together: about 4 to 15% less total time at 1080p. Very narrow images are slower, and a custom `ComputeBackend` now gets one item per worker thread. (#108)
+- Film and leaf kernels: at 11 threads a film step fell from 15.48 ms to 2.71 ms and a leaf step from 2.87 ms to 1.50 ms, with the same bits. Some film sizes became a little slower, and one large film was 24% slower at 8 threads. A collider that panics may now do so before another one reports its error. (#110)
+- Motion blur renders faster and gives the same bytes as before: the pole at 1080p took 8% less CPU time with 4 samples and 28% less with 16. With a shutter, each frame now gets full batches of one sample of up to 64 neighboring pixels, and no memory is allocated per batch. A `SceneFrame` still shades the samples of a pixel in order on one thread, but with a shutter it shades other pixels between them. (#117, #93)
+- `bvh::Bvh` has four children per node, builds in parallel and refits in linear time; `TriangleBvh` and an exact ray and capsule test are new. A tree of 288,800 cloth triangles builds 3.9 times as fast on 11 threads, and `thread_curtain` renders 5.3 times as fast. A frame of `smooth_cloth` is 1.2 to 1.3 times as fast, short of the goal of 2.5. (#120, refs #83)
+- `math::portable::simd` computes sine, cosine, exponential, logarithm and power four at a time with the bits of the scalar functions (the functions of one argument are checked for every `f32` input), and `ParticleField::step` is about 2.5 times as fast. (#123, refs #82)
+- Smoke and height fields skip empty space: `Medium::march` is 1.2 to 1.5 times and `optical_depth` 1.1 to 3.4 times as fast. The opt-in `optical_depth_sweep` is 7 to 50 times as fast, with a relative error of usually below 2% and up to 5.5% in small sparse grids. `HeightMap` is 6 to 11 times as fast for tall towers but only 1.03 to 1.06 times for gentle seas, short of the goal. (#126, refs #84)
 
 ### Fixed
 
-- `LightingRig::shade_beauty`: the sun's highlight on smooth surfaces was too dim, so that a roughness of 0.05 gave a lower peak than 0.1, and it lacked the Smith shadowing and masking term, so that rough metals returned more light than they received at grazing angles. It now uses GGX with the height-correlated Smith visibility. `Subsurface::shade` draws the highlight of its surface film with it, so that highlight changes too.
-- Metals no longer take diffuse light from the sky and the ground, so rough metal is darker than before.
-- `sdf::soft_shadow` stepped at least 2 cm and could jump over a thinner occluder, such as a plate of 2 mm.
+- `LightingRig::shade_beauty`: the sun's highlight on smooth surfaces was too dim, so that a roughness of 0.05 gave a lower peak than 0.1, and it lacked the Smith shadowing and masking term, so that rough metals returned more light than they received at grazing angles. It now uses GGX with the height-correlated Smith visibility. `Subsurface::shade` draws the highlight of its surface film with it, so that highlight changes too. Smooth dielectrics at grazing angles can still return up to 1.5 times the light in `shade_beauty`; `Bsdf` does not. (#118, #91)
+- Metals no longer take diffuse light from the sky and the ground, so rough metal is darker than before. (#118)
+- `sdf::soft_shadow` stepped at least 2 cm and could jump over a thinner occluder, such as a plate of 2 mm. (#118, #95)
+- Extreme or degenerate inputs no longer hang, overflow or give wrong results: `medium::optical_depth` with an endless range, very small or large fluid sources, a neighbor limit in `foam`, checks of outputs for very long sequences, a thread count above 4096 in `RAYON_RS_NUM_CPUS`, retries in `gpu::NATIVE`, and fast rotation of rigid bodies. `sea::Tile::sample` and `DensityGrid::interpolate` are inlined again, which took 33% off the time of `open_sea` and 18% off that of `ground_cloud`. (#119)
+- A ray with a subnormal direction component no longer misses in `bvh`. (#120)
+- `HeightMap` rays on the edge of the last column of cells hit again. (#126)
+- Before release, a blind review of the new code found ten defects in `mesh`, `medium`, `Bsdf`, `envmap`, `bvh` and `hdr`, among them NaN and infinity from valid extreme inputs. Each is fixed with a regression test. (#129)
+
+### AI Workflow
+
+- `AGENTS.md` and `docs/agent-workflow.md` give one task template, the review and the checklist of a pull request. (#115)
+- Most of the changes of this release were written by AI agents under the direction of the owner: Claude Opus 5.6 and Claude Sonnet 5.6 for design and implementation, Codex GPT-6.3-Astra for audits, implementation and blind reviews, and Gemini 4 Neon to coordinate. Each pull request names the roles and what was not checked.
 
 ## [0.2.0] - 2026-12-28
 
