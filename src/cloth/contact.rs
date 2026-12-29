@@ -222,6 +222,51 @@ fn slab(corners: &[DVec3; 4], split: u8, normal: DVec3) -> f64 {
     (low - high).max(0.0)
 }
 
+/// Whether the two sides of a pair meet while every corner moves straight and evenly from its
+/// start to its end, all at the same time. `false` is a proof. Sides that come within about
+/// 1e-9 of the longest way of each other may count as meeting.
+pub(super) fn meet(from: &[DVec3; 4], to: &[DVec3; 4], split: u8) -> bool {
+    let at = |t: f64| [0, 1, 2, 3].map(|i| from[i] + (to[i] - from[i]) * t);
+    meet_between(&at, split, 0.0, 1.0)
+}
+
+fn meet_between(at: &impl Fn(f64) -> [DVec3; 4], split: u8, start: f64, end: f64) -> bool {
+    let ends = [at(start), at(end)];
+    let half = 0.5 * (start + end);
+    let normal = gap(at(half), split).normal;
+    // The width of a fixed slab between two corners changes evenly, so one that is open at
+    // both ends is open all the time.
+    if ends.iter().all(|c| slab(c, split, normal) > 1e-12) || never_flat(&ends, split) {
+        return false;
+    }
+    end - start < 1e-9 || meet_between(at, split, start, half) || meet_between(at, split, half, end)
+}
+
+/// Whether the four corners are proven to lie in no common plane at any time between the two
+/// ends. Two sides that are apart cannot meet before they do.
+fn never_flat(ends: &[[DVec3; 4]; 2], split: u8) -> bool {
+    let sides = ends.map(|[a, b, c, d]| {
+        if split == 1 {
+            [c - b, d - b, a - b]
+        } else {
+            [b - a, d - c, c - a]
+        }
+    });
+    let volume = |i: usize, j: usize, k: usize| sides[i][0].cross(sides[j][1]).dot(sides[k][2]);
+    // The volume is a cubic polynomial of time and lies between its Bernstein coefficients.
+    let coefficients = [
+        volume(0, 0, 0),
+        (volume(1, 0, 0) + volume(0, 1, 0) + volume(0, 0, 1)) / 3.0,
+        (volume(0, 1, 1) + volume(1, 0, 1) + volume(1, 1, 0)) / 3.0,
+        volume(1, 1, 1),
+    ];
+    let longest = sides.iter().flatten().map(|s| s.length());
+    let size = longest.fold(0.0, f64::max);
+    // Far above the rounding for coordinates of up to 64 m.
+    let margin = 1e-12 * size * size * (1.0 + size);
+    coefficients.iter().all(|&v| v > margin) || coefficients.iter().all(|&v| v < -margin)
+}
+
 /// The closed box of some points.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Bounds {
@@ -279,10 +324,14 @@ struct Node {
 }
 
 impl Tree {
-    pub fn new(boxes: impl Iterator<Item = Bounds>) -> Self {
+    /// Items without a box count for the indices but are never found.
+    pub fn new(boxes: impl Iterator<Item = Option<Bounds>>) -> Self {
         let mut tree = Self {
             nodes: Vec::new(),
-            leaves: boxes.zip(0..).collect(),
+            leaves: boxes
+                .zip(0..)
+                .filter_map(|(bounds, i)| Some((bounds?, i)))
+                .collect(),
         };
         if !tree.leaves.is_empty() {
             tree.split(0, tree.leaves.len());
@@ -291,7 +340,7 @@ impl Tree {
     }
 
     pub fn over<const N: usize>(at: &[DVec3], primitives: &[[u32; N]]) -> Self {
-        Self::new(primitives.iter().map(|p| bounds_of(at, p)))
+        Self::new(primitives.iter().map(|p| Some(bounds_of(at, p))))
     }
 
     fn split(&mut self, first: usize, end: usize) {
@@ -640,12 +689,64 @@ mod tests {
     }
 
     #[test]
+    fn straight_motions_meet_exactly_when_they_should() {
+        let (x, y, z) = (DVec3::X, DVec3::Y, DVec3::Z);
+        let still = [y, -x - z, x - z, z];
+        let to = |a: DVec3| [a, still[1], still[2], still[3]];
+        // Through the triangle, up to it, past its corner and close to its corner.
+        assert!(meet(&still, &to(-y), 1));
+        assert!(!meet(&still, &to(y * 1e-6), 1));
+        assert!(!meet(&still, &to(z * 4.0 - y), 1));
+        assert!(meet(&still, &to(z * 1.99 - y), 1));
+        assert!(!meet(&still, &to(z * 2.01 - y), 1));
+        // Both sides move, and are at the same place at the same time or at different times.
+        let shifted = |p: DVec3, by: DVec3| [p, still[1] + by, still[2] + by, still[3] + by];
+        let from = shifted(y, -x * 4.0);
+        assert!(meet(&from, &shifted(-y, x * 4.0), 1));
+        assert!(!meet(&from, &shifted(-y, x * 0.5), 1));
+        // Edges that cross, stop short of it, pass side by side and collide in one plane.
+        let edges = |h: f64| [-x + y * h, x + y * h, -z, z];
+        assert!(meet(&edges(1.0), &edges(-1.0), 2));
+        assert!(!meet(&edges(1.0), &edges(1e-6), 2));
+        let level = |a: f64, h: f64| [x * a, x * (a + 1.0), -x + z * h, z * h];
+        assert!(!meet(&level(-9.0, 1e-4), &level(9.0, 1e-4), 2));
+        assert!(meet(&level(1.0, 0.0), &level(-3.0, 0.0), 2));
+    }
+
+    #[test]
+    fn straight_motions_agree_with_a_dense_search() {
+        let mut next = noise();
+        let (mut met, mut clear) = (0, 0);
+        for round in 0..2000 {
+            let split = 1 + (round % 2) as u8;
+            let mut corners = || [DVec3::ZERO; 4].map(|_| DVec3::new(next(), next(), next()));
+            let (from, to) = (corners(), corners());
+            let at = |t: f64| [0, 1, 2, 3].map(|i| from[i] + (to[i] - from[i]) * t);
+            let least = (0..=400)
+                .map(|i| gap(at(f64::from(i) / 400.0), split).distance)
+                .fold(f64::INFINITY, f64::min);
+            // No corner moves by more than 4 in all, so none by more than 0.01 per sample.
+            if meet(&from, &to, split) {
+                assert!(least < 0.01, "round {round}: {least}");
+                met += 1;
+            } else {
+                assert!(least > 0.0, "round {round}");
+                clear += 1;
+            }
+            // Something that turns and stretches as one never meets itself.
+            let turned = from.map(|p| DVec3::new(-p.z, 1.5 * p.y, p.x) + DVec3::X * 3.0);
+            assert!(!meet(&from, &turned, split), "round {round}");
+        }
+        assert!(met > 200 && clear > 200, "{met} {clear}");
+    }
+
+    #[test]
     fn the_tree_finds_the_same_boxes_as_a_search_of_all() {
         let mut next = noise();
         let boxes: Vec<_> = (0..300)
             .map(|_| Bounds::of([DVec3::new(next(), next(), next())]).grown(0.1 * next().abs()))
             .collect();
-        let tree = Tree::new(boxes.iter().copied());
+        let tree = Tree::new(boxes.iter().copied().map(Some));
         let mut hits = Vec::new();
         for query in &boxes {
             tree.query(query, &mut hits);

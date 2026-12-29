@@ -798,3 +798,199 @@ fn a_sheet_carried_by_the_body_takes_the_next_one_along() {
     };
     assert!(ends(0).1 < ends(1).0, "{:?} {:?}", ends(0), ends(1));
 }
+
+/// The body slides along X through the middle of a pinned sheet that rises along Y. Halfway
+/// through the step all pins are in the interior of the body triangle.
+fn crossing_paths() -> ([Vec3; 3], [Vec3; 3]) {
+    let body = [Vec3::ZERO, Vec3::X, Vec3::Z];
+    let sheet = [
+        Vec3::new(1.0, 0.0, 1.0),
+        Vec3::new(2.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 2.0),
+    ];
+    (body, sheet.map(|p| p / 8.0))
+}
+
+fn targets(layer: usize, corners: [Vec3; 3]) -> [PinTarget; 3] {
+    [0, 1, 2].map(|vertex| PinTarget {
+        layer,
+        vertex,
+        position: corners[vertex],
+    })
+}
+
+#[test]
+fn pins_and_a_body_that_meet_on_their_ways_make_the_step_fail() {
+    let (body, sheet) = crossing_paths();
+    for substeps in [1, 2, 3, 4, 8] {
+        let config = LayeredClothConfig {
+            substeps,
+            ..LayeredClothConfig::default()
+        };
+        let layer = pinned_triangle(sheet.map(|p| p - Vec3::Y), Fabric::COTTON);
+        let collider = BodyCollider::new(&body.map(|p| p - Vec3::X), vec![[0, 1, 2]]).unwrap();
+        let mut world = LayeredClothWorld::new(config, vec![layer], Some(collider)).unwrap();
+        let pins = targets(0, sheet.map(|p| p + Vec3::Y));
+        let result = step_or_stay(&mut world, &body.map(|p| p + Vec3::X), &pins);
+        assert!(result.is_err(), "{substeps} substeps: {result:?}");
+    }
+}
+
+#[test]
+fn pins_of_two_sheets_that_meet_on_their_ways_make_the_step_fail() {
+    let (other, sheet) = crossing_paths();
+    let layers = vec![
+        pinned_triangle(sheet.map(|p| p - Vec3::Y), Fabric::COTTON),
+        pinned_triangle(other.map(|p| p - Vec3::X), Fabric::COTTON),
+    ];
+    let far = [Vec3::X, Vec3::Y, Vec3::Z].map(|p| p + Vec3::ONE * 9.0);
+    let body = BodyCollider::new(&far, vec![[0, 1, 2]]).unwrap();
+    let config = LayeredClothConfig {
+        substeps: 1,
+        ..LayeredClothConfig::default()
+    };
+    let mut world = LayeredClothWorld::new(config, layers, Some(body)).unwrap();
+    let up = targets(0, sheet.map(|p| p + Vec3::Y));
+    let along = targets(1, other.map(|p| p + Vec3::X));
+    let result = step_or_stay(&mut world, &far, &[up, along].concat());
+    assert!(result.is_err(), "{result:?}");
+}
+
+/// Whether two triangles pass through each other while their corners move straight, from the
+/// changes of side between many moments. Does not see a contact of a few moments.
+fn triangles_meet(from: [[DVec3; 3]; 2], to: [[DVec3; 3]; 2]) -> bool {
+    const MOMENTS: usize = 150;
+    // The volume between two features, and whether they face each other.
+    let vertex = |p: DVec3, [a, b, c]: [DVec3; 3]| {
+        let normal = (b - a).cross(c - a);
+        let v = normal.dot((p - a).cross(c - a)) / normal.length_squared();
+        let w = normal.dot((b - a).cross(p - a)) / normal.length_squared();
+        (normal.dot(p - a), v > 0.0 && w > 0.0 && v + w < 1.0)
+    };
+    let edges = |[a, b]: [DVec3; 2], [c, d]: [DVec3; 2]| {
+        let (u, v, w) = (b - a, d - c, c - a);
+        let normal = u.cross(v);
+        let s = w.cross(v).dot(normal) / normal.length_squared();
+        let t = w.cross(u).dot(normal) / normal.length_squared();
+        let inside = |x: f64| x > 0.0 && x < 1.0;
+        (normal.dot(w), inside(s) && inside(t))
+    };
+    let moments = (0..=MOMENTS).map(|k| {
+        let part = k as f64 / MOMENTS as f64;
+        let [a, b] = [0, 1].map(|s| [0, 1, 2].map(|i| from[s][i].lerp(to[s][i], part)));
+        let side = |t: [DVec3; 3], i: usize| [t[i], t[(i + 1) % 3]];
+        let mut found = [(0.0, false); 15];
+        for i in 0..3 {
+            found[i] = vertex(a[i], b);
+            found[3 + i] = vertex(b[i], a);
+            for j in 0..3 {
+                found[6 + 3 * i + j] = edges(side(a, i), side(b, j));
+            }
+        }
+        found
+    });
+    let moments: Vec<_> = moments.collect();
+    moments.windows(2).any(|pair| {
+        let mut both = pair[0].iter().zip(&pair[1]);
+        both.any(|(a, b)| a.1 && b.1 && a.0 * b.0 < 0.0)
+    })
+}
+
+#[test]
+fn pins_only_arrive_on_ways_that_do_not_meet_the_body() {
+    let mut state = 0x1234_5678_9abc_def1_u64;
+    let mut place = |size: f32| {
+        Vec3::ZERO.to_array().map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            ((state >> 40) as f32 / (1 << 23) as f32 - 1.0) * size
+        })
+    };
+    let (mut arrived, mut held, mut refused, mut spurious) = (0, 0, 0, 0);
+    for round in 0..1700 {
+        // The sheet and the body take over each other's region, turn and change their shape.
+        let regions = [place(1.0), place(1.0)].map(Vec3::from);
+        let [from, body, to, body_to] = [0, 1, 1, 0].map(|region| {
+            [place(0.6), place(0.6), place(0.6)].map(|p| regions[region] + Vec3::from(p))
+        });
+        let config = LayeredClothConfig {
+            substeps: 1 + round % 4,
+            ..LayeredClothConfig::default()
+        };
+        let layer = pinned_triangle(from, Fabric::COTTON);
+        let Ok(collider) = BodyCollider::new(&body, vec![[0, 1, 2]]) else {
+            continue;
+        };
+        // Some of them cross at the start.
+        let Ok(mut world) = LayeredClothWorld::new(config, vec![layer], Some(collider)) else {
+            continue;
+        };
+        let result = step_or_stay(&mut world, &body_to, &targets(0, to));
+        let exact = |t: [Vec3; 3]| t.map(|p| p.as_dvec3());
+        let ways = ([from, body].map(exact), [to, body_to].map(exact));
+        match (triangles_meet(ways.0, ways.1), result) {
+            (true, Ok(report)) => {
+                // Held off, and on the side from which the pins came.
+                assert!(report.pin_error > 0.0, "round {round}: {report:?}");
+                let &[a, b, c] = world.positions(0) else {
+                    unreachable!()
+                };
+                let ends = [[a, b, c], exact(body_to)];
+                assert!(!triangles_meet(ways.0, ends), "round {round}: {report:?}");
+                held += 1;
+            }
+            (true, Err(_)) => refused += 1,
+            (false, Ok(report)) if report.pin_error == 0.0 => arrived += 1,
+            (false, _) => spurious += 1,
+        }
+    }
+    // The body may run out of iterations on a free way, but rarely.
+    assert!(
+        arrived > 100 && refused > 100 && held > 0,
+        "{arrived} {refused} {held}"
+    );
+    assert!(20 * spurious < arrived, "{arrived} {spurious}");
+}
+
+#[test]
+fn a_pin_that_the_moving_body_holds_off_reports_its_distance() {
+    // The targets stay 1 cm below the first place of a surface that sinks by 3 mm.
+    let (_, sheet) = crossing_paths();
+    let body = [
+        Vec3::new(-2.0, 0.0, -2.0),
+        Vec3::new(0.0, 0.0, 3.0),
+        Vec3::new(3.0, 0.0, -2.0),
+    ];
+    let layer = pinned_triangle(sheet.map(|p| p + Vec3::Y * 0.002), Fabric::COTTON);
+    let collider = BodyCollider::new(&body, vec![[0, 1, 2]]).unwrap();
+    let mut world = LayeredClothWorld::new(QUICK, vec![layer], Some(collider)).unwrap();
+    let pins = targets(0, sheet.map(|p| p - Vec3::Y * 0.01));
+    for frame in 1..=3 {
+        let sunk = 0.001 * frame as f32;
+        let report = step_or_stay(&mut world, &body.map(|p| p - Vec3::Y * sunk), &pins).unwrap();
+        let left = 0.01 - sunk;
+        assert!(
+            (left..left + 5e-4).contains(&report.pin_error),
+            "{report:?}"
+        );
+        assert_nothing_crosses(&world, frame);
+    }
+}
+
+#[test]
+fn a_body_triangle_that_is_flat_on_its_way_is_refused() {
+    let far = |y: f32| [Vec3::X * 10.0, Vec3::X * 11.0, Vec3::new(10.0, y, 0.0)];
+    let config = LayeredClothConfig {
+        substeps: 2,
+        ..LayeredClothConfig::default()
+    };
+    let (_, sheet) = crossing_paths();
+    let layer = pinned_triangle(sheet, Fabric::COTTON);
+    let body = BodyCollider::new(&far(1.0), vec![[0, 1, 2]]).unwrap();
+    let mut world = LayeredClothWorld::new(config, vec![layer], Some(body)).unwrap();
+    // The first of the two substeps ends with all corners on one line.
+    let result = step_or_stay(&mut world, &far(-1.0), &[]);
+    assert!(result.is_err(), "{result:?}");
+    step_or_stay(&mut world, &far(0.5), &[]).unwrap();
+}

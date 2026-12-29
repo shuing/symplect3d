@@ -33,6 +33,10 @@
 //! place, and sheets out of reach stay where they are. The rest of the motion advances only
 //! as far as the sheets have made room. The step fails if the body or, for want of
 //! iterations, a pin does not arrive.
+//!
+//! Pins and the body are told where to go, but the iterations do not move them at an even
+//! speed. At the end of a step, a continuous test of all pins and the body therefore looks at
+//! straight and even ways to where they are now. The step fails if two of them meet.
 
 use std::io;
 use std::ops::Range;
@@ -40,7 +44,7 @@ use std::ops::Range;
 use glam::{DVec3, Vec2, Vec3};
 
 use super::contact::{
-    self, blend, bounds_of, edges_of, is_closed, map, slab_ends, Bounds, Gap, Pair, Tree,
+    self, blend, edges_of, is_closed, map, meet, slab_ends, Bounds, Gap, Pair, Tree,
 };
 use super::Fabric;
 use crate::backend::ComputeBackend;
@@ -379,7 +383,7 @@ pub struct BodyCollider {
 
 impl BodyCollider {
     /// A body of one or more parts. An open surface also stops the sheets, from both sides.
-    /// Every triangle needs an area, here and in every step.
+    /// Every triangle needs an area, here and at the end of every substep.
     pub fn new(positions: &[Vec3], triangles: Vec<[u32; 3]>) -> Result<Self, &'static str> {
         if positions.len() > MAX_VERTICES || triangles.len() > 4 * MAX_VERTICES {
             return Err("a body has at most 4194304 vertices");
@@ -956,8 +960,11 @@ impl LayeredClothWorld {
     /// pin, or if the body cannot reach its place within
     /// [LayeredClothConfig::max_iterations], because pins hold a sheet in its way or because
     /// it moves too far for the substeps. It also fails if the iterations end while vertices
-    /// are still on their way and a pin is not in its place. A pin that a surface holds off
-    /// after all motion has ended is no failure but a [LayeredClothReport::pin_error].
+    /// are still on their way and a pin is not in its place, and if pins and the body, or
+    /// pins and other pins, would meet when all of them move straight and evenly from their
+    /// start to where they end. A pin that a surface holds off after all motion has ended is
+    /// no failure but a [LayeredClothReport::pin_error], unless it has slid so far around the
+    /// surface that the straight way cuts through it.
     pub fn step<B: ComputeBackend + ?Sized>(
         &mut self,
         backend: &B,
@@ -1006,6 +1013,7 @@ impl LayeredClothWorld {
         for substep in 1..=self.config.substeps {
             run.substep(substep, &goals)?;
         }
+        run.check_pins()?;
         let finite = |v: &DVec3| v.is_finite();
         if !run.shape.iter().all(|&p| usable(p)) || !run.velocities.iter().all(finite) {
             return Err("the cloth has left the 64 m around the origin");
@@ -1041,6 +1049,12 @@ fn all_have_areas(at: &[DVec3], triangles: &[[u32; 3]]) -> bool {
     triangles.iter().all(|t| height(corners(t)).is_some())
 }
 
+/// The mean way of some points, or zero without any.
+fn mean_motion(from: &[DVec3], to: &[DVec3]) -> DVec3 {
+    let moves = to.iter().zip(from).map(|(&a, &b)| a - b);
+    moves.fold(DVec3::ZERO, |sum, m| sum + m) / from.len().max(1) as f64
+}
+
 fn rounded(positions: &[DVec3]) -> Vec<Vec3> {
     positions.iter().map(|p| p.as_vec3()).collect()
 }
@@ -1074,23 +1088,44 @@ impl Surfaces {
         at: &[DVec3],
         reach: f64,
     ) -> Vec<(Pair, f64)> {
+        let bounds = |part: &[u32]| Some(Bounds::of(part.iter().map(|&v| at[v as usize])));
+        self.listed(backend, bounds, reach, |pair| {
+            let apart = pair.gap(at).apart;
+            (apart < reach).then_some(apart)
+        })
+    }
+
+    /// What `check` finds for the pairs whose boxes are within `reach`, in the order of the
+    /// pairs. Vertices, edges and triangles without a box take no part.
+    fn listed<B: ComputeBackend + ?Sized, T: Send>(
+        &self,
+        backend: &B,
+        bounds: impl Fn(&[u32]) -> Option<Bounds> + Sync,
+        reach: f64,
+        check: impl Fn(&Pair) -> Option<T> + Sync,
+    ) -> Vec<(Pair, T)> {
+        fn tree<const N: usize>(
+            parts: &[[u32; N]],
+            bounds: impl Fn(&[u32]) -> Option<Bounds>,
+        ) -> Tree {
+            Tree::new(parts.iter().map(|part| bounds(part)))
+        }
         let cloth = (
-            Tree::over(at, &self.cloth_triangles),
-            Tree::over(at, &self.cloth_edges),
+            tree(&self.cloth_triangles, &bounds),
+            tree(&self.cloth_edges, &bounds),
         );
         let body = (
-            Tree::over(at, &self.body_triangles),
-            Tree::over(at, &self.body_edges),
+            tree(&self.body_triangles, &bounds),
+            tree(&self.body_edges, &bounds),
         );
-        let near = |pair: Pair| {
-            let apart = pair.gap(at).apart;
-            (apart < reach).then_some((pair, apart))
-        };
+        let near = |pair: Pair| check(&pair).map(|found| (pair, found));
         // Vertices of the body only look for cloth, because the body ignores itself.
-        let faces = map(backend, at.len(), |v| {
+        let faces = map(backend, self.owner.len(), |v| {
             let (mut hits, mut pairs) = (Vec::new(), Vec::new());
             let v = v as u32;
-            let query = bounds_of(at, &[v]).grown(reach);
+            let Some(query) = bounds(&[v]).map(|b| b.grown(reach)) else {
+                return pairs;
+            };
             let mut list = |tree: &Tree, triangles: &[[u32; 3]]| {
                 tree.query(&query, &mut hits);
                 let faces = hits.iter().map(|&i| triangles[i as usize]);
@@ -1111,7 +1146,9 @@ impl Surfaces {
         let edges = map(backend, self.cloth_edges.len(), |i| {
             let (mut hits, mut pairs) = (Vec::new(), Vec::new());
             let edge @ [a, b] = self.cloth_edges[i];
-            let query = bounds_of(at, &edge).grown(reach);
+            let Some(query) = bounds(&edge).map(|b| b.grown(reach)) else {
+                return pairs;
+            };
             let mut list = |tree: &Tree, others: &[[u32; 2]], first: usize| {
                 tree.query(&query, &mut hits);
                 let later = hits.iter().filter(|&&j| j as usize >= first);
@@ -1337,6 +1374,10 @@ impl<'a, B: ComputeBackend + ?Sized> Run<'a, B> {
         let cloth = world.positions.len();
         let start = self.shape.clone();
         let body = self.body_at(substep);
+        let collider = world.body.as_ref();
+        if collider.is_some_and(|b| !all_have_areas(&body, &b.triangles)) {
+            return Err(FLAT_BODY);
+        }
         let mut goal = self.predict(&start[..cloth]);
         let part = f64::from(substep) / f64::from(world.config.substeps);
         for (i, target) in goals.iter().enumerate() {
@@ -1431,6 +1472,38 @@ impl<'a, B: ComputeBackend + ?Sized> Run<'a, B> {
         Ok(())
     }
 
+    /// Fails if pins have passed through the body or through other pins. The iterations move
+    /// the shape without crossings, but not at an even speed: a pin could wait until the
+    /// body has gone by. So the straight and even way of each pin, from its start to where it
+    /// is now, has to be clear while the body and the other pins are on theirs.
+    fn check_pins(&self) -> Result<(), &'static str> {
+        let world = self.world;
+        let cloth = world.positions.len();
+        let prescribed = |v: usize| v >= cloth || world.inverse_mass[v] == 0.0;
+        let from = world.with_body(self.body_start);
+        if !(0..cloth).any(prescribed)
+            || (0..from.len()).all(|v| !prescribed(v) || from[v] == self.shape[v])
+        {
+            return Ok(());
+        }
+        // Seen from the body, pins that go along with it have short ways and small boxes.
+        let mean = mean_motion(self.body_start, self.body_end);
+        let to: Vec<_> = self.shape.iter().map(|&p| p - mean).collect();
+        let bounds = |part: &[u32]| {
+            let part = || part.iter().map(|&v| v as usize);
+            let ends = part().flat_map(|v| [from[v], to[v]]);
+            part().all(prescribed).then(|| Bounds::of(ends))
+        };
+        let met = world.surfaces.listed(self.backend, bounds, 1e-6, |pair| {
+            meet(&pair.corners(&from), &pair.corners(&to), pair.split).then_some(())
+        });
+        if met.is_empty() {
+            Ok(())
+        } else {
+            Err("the way of a pin leads through the body or through other pins")
+        }
+    }
+
     /// Moves the body and the sheets near its path by the mean motion of the body, so that
     /// only the rest of it has to be resolved.
     fn carry(&mut self, goal: &[DVec3]) {
@@ -1441,26 +1514,31 @@ impl<'a, B: ComputeBackend + ?Sized> Run<'a, B> {
         if body == ends {
             return;
         }
-        let moves = ends.iter().zip(body).map(|(&a, &b)| a - b);
-        let carry = moves.fold(DVec3::ZERO, |sum, m| sum + m) / body.len() as f64;
+        let carry = mean_motion(body, ends);
 
         // Whatever moves stays within the box around its start and its end. A sheet that no
         // such box meets can stay behind, and one that is met comes along with its own box.
+        // The ways of the pins count as well, because a body that is at its end at once would
+        // never meet a pin that crosses its path.
         let reach = world.surfaces.reach;
+        let bounds = |points: &[DVec3]| Bounds::of(points.iter().copied());
         let along = |points: &[DVec3]| {
             let shifted = points.iter().map(|&p| p + carry);
-            Bounds::of(points.iter().copied().chain(shifted))
+            bounds(points).union(Bounds::of(shifted))
         };
-        let path = along(body).union(Bounds::of(ends.iter().copied()));
+        let path = along(body).union(bounds(ends));
         let mut paths = vec![path.grown(reach)];
         let mut taken = vec![false; world.sheets.len()];
         let mut next = 0;
         while let Some(&path) = paths.get(next) {
             for (sheet, taken) in world.sheets.iter().zip(&mut taken) {
                 let here = &sheets[sheet.range.clone()];
-                if !*taken && Bounds::of(here.iter().copied()).meets(&path) {
+                let pins = sheet.range.clone();
+                let pins = pins.filter(|&v| world.inverse_mass[v] == 0.0);
+                let pins = Bounds::of(pins.map(|v| goal[v]));
+                if !*taken && bounds(here).union(pins).meets(&path) {
                     *taken = true;
-                    paths.push(along(here).grown(reach));
+                    paths.push(along(here).union(pins).grown(reach));
                 }
             }
             next += 1;
@@ -1820,6 +1898,33 @@ fn on_leash(offset: DVec3, step: DVec3, leash: f64) -> (DVec3, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_body_only_jumps_to_its_end_if_no_pin_goes_through_its_way() {
+        let body = [DVec3::ZERO, DVec3::X, DVec3::Z];
+        let sheet = body.map(|p| (p + DVec3::X + DVec3::Z) / 8.0 - DVec3::Y);
+        let drawn = sheet.map(|p| p.as_vec3());
+        let mut layer =
+            ClothLayer::from_mesh(&drawn, &drawn, vec![[0, 1, 2]], Fabric::COTTON).unwrap();
+        (0..3).for_each(|vertex| layer.pin(vertex));
+        let start = rounded(&body.map(|p| p - DVec3::X));
+        let collider = BodyCollider::new(&start, vec![[0, 1, 2]]).unwrap();
+        let config = LayeredClothConfig::default();
+        let world = LayeredClothWorld::new(config, vec![layer], Some(collider)).unwrap();
+        let end = body.map(|p| p + DVec3::X);
+        let input = LayeredClothStep {
+            dt: 0.1,
+            body: None,
+            pins: &[],
+        };
+        for (rise, jumps) in [(0.0, true), (0.5, true), (2.0, false)] {
+            let mut run = Run::new(&world, &crate::backend::CpuRayonBackend, &input, &end);
+            let goal = [sheet.map(|p| p + DVec3::Y * rise), end].concat();
+            run.carry(&goal);
+            assert_eq!(run.shape[..3], sheet);
+            assert_eq!(run.shape[3..] == end, jumps, "{rise}");
+        }
+    }
 
     #[test]
     fn a_move_bends_around_planes_that_meet_at_a_sharp_angle() {
