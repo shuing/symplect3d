@@ -299,7 +299,7 @@ cargo run --release --example clear_water -- 1280 720 16 ./out/clear
 cargo run --release --example rock_pool -- --width 960 --height 540 --start 0 --frames 8 --fps 3 --diagnostics --out ./out/rock_pool
 ```
 
-波が岩の潮だまりの縁に当たってしぶきを上げ、切れ目から流れ込み、引きながら泡、気泡、濡れた岩を残します。すべてを 1 つの `shore::Whitewater` が動かします。泡の起伏としぶきの粒は Beauty と Clay が共有する形状で、泡の被覆、水中の気泡、濡れは Beauty の陰影だけを変えます。このコマンドは 1/3 秒おきの 8 時点について `beauty_NNNN.png`、`clay_NNNN.png`、`qa_NNNN.json` を書き出します。`--diagnostics` を付けると、`particles_NNNN.png`（気泡は青、泡は黄、しぶきは赤）と `wetness_NNNN.png`（乾いた岩は橙、濡れた岩は青）も書き出します。この 2 つは Beauty と Clay の組にも QA にも含まれません。オプションを省くと 640×360 を 1 フレーム描きます。フレームレートは 60 の約数にしてください。波は数式で与えたもので、流体計算ではありません。
+波が岩の潮だまりの縁に当たってしぶきを上げ、切れ目から流れ込み、引きながら泡、気泡、濡れた岩を残します。すべてを 1 つの `shore::Whitewater` が動かします。泡の起伏としぶきの粒は Beauty と Clay が共有する形状で、泡の白さ、水中の気泡、濡れは Beauty の陰影だけを変えます。このコマンドは 1/3 秒おきの 8 時点について `beauty_NNNN.png`、`clay_NNNN.png`、`qa_NNNN.json` を書き出します。`--diagnostics` を付けると、`particles_NNNN.png`（気泡は青、泡は黄、しぶきは赤）と `wetness_NNNN.png`（乾いた岩は橙、濡れた岩は青）も書き出します。この 2 つは Beauty と Clay の組にも QA にも含まれません。既存のファイルは置き換えますが、出力先がリンクならエラーになります。オプションを省くと 640×360 を 1 フレーム描きます。フレームレートは 60 の約数にしてください。波は数式で与えたもので、流体計算ではありません。
 
 ### 地面に雲を置く
 

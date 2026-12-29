@@ -4,7 +4,7 @@
 //! The water strikes the rim, throws up spray and leaves foam, bubbles and wet rock behind
 //! while it drains. One [Whitewater] run drives all of it. Rock, water with the relief of its
 //! foam, and drops of spray are shared primary hits, so Clay shows the shape of the
-//! whitewater that Beauty shades. Foam cover, bubbles and wetness change Beauty only.
+//! whitewater that Beauty shades. The white of the foam, bubbles and wetness change Beauty only.
 //!
 //! The water follows a prescribed timeline: a `Sea` for the ripples and a formula for the
 //! wave. It is not a fluid solver, and the whitewater does not push back.
@@ -19,6 +19,9 @@
 //! `particles_NNNN.png` shows bubbles in blue, foam in yellow and spray in red, and
 //! `wetness_NNNN.png` the wetness of the rock, from orange for dry to blue for wet.
 //!
+//! The files of a frame get their names when all of them are complete. They replace older
+//! files, but a link in their place is refused before anything is rendered.
+//!
 //! Design inspiration (INT): Yong Su (jeantimex), "Intertidal: real-time water simulation
 //! with WebGPU", 2026, MIT,
 //! <https://github.com/jeantimex/Intertidal/blob/1f149474b9d802c7f72f9b7e1da2d8980dde6c02/README.md>.
@@ -26,8 +29,11 @@
 //! there. This file is original and holds no code, constants or assets of that work. See
 //! `THIRD_PARTY_NOTICES.md`.
 use std::error::Error;
-use std::io;
+use std::fs::{self, OpenOptions, Permissions};
+use std::io::{self, ErrorKind};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::time::Instant;
 
 use symplect3d::backend::{ComputeBackend, CpuRayonBackend};
@@ -81,7 +87,7 @@ const LIT: (Vec2, Vec2) = (Vec2::new(-1.5, -1.3), Vec2::new(3.2, 2.7));
 /// Height in m where the net of light is computed, about that of the floor of the pool.
 const BED_LEVEL: f32 = -0.36;
 
-/// Resolutions. Coarse ones suit tests.
+/// Resolutions. Coarse ones suit tests. [RockPool::new] checks them.
 #[derive(Debug, Clone, Copy)]
 pub struct Detail {
     /// Cell in m of the water that carries whitewater.
@@ -120,9 +126,26 @@ impl Detail {
         emission: 8.0e3,
         warm_up: 36,
     };
+
+    /// Refuses cells that ask for too much memory or leave a map without two cells per axis.
+    /// `Sea` and `Whitewater` check the other fields.
+    fn validate(&self) -> Result<(), String> {
+        for (name, cell, least) in [
+            ("water", self.water, 0.002),
+            ("land", self.land, 0.002),
+            ("light", self.light, 0.002),
+            ("shore", self.shore, 0.02),
+        ] {
+            // False for NaN.
+            if !(least..=0.5).contains(&cell) {
+                return Err(format!("{name} cells must measure from {least} to 0.5 m"));
+            }
+        }
+        Ok(())
+    }
 }
 
-/// Samples of a map with cells of about `cell` over a rectangle.
+/// Samples of a map with cells of `cell` that covers a rectangle.
 fn map_of(
     (corner, size): (Vec2, Vec2),
     cell: f32,
@@ -501,6 +524,7 @@ pub struct RockPool {
 impl RockPool {
     /// The pool before frame 0. The frame rate must divide 60.
     pub fn new(detail: Detail, fps: u32) -> Result<Self, Box<dyn Error>> {
+        detail.validate()?;
         if fps == 0 || TICKS % fps != 0 {
             return Err("the frame rate must divide 60".into());
         }
@@ -649,7 +673,8 @@ impl BubbleClouds {
         Self { region, density }
     }
 
-    /// The lowest of the eight cells around a point and the way to the highest.
+    /// The lowest of the eight cells around a point and the way to the highest. Needs two
+    /// cells per axis, which [Detail::validate] ensures.
     fn locate(region: &ShoreRegion, p: Vec3) -> ([usize; 3], Vec3) {
         let q = (p - region.origin) / region.cell - 0.5;
         let mut cell = [0; 3];
@@ -694,7 +719,10 @@ impl BubbleClouds {
 }
 
 /// The foam as a sheet with holes. Old bubbles burst and open holes, which leaves threads.
-/// It adds to the relief that both passes share and is the white of Beauty.
+///
+/// [Lace::cover] serves twice. It raises the water that both passes hit, and it whitens the
+/// water in Beauty. `ShoreFrame::foam_cover` is a different, softer measure without holes. Only
+/// Beauty uses it, for the shade of the foam on the floor.
 struct Lace {
     /// Foam per area, about 1 where the tracers just cover the water.
     thick: Raster,
@@ -788,7 +816,8 @@ impl Lace {
         Self { thick, holes }
     }
 
-    /// Share of the surface that foam hides.
+    /// Share of the surface that foam hides. Times [Lace::RELIEF], it is also the height of the
+    /// sheet in the geometry that both passes share.
     fn cover(&self, p: Vec2) -> f32 {
         let thick = self.thick.at(p);
         if thick <= 0.0 {
@@ -828,6 +857,7 @@ impl<'a> Moment<'a> {
         let water = &pool.water;
         let level = map_of(NEAR, detail.water, |p| water.height(p))?;
         let lace = Lace::new(detail.water, &shore);
+        // The shared geometry of the foam: its rafts and the sheet between them.
         let near = map_of(NEAR, detail.water, |p| {
             level.height(p) + shore.foam_bump(p) + Lace::RELIEF * lace.cover(p)
         })?;
@@ -883,7 +913,8 @@ impl<'a> Moment<'a> {
         far.or(near).or_else(|| {
             // Past the maps the sea is flat up to the horizon.
             let t = -ray.origin.y / ray.dir.y;
-            (ray.dir.y < 0.0 && t < limit).then(|| Hit {
+            // From below it, a ray that goes down left it behind.
+            (ray.dir.y < 0.0 && t > 0.0 && t < limit).then(|| Hit {
                 t,
                 position: ray.at(t),
                 normal: Vec3::Y,
@@ -1036,6 +1067,7 @@ impl<'a> Moment<'a> {
         let on_map = flat(p) - flat(to_sun) * ((p.y - BED_LEVEL) / to_sun.y);
         let focus = lerp(1.0, self.focus(on_map), smoothstep(0.02, 0.22, depth));
         let bubbles = self.clouds.along(&Ray::new(p, to_sun), way);
+        // Material only: the shade of the foam above. Its relief is in the water map.
         let foam = self.shore.foam_cover(flat(p + to_sun * way));
         let facing = n.dot(to_sun).max(0.0) / to_sun.y;
         let sun = light.sun_color
@@ -1071,6 +1103,7 @@ impl<'a> Moment<'a> {
             + below * ((1.0 - r) / (MEDIUM.ior * MEDIUM.ior))
             + light.sun_color * (glint * r * 34.0);
 
+        // The sheet that raised this hit in both passes also whitens it, in Beauty only.
         let cover = self.lace.cover(flat(p));
         if cover > 0.0 {
             beauty = beauty.lerp(self.froth(p, n, -ray.dir, shadow, open), 0.94 * cover);
@@ -1251,6 +1284,94 @@ pub fn wetness_view(moment: &Moment<'_>, cfg: RenderConfig) -> io::Result<ImageB
 }
 
 // ---------------------------------------------------------------------------------------
+// Files
+
+/// Refuses a destination that a write could reach under another name, such as a link to
+/// another output. Returns the permissions of a file that is there to be replaced.
+fn check_destination(path: &Path) -> io::Result<Option<Permissions>> {
+    let refuse = |why: &str| {
+        let message = format!("cannot write {}: {why}", path.display());
+        Err(io::Error::new(ErrorKind::InvalidInput, message))
+    };
+    let found = match fs::symlink_metadata(path) {
+        Ok(found) => found,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return refuse(&e.to_string()),
+    };
+    if found.is_symlink() {
+        return refuse("it is a symbolic link");
+    }
+    if !found.is_file() {
+        return refuse("it is not a regular file");
+    }
+    // Elsewhere the standard library cannot tell, but a rename leaves the other name alone.
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::nlink(&found) > 1 {
+        return refuse("it is a hard link to a file with another name");
+    }
+    if found.permissions().readonly() {
+        return refuse("it is write-protected");
+    }
+    Ok(Some(found.permissions()))
+}
+
+/// A new file beside its destination, removed unless it gets the name of the destination.
+struct Part(PathBuf);
+
+impl Part {
+    /// Takes a name that nothing has yet, so that it cannot follow a link.
+    fn beside(path: &Path) -> io::Result<Self> {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let mut number = 0;
+        loop {
+            let part = path.with_file_name(format!(".{name}.{}-{number}.part", std::process::id()));
+            match OpenOptions::new().write(true).create_new(true).open(&part) {
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => number += 1,
+                Err(e) => {
+                    let message = format!("cannot create {}: {e}", part.display());
+                    return Err(io::Error::new(e.kind(), message));
+                }
+                Ok(_) => return Ok(Self(part)),
+            }
+        }
+    }
+}
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        // After the rename nothing has this name.
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Writes one file to the path it gets.
+pub type Save<'a> = Box<dyn Fn(&Path) -> io::Result<()> + 'a>;
+
+/// Writes files under temporary names beside their destinations and renames them when all are
+/// complete. An error before the first rename leaves every destination as it was. A rename
+/// replaces a name and never writes through a link, even one that appeared since the check.
+pub fn publish(files: &[(PathBuf, Save<'_>)]) -> io::Result<()> {
+    let mut parts = Vec::new();
+    for (path, save) in files {
+        let part = Part::beside(path)?;
+        save(&part.0)?;
+        parts.push((part, path));
+    }
+    for (part, path) in &parts {
+        if let Some(permissions) = check_destination(path)? {
+            fs::set_permissions(&part.0, permissions)?;
+        }
+    }
+    for (part, path) in &parts {
+        fs::rename(&part.0, path).map_err(|e| {
+            let message = format!("cannot write {}: {e}", path.display());
+            io::Error::new(e.kind(), message)
+        })?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------
 // Command line
 
 struct Args {
@@ -1262,6 +1383,64 @@ struct Args {
     fps: u32,
     diagnostics: bool,
     out: PathBuf,
+}
+
+impl Args {
+    /// Most frames of one run, whose destinations are all checked before the first is rendered.
+    const MOST_FRAMES: u32 = 1 << 16;
+
+    fn config(&self, frame: u32) -> RenderConfig {
+        RenderConfig {
+            width: self.width,
+            height: self.height,
+            frame,
+            fps: self.fps,
+            samples: self.samples,
+        }
+    }
+
+    /// Checks all numbers and returns the frames to render.
+    fn frames(&self, detail: &Detail) -> Result<Range<u32>, Box<dyn Error>> {
+        for (flag, number) in [
+            ("--width", self.width),
+            ("--height", self.height),
+            ("--samples", self.samples),
+            ("--frames", self.frames),
+            ("--fps", self.fps),
+        ] {
+            if number == 0 {
+                return Err(format!("{flag} must be at least 1").into());
+            }
+        }
+        if self.frames > Self::MOST_FRAMES {
+            return Err(format!("--frames must be at most {}", Self::MOST_FRAMES).into());
+        }
+        if TICKS % self.fps != 0 {
+            return Err(format!("--fps must divide {TICKS}").into());
+        }
+        self.config(self.start).validate()?;
+        // The whitewater counts its steps in 32 bits.
+        let last = u32::MAX.saturating_sub(detail.warm_up) / (TICKS / self.fps);
+        self.start
+            .checked_add(self.frames)
+            .filter(|&end| end - 1 <= last)
+            .map(|end| self.start..end)
+            .ok_or_else(|| format!("--start and --frames must end by frame {last}").into())
+    }
+
+    /// The files of a frame: Beauty, Clay, the report, and the views if they are asked for.
+    fn files(&self, frame: u32) -> impl Iterator<Item = PathBuf> + '_ {
+        let names = [
+            ("beauty", "png"),
+            ("clay", "png"),
+            ("qa", "json"),
+            ("particles", "png"),
+            ("wetness", "png"),
+        ];
+        let count = if self.diagnostics { 5 } else { 3 };
+        let names = names.into_iter().take(count);
+        names.map(move |(name, kind)| self.out.join(format!("{name}_{frame:04}.{kind}")))
+    }
 }
 
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, Box<dyn Error>> {
@@ -1299,35 +1478,36 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, Box<dyn Error>>
     Ok(parsed)
 }
 
-fn main() -> Result<(), Box<dyn Error>> {
-    let args = parse(std::env::args().skip(1))?;
-    let mut pool = RockPool::new(Detail::FINE, args.fps)?;
-    std::fs::create_dir_all(&args.out)?;
-    let end = args
-        .start
-        .checked_add(args.frames)
-        .ok_or("too many frames")?;
+/// The command line with a choice of resolutions. Nothing is rendered or written before all
+/// options and destinations have been checked.
+pub fn run(args: impl Iterator<Item = String>, detail: Detail) -> Result<(), Box<dyn Error>> {
+    let args = parse(args)?;
+    let frames = args.frames(&detail)?;
+    fs::create_dir_all(&args.out)
+        .map_err(|e| format!("cannot create {}: {e}", args.out.display()))?;
+    for path in frames.clone().flat_map(|frame| args.files(frame)) {
+        check_destination(&path)?;
+    }
+    let mut pool = RockPool::new(detail, args.fps)?;
     let mut passed = true;
-    for frame in args.start..end {
+    for frame in frames {
         let start = Instant::now();
         let moment = pool.moment(frame)?;
         let ready = start.elapsed().as_secs_f64();
-        let cfg = RenderConfig {
-            width: args.width,
-            height: args.height,
-            frame,
-            fps: args.fps,
-            samples: args.samples,
-        };
+        let cfg = args.config(frame);
         let (pair, qa) = render_pair(&moment, cfg)?;
-        let file = |name: &str, kind: &str| args.out.join(format!("{name}_{frame:04}.{kind}"));
-        pair.beauty.save_png(file("beauty", "png"))?;
-        pair.clay.save_png(file("clay", "png"))?;
-        qa.save_json(file("qa", "json"))?;
+        let mut saves: Vec<Save<'_>> = vec![
+            Box::new(|path| pair.beauty.save_png(path)),
+            Box::new(|path| pair.clay.save_png(path)),
+            Box::new(|path| qa.save_json(path)),
+        ];
         if args.diagnostics {
-            particle_view(&moment, cfg, &pair.clay).save_png(file("particles", "png"))?;
-            wetness_view(&moment, cfg)?.save_png(file("wetness", "png"))?;
+            let particles = particle_view(&moment, cfg, &pair.clay);
+            let wetness = wetness_view(&moment, cfg)?;
+            saves.push(Box::new(move |path| particles.save_png(path)));
+            saves.push(Box::new(move |path| wetness.save_png(path)));
         }
+        publish(&args.files(frame).zip(saves).collect::<Vec<_>>())?;
         passed &= qa.pass;
         let [bubbles, foam, spray] = Kind::ALL.map(|kind| moment.shore.particles(kind).len());
         println!(
@@ -1342,5 +1522,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         Ok(())
     } else {
         Err("QA failed".into())
+    }
+}
+
+fn main() -> ExitCode {
+    match run(std::env::args().skip(1), Detail::FINE) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("rock_pool: {e}");
+            ExitCode::FAILURE
+        }
     }
 }
