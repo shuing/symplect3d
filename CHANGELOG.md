@@ -4,8 +4,14 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+The default output of `render`, `render --motion` and `audio` has the same bytes as in v0.3.0. The additions below follow findings that @kininarunote34 (きになるノート LAB) reported from a verification on Linux.
+
 ### Added
 
+- `render --motion-background` gives motion to the sky, the clouds and the water, which `--motion` leaves unknown. This is an approximation. At 640×360 the unknown share falls from about 94% to 0% for the sunset scene and from about 47–52% to 0% for the shore.
+- `render --motion-backward` writes the motion to the previous frame, and `render --motion-masks` writes a validity mask that leaves out occluded pixels and pixels at the edges of objects.
+- `audio --profile balanced` moves energy above 200 Hz. In 30 s clips, the share below 200 Hz falls from 81% to 31% for the wind and from 88% to 16% for the surf.
+- Library: `try_render_motion_with` with `MotionOptions`, `Scene::background_position_at` and `synthesize_wav_with` with `AudioProfile`.
 - A prompt recipe in three languages for a 15-second close-up of a slug on a rainy wooden deck (`prompts/recipes*.md`).
 
 ## [0.3.0] - 2026-12-29

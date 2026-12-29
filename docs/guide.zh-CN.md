@@ -487,8 +487,8 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 | --- | --- | --- |
 | `info` | `--json` | 版本、后端、线程数和 CUDA 需求；启用特性 `wgpu` 时还会列出 GPU 适配器。JSON 还包含构建、CPU 和内存信息 |
 | `list-scenes` | — | 场景名称和描述 |
-| `render` | `--scene`, `--pass`, `--width`, `--height`, `--region`, `--frame`, `--frames`, `--fps`, `--samples`, `--shutter`, `--out`, `--qa-json`, `--motion`, `--threads`, `--progress` | PNG 序列、可选的 QA 报告与运动数据 |
-| `audio` | `--scene`, `--duration`, `--out` | 48 kHz / 24-bit / stereo WAV |
+| `render` | `--scene`, `--pass`, `--width`, `--height`, `--region`, `--frame`, `--frames`, `--fps`, `--samples`, `--shutter`, `--out`, `--qa-json`, `--motion`, `--motion-background`, `--motion-backward`, `--motion-masks`, `--threads`, `--progress` | PNG 序列、可选的 QA 报告与运动数据 |
+| `audio` | `--scene`, `--duration`, `--profile`, `--out` | 48 kHz / 24-bit / stereo WAV |
 | `benchmark` | `--width`, `--height`, `--runs`, `--threads`, `--estimate`, `--json` | 本机的渲染耗时，以及计划画面的估算 |
 | `autotune` | `--width`, `--height`, `--runs`, `--json` | 推荐线程数；不修改任何设置 |
 
@@ -496,7 +496,9 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 - 宽、高、帧数、帧率与采样数必须为正整数。单边上限为 32,768 px，单帧最多 67,108,864 个像素，每像素最多 16,777,216 次采样。帧号从 0 开始，必须在 `u32` 范围内。
 - `--region X,Y,W,H` 只渲染画面的这一部分。像素的比特与渲染整帧时相同，报告和 `geometry_hash` 描述的是该区域。
 - `--shutter` 接受能整除 360 的角度，例如 180 表示半帧。像素的每个采样取各自的瞬间。只有 1 个采样时没有模糊。运动的形状最多呈现为与采样数相同的若干清晰副本，相机保持静止，所有瞬间会一次性准备好。
-- `--motion <path.flo>` 把每个像素到下一帧的运动写成 Middlebury 格式的 `.flo` 文件，并附带 `_mask.png`（0 未知，64 画面外，128 被遮挡，255 可见）和 `_ids.png`（表面 ID）。多帧时每个文件名都带帧号。水面和天空没有运动数据。
+- `--motion <path.flo>` 把每个像素到下一帧的运动写成 Middlebury 格式的 `.flo` 文件，并附带 `_mask.png`（0 未知，64 画面外，128 被遮挡，255 可见）和 `_ids.png`（表面 ID）。多帧时每个文件名都带帧号。除非指定 `--motion-background`，水面和天空没有运动数据。
+- 另有三个选项可与 `--motion` 搭配。单独使用 `--motion` 时写出的文件保持不变；只有 `--motion-background` 会填补原先未知的像素。`--motion-background` 为天空、云和水面提供运动。这是近似值：云按位于平均深度的一个点移动，水面随细波漂移，同时被波浪抬升。`--motion-backward` 增加到上一帧的运动 `_back.flo` 和 `_back_mask.png`，第 0 帧全部为未知。`--motion-masks` 增加 `_validity.png`（有反向运动时还有 `_back_validity.png`）：255 可安全扭曲对齐，192 在任一帧中位于物体边缘，128 被遮挡，64 画面外，0 未知。比较对齐后的画面时，只使用值为 255 的像素。
+- `--profile` 可选 `legacy`（默认，即 v0.3.0 的声音）或 `balanced`。legacy 声音的大部分能量低于 200 Hz，小型扬声器无法播放。`balanced` 削弱低频轰鸣，并加入随阵风和波浪变化的流动声与嘶声。在 30 秒的音频中，200 Hz 以下的能量占比，风声从 81% 降至 31%，浪声从 88% 降至 16%。
 - `--duration` 必须为有限正数，四舍五入后至少有一个立体声采样帧，并符合 32 位 RIFF 的容量限制。用 `--help` 查看默认值，用 `--version` 查看版本。
 - `--threads` 设置 `render` 的工作线程数，输出文件与它无关。`--progress` 在每帧之后向标准错误输出一行 JSON。所有命令都可以在命令名之后加 `--errors json`，把错误以一行带固定代码的 JSON 输出到标准错误。
 - 退出码 `0` 表示成功，`1` 表示渲染、QA 或读写失败，`2` 表示参数无效。即使 `| head` 等命令提前关闭标准输出，渲染也会继续完成。
@@ -1073,7 +1075,9 @@ $`\mathbf p`$：像素中心。$`\mathbf X_{t'}`$：该像素当前显示的点�
 
 [`Pass::trace`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/motion.rs#L244-L316), [`Scene::position_at`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/src/render.rs#L517-L520), [`temporal_difference`](https://github.com/tuzuminami/symplect3d/blob/v0.2.0/scripts/qa_diagnostics.py#L166-L186) · [`src/motion.rs`](../src/motion.rs), [`scripts/qa_diagnostics.py`](../scripts/qa_diagnostics.py)
 
-未模拟：水面、天空、阴影、反射、云和抖动噪声的运动。
+`--motion-background` 为水面、天空和云增加近似运动。`--motion-backward` 给出到上一帧的运动。`--motion-masks` 标出 $`E`$ 有意义的像素：边缘像素混合了前景和背景，被遮挡的像素没有可比较的对象。这些选项来自 @kininarunote34（きになるノート LAB）在 Linux 上验证后报告的发现。
+
+未模拟：阴影、反射、泡沫和抖动噪声的运动。
 
 ## 5. 架构与核心不变量（AI 智能体契约）
 

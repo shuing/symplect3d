@@ -4,8 +4,11 @@ use symplect3d::backend::CpuRayonBackend;
 use symplect3d::camera::Camera;
 use symplect3d::glam::{Vec2, Vec3};
 use symplect3d::math::Ray;
-use symplect3d::motion::{try_render_motion, MotionField, Visibility};
-use symplect3d::render::{try_render_dual, Region, RenderConfig, Scene};
+use symplect3d::motion::{
+    try_render_motion, try_render_motion_with, MotionField, MotionOptions, MotionOutput, Validity,
+    Visibility,
+};
+use symplect3d::render::{try_render_dual, BackgroundTarget, Region, RenderConfig, Scene};
 use symplect3d::scenes::BuiltinScene;
 use symplect3d::sdf::Hit;
 
@@ -25,7 +28,7 @@ fn config(width: u32, height: u32) -> RenderConfig {
     }
 }
 
-fn motion_of<S: Scene>(scene: &S, cfg: RenderConfig) -> MotionField {
+fn motion_of<S: Scene + ?Sized>(scene: &S, cfg: RenderConfig) -> MotionField {
     try_render_motion(scene, &CpuRayonBackend::new(), cfg, None).unwrap()
 }
 
@@ -226,13 +229,14 @@ impl Scene for Plate {
         0.0
     }
 
-    fn position_at(&self, hit: &Hit, from: f32, _to: f32) -> Option<Vec3> {
+    fn position_at(&self, hit: &Hit, from: f32, to: f32) -> Option<Vec3> {
         let camera = self.camera(from);
+        let step = camera.right * (to - from).signum();
         match hit.surface_id {
             3 => None,
             4 => Some(-camera.forward),
             // 12 pixels at 2 m are 1 m.
-            _ if hit.position.dot(camera.forward) < 3.0 => Some(hit.position + camera.right),
+            _ if hit.position.dot(camera.forward) < 3.0 => Some(hit.position + step),
             _ => Some(hit.position),
         }
     }
@@ -368,6 +372,39 @@ fn invalid_input_is_an_error() {
     assert_eq!(kind(cfg, Some(outside)), ErrorKind::InvalidInput);
     let error = try_render_motion(&Broken, &backend, cfg, None).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::InvalidData);
+    // The error names the frame that the broken position belongs to.
+    struct BrokenBefore;
+    impl Scene for BrokenBefore {
+        fn name(&self) -> &'static str {
+            "broken before"
+        }
+        fn description(&self) -> &'static str {
+            "Not a number in the past"
+        }
+        fn camera(&self, time: f32) -> Camera {
+            Plate.camera(time)
+        }
+        fn trace_primary(&self, ray: &Ray, time: f32) -> Option<Hit> {
+            Plate.trace_primary(ray, time)
+        }
+        fn shade_beauty(&self, _ray: &Ray, _hit: Option<&Hit>, _time: f32) -> Vec3 {
+            Vec3::ZERO
+        }
+        fn shade_clay(&self, _ray: &Ray, _hit: Option<&Hit>, _time: f32) -> f32 {
+            0.0
+        }
+        fn position_at(&self, hit: &Hit, from: f32, to: f32) -> Option<Vec3> {
+            Some(if to < from { Vec3::NAN } else { hit.position })
+        }
+    }
+    let backward = MotionOptions {
+        backward: true,
+        ..Default::default()
+    };
+    let later = RenderConfig { frame: 1, ..cfg };
+    let error = try_render_motion_with(&BrokenBefore, &backend, later, None, backward).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidData);
+    assert!(error.to_string().contains("previous frame"), "{error}");
     // A scene without positions leaves every motion unknown.
     struct Unaware;
     impl Scene for Unaware {
@@ -447,4 +484,335 @@ fn built_in_surfaces_report_their_positions() {
             .chain(without)
             .all(|id| seen.contains(&id)));
     }
+}
+
+const ALL: MotionOptions = MotionOptions {
+    background: true,
+    backward: true,
+    validity: true,
+};
+
+fn output_of<S: Scene + ?Sized>(
+    scene: &S,
+    cfg: RenderConfig,
+    region: Option<Region>,
+    options: MotionOptions,
+) -> MotionOutput {
+    try_render_motion_with(scene, &CpuRayonBackend::new(), cfg, region, options).unwrap()
+}
+
+#[test]
+fn backward_motion_goes_to_the_previous_frame() {
+    let cfg = RenderConfig {
+        frame: 1,
+        ..config(64, 48)
+    };
+    let options = MotionOptions {
+        backward: true,
+        ..Default::default()
+    };
+    let output = output_of(&Plate, cfg, None, options);
+    assert!(output.forward_validity.is_none() && output.backward_validity.is_none());
+    assert_eq!(bits(&output.forward), bits(&motion_of(&Plate, cfg)));
+    let motion = output.backward.unwrap();
+    // The plate is now 12 pixels further right than in the previous frame.
+    for y in 24..40 {
+        for x in 0..64 {
+            let (visibility, flow) = match x {
+                40..=51 => (Visibility::Hidden, 0.0),
+                52.. => (Visibility::Visible, -12.0),
+                _ => (Visibility::Visible, 0.0),
+            };
+            let i = y * 64 + x;
+            assert_eq!(motion.visibility[i], visibility, "pixel {x},{y}");
+            assert!((motion.flow[i] - Vec2::new(flow, 0.0)).abs().max_element() < 1e-3);
+        }
+    }
+
+    // Frame 0 has no previous one.
+    let first = output_of(&Plate, config(64, 48), None, ALL);
+    let back = first.backward.unwrap();
+    assert!(back.visibility.iter().all(|&v| v == Visibility::Unknown));
+    assert!(back.flow.iter().all(|&f| f == Vec2::splat(1e10)));
+    assert_eq!(back.surface_id, first.forward.surface_id);
+    let mask = first.backward_validity.unwrap();
+    assert!(mask.values.iter().all(|&v| v == Validity::Unknown));
+}
+
+/// The validity of one row through the plate, its outline and the wall behind it.
+fn plate_row(x: usize) -> Validity {
+    match x {
+        // The last pixel before the plate and the first one on it.
+        39 | 40 => Validity::Boundary,
+        52..=55 => Validity::Outside,
+        56.. => Validity::Hidden,
+        _ => Validity::Valid,
+    }
+}
+
+#[test]
+fn validity_leaves_out_edges_and_hidden_pixels() {
+    let output = output_of(&Plate, config(64, 48), None, ALL);
+    let mask = output.forward_validity.unwrap();
+    assert_eq!((mask.width, mask.height), (64, 48));
+    for x in 0..64 {
+        assert_eq!(mask.values[32 * 64 + x], plate_row(x), "pixel {x},32");
+    }
+    // Above row 24 lies another surface, so all of that row is an edge.
+    let top = &mask.values[24 * 64..24 * 64 + 39];
+    assert!(top.iter().all(|&v| v == Validity::Boundary));
+    // Below row 39 the surface changes in the next frame only, so just the target of a
+    // pixel of that row is at an edge.
+    let bottom = &mask.values[39 * 64..39 * 64 + 39];
+    assert!(bottom.iter().all(|&v| v == Validity::Boundary));
+    for (i, &value) in mask.values.iter().enumerate() {
+        let expected = match output.forward.visibility[i] {
+            Visibility::Unknown => Validity::Unknown,
+            Visibility::Outside => Validity::Outside,
+            Visibility::Hidden => Validity::Hidden,
+            Visibility::Visible => {
+                assert!(matches!(value, Validity::Boundary | Validity::Valid));
+                continue;
+            }
+        };
+        assert_eq!(value, expected, "pixel {i}");
+    }
+}
+
+#[test]
+fn a_region_sees_the_edges_just_outside_it() {
+    // Column 39 is an edge only because of column 40, which the region leaves out.
+    let region = Region {
+        x: 30,
+        y: 32,
+        width: 10,
+        height: 4,
+    };
+    let output = output_of(&Plate, config(64, 48), Some(region), ALL);
+    let mask = output.forward_validity.unwrap();
+    for (i, &value) in mask.values.iter().enumerate() {
+        assert_eq!(value, plate_row(30 + i % 10), "pixel {i}");
+    }
+    // A target outside the region cannot be read, though the frame shows it.
+    let region = Region {
+        x: 40,
+        y: 32,
+        width: 8,
+        height: 4,
+    };
+    let output = output_of(&Plate, config(64, 48), Some(region), ALL);
+    assert_eq!(output.forward.visibility[1], Visibility::Visible);
+    assert_eq!(
+        output.forward_validity.unwrap().values[1],
+        Validity::Outside
+    );
+}
+
+#[test]
+fn tiles_find_the_same_edges_as_the_whole_frame() {
+    let cfg = config(160, 90);
+    let scene = shapes(cfg.height);
+    let full = output_of(&scene, cfg, None, ALL).forward_validity.unwrap();
+    let mut edges_on_borders = 0;
+    for top in (0..90).step_by(15) {
+        for left in (0..160).step_by(16) {
+            let region = Region {
+                x: left,
+                y: top,
+                width: 16,
+                height: 15,
+            };
+            let part = output_of(&scene, cfg, Some(region), ALL);
+            for (i, &value) in part.forward_validity.unwrap().values.iter().enumerate() {
+                let (x, y) = (i % 16, i / 16);
+                let whole = full.values[(top as usize + y) * 160 + left as usize + x];
+                // A tile cannot read targets outside itself.
+                if value == Validity::Outside {
+                    continue;
+                }
+                assert_eq!(value, whole, "pixel {x},{y} of the tile at {left},{top}");
+                let border = x == 0 || x == 15 || y == 0 || y == 14;
+                edges_on_borders += usize::from(border && value == Validity::Boundary);
+            }
+        }
+    }
+    assert!(edges_on_borders > 50, "{edges_on_borders}");
+}
+
+/// Sum and number of the differences between frame 0 and frame 1 brought back along the
+/// motion, over the pixels with one validity.
+fn warp_error(output: &MotionOutput, now: &[u8], next: &[u8], wanted: Validity) -> (f64, usize) {
+    let motion = &output.forward;
+    let (w, h) = (motion.width as usize, motion.height as usize);
+    let values = &output.forward_validity.as_ref().unwrap().values;
+    let (mut sum, mut count) = (0.0, 0);
+    for (i, _) in values.iter().enumerate().filter(|(_, &v)| v == wanted) {
+        let at = Vec2::new((i % w) as f32, (i / w) as f32) + motion.flow[i];
+        let at = at.max(Vec2::ZERO);
+        let (left, top) = (at.x.floor(), at.y.floor());
+        let (fx, fy) = (at.x - left, at.y - top);
+        let (left, top) = (left as usize, top as usize);
+        let (right, bottom) = ((left + 1).min(w - 1), (top + 1).min(h - 1));
+        for c in 0..3 {
+            let p = |u: usize, v: usize| f32::from(next[(v * w + u) * 3 + c]);
+            let upper = p(left, top) * (1.0 - fx) + p(right, top) * fx;
+            let lower = p(left, bottom) * (1.0 - fx) + p(right, bottom) * fx;
+            let value = upper * (1.0 - fy) + lower * fy;
+            sum += f64::from((value - f32::from(now[i * 3 + c])).abs());
+            count += 1;
+        }
+    }
+    (sum / f64::from(count as u32), count / 3)
+}
+
+#[test]
+fn warp_errors_gather_at_boundaries_and_hidden_pixels() {
+    let cfg = RenderConfig {
+        samples: 4,
+        ..config(320, 180)
+    };
+    let scene = shapes(cfg.height);
+    let backend = CpuRayonBackend::new();
+    let now = try_render_dual(&scene, &backend, cfg).unwrap().beauty;
+    let next = RenderConfig { frame: 1, ..cfg };
+    let next = try_render_dual(&scene, &backend, next).unwrap().beauty;
+    let output = output_of(&scene, cfg, None, ALL);
+    let [valid, boundary, hidden] = [Validity::Valid, Validity::Boundary, Validity::Hidden]
+        .map(|v| warp_error(&output, &now.rgb, &next.rgb, v));
+    assert!(valid.1 > 320 * 180 / 2 && boundary.1 > 100 && hidden.1 > 0);
+    assert!(boundary.0 > 3.0 * valid.0, "{valid:?} {boundary:?}");
+    assert!(hidden.0 > 3.0 * valid.0, "{valid:?} {hidden:?}");
+}
+
+fn same(a: &MotionOutput, b: &MotionOutput) {
+    assert_eq!(bits(&a.forward), bits(&b.forward));
+    assert_eq!(a.backward.as_ref().map(bits), b.backward.as_ref().map(bits));
+    for (a, b) in [
+        (&a.forward_validity, &b.forward_validity),
+        (&a.backward_validity, &b.backward_validity),
+    ] {
+        assert_eq!(a.as_ref().map(|m| &m.values), b.as_ref().map(|m| &m.values));
+    }
+}
+
+#[test]
+fn options_do_not_depend_on_the_thread_count() {
+    for builtin in [BuiltinScene::SunsetPoleClouds, BuiltinScene::SnowShoreMacro] {
+        let scene = builtin.build();
+        let cfg = RenderConfig {
+            frame: 30,
+            ..config(96, 54)
+        };
+        let with = |threads| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| output_of(scene.as_ref(), cfg, None, ALL))
+        };
+        same(&with(1), &with(3));
+    }
+}
+
+/// Each built-in scene leaves much of the picture without motion, and none with
+/// [MotionOptions::background], which changes no pixel that had motion already.
+#[test]
+fn background_motion_covers_sky_clouds_and_water() {
+    for builtin in [BuiltinScene::SunsetPoleClouds, BuiltinScene::SnowShoreMacro] {
+        let scene = builtin.build();
+        let cfg = RenderConfig {
+            frame: 30,
+            ..config(160, 90)
+        };
+        let plain = motion_of(scene.as_ref(), cfg);
+        let options = MotionOptions {
+            background: true,
+            ..Default::default()
+        };
+        let full = output_of(scene.as_ref(), cfg, None, options).forward;
+        let unknown = |field: &MotionField| {
+            let found = field.visibility.iter();
+            found.filter(|&&v| v == Visibility::Unknown).count()
+        };
+        assert!(unknown(&plain) * 5 > 160 * 90 * 2, "{}", scene.name());
+        assert_eq!(unknown(&full), 0, "{}", scene.name());
+        let (plain, full) = (bits(&plain), bits(&full));
+        for (i, (before, after)) in plain.iter().zip(&full).enumerate() {
+            if before.2 != Visibility::Unknown {
+                assert_eq!(before, after, "{} pixel {i}", scene.name());
+            }
+        }
+    }
+}
+
+/// A camera that moves 0.5 m to the right each frame, before nothing but a background:
+/// a direction on the left half of the picture and a point 4 m ahead on the right.
+struct Passing;
+
+impl Scene for Passing {
+    fn name(&self) -> &'static str {
+        "passing"
+    }
+
+    fn description(&self) -> &'static str {
+        "A moving camera"
+    }
+
+    fn camera(&self, time: f32) -> Camera {
+        let camera = Camera::look_at(Vec3::ZERO, Vec3::Z, Vec3::Y, 90.0);
+        Camera {
+            position: camera.right * (time * 15.0),
+            ..camera
+        }
+    }
+
+    fn trace_primary(&self, _ray: &Ray, _time: f32) -> Option<Hit> {
+        None
+    }
+
+    fn shade_beauty(&self, _ray: &Ray, _hit: Option<&Hit>, _time: f32) -> Vec3 {
+        Vec3::ZERO
+    }
+
+    fn shade_clay(&self, _ray: &Ray, _hit: Option<&Hit>, _time: f32) -> f32 {
+        0.0
+    }
+
+    fn background_position_at(
+        &self,
+        ray: &Ray,
+        _hit: Option<&Hit>,
+        from: f32,
+        _to: f32,
+    ) -> Option<BackgroundTarget> {
+        let camera = self.camera(from);
+        Some(if ray.dir.dot(camera.right) < 0.0 {
+            BackgroundTarget::Direction(ray.dir)
+        } else {
+            BackgroundTarget::Point(ray.at(4.0 / ray.dir.dot(camera.forward)))
+        })
+    }
+}
+
+#[test]
+fn a_direction_has_no_parallax_but_a_point_has() {
+    let options = MotionOptions {
+        background: true,
+        ..Default::default()
+    };
+    let motion = output_of(&Passing, config(64, 48), None, options).forward;
+    for y in 0..48 {
+        // 0.5 m at 4 m are 3 pixels.
+        for (x, flow, visibility) in [
+            (10, 0.0, Visibility::Visible),
+            (50, -3.0, Visibility::Visible),
+        ] {
+            let i = y * 64 + x;
+            assert!((motion.flow[i] - Vec2::new(flow, 0.0)).abs().max_element() < 1e-3);
+            assert_eq!(motion.visibility[i], visibility);
+        }
+    }
+    // Without the option, nothing is known.
+    let plain = motion_of(&Passing, config(64, 48));
+    assert!(plain.visibility.iter().all(|&v| v == Visibility::Unknown));
 }

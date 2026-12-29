@@ -15,7 +15,7 @@ use crate::field::{CloudField, CloudMemo, WindField};
 use crate::material::{weathered_concrete, weathered_steel, LightingRig, Material};
 use crate::math::portable::{exp, sin};
 use crate::math::{lerp, smoothstep, Aabb, Ray};
-use crate::render::{RenderConfig, SampleId, Scene, SceneFrame};
+use crate::render::{BackgroundTarget, RenderConfig, SampleId, Scene, SceneFrame};
 use crate::sdf::{
     lanes_of, soft_shadow, sphere_trace, sphere_trace_batch, Hit, SdfBatch, SdfLanes, SdfSample,
 };
@@ -735,6 +735,31 @@ impl SunsetPoleCloudsScene {
         (t_top > t_base).then_some((t_base, (t_top - t_base) / CLOUD_STEPS as f32))
     }
 
+    /// The mean point of the clouds that a ray sees, weighted by what each step adds to
+    /// their opacity. None where the clouds are too thin to carry visible detail.
+    fn cloud_center(&self, ray: &Ray, time_sec: f32) -> Option<Vec3> {
+        /// Below this opacity, the pixel follows the sky behind.
+        const LEAST_OPACITY: f32 = 0.05;
+        let (t_base, dt) = self.cloud_steps(ray)?;
+        let (mut trans, mut weight, mut sum) = (1.0f32, 0.0f32, 0.0f32);
+        for i in 0..CLOUD_STEPS {
+            let t = t_base + (i as f32 + 0.5) * dt;
+            let point = ray.origin + ray.dir * t;
+            let d = self.clouds.density(point, &self.wind, time_sec);
+            if d > 0.002 {
+                let attenuation = exp(-d * dt * 0.18);
+                let opacity = trans * (1.0 - attenuation);
+                weight += opacity;
+                sum += opacity * t;
+                trans *= attenuation;
+                if trans < 0.04 {
+                    break;
+                }
+            }
+        }
+        (weight > LEAST_OPACITY).then(|| ray.origin + ray.dir * (sum / weight))
+    }
+
     /// How much the clouds scatter sunlight along a ray.
     fn cloud_phase(&self, ray: &Ray) -> f32 {
         let sun_dot = ray.dir.dot(self.lighting.sun_dir).clamp(-1.0, 1.0);
@@ -839,6 +864,27 @@ impl Scene for SunsetPoleCloudsScene {
             return self.shade_sky(ray, time_sec);
         }
         self.frame(time_sec).shade_pair(ray, hit)
+    }
+
+    /// Clouds move with the wind as one point at their mean depth along the ray. The clear
+    /// sky moves only as the camera turns.
+    fn background_position_at(
+        &self,
+        ray: &Ray,
+        hit: Option<&Hit>,
+        from: f32,
+        to: f32,
+    ) -> Option<BackgroundTarget> {
+        if hit.is_some() {
+            return None;
+        }
+        Some(match self.cloud_center(ray, from) {
+            // The wind carries the noise of the clouds by this much.
+            Some(point) => {
+                BackgroundTarget::Point(point + self.wind.base_velocity * ((to - from) * 0.65))
+            }
+            None => BackgroundTarget::Direction(ray.dir),
+        })
     }
 
     /// Only the wires move. Clouds are not surfaces and have no motion here.
@@ -1763,5 +1809,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn clouds_move_with_the_wind_and_clear_sky_keeps_its_direction() {
+        let scene = SunsetPoleCloudsScene::default();
+        let camera = scene.camera(0.0);
+        let cloud = (0..640)
+            .map(|x| camera.ray(x, 20, 640, 360, (0.5, 0.5)))
+            .find(|ray| scene.cloud_center(ray, 0.0).is_some())
+            .expect("a cloud in row 20");
+        let point = |to| match scene.background_position_at(&cloud, None, 0.0, to) {
+            Some(BackgroundTarget::Point(point)) => point,
+            other => panic!("{other:?}"),
+        };
+        let height = point(0.0).y;
+        assert!(height > scene.clouds.base_altitude && height < scene.clouds.top_altitude);
+        let carried = point(2.0) - point(0.0);
+        assert!(carried.distance(scene.wind.base_velocity * 1.3) < 1e-4);
+        let level = Ray::new(camera.position, Vec3::new(1.0, 0.0, 0.0));
+        assert_eq!(
+            scene.background_position_at(&level, None, 0.0, 1.0),
+            Some(BackgroundTarget::Direction(level.dir))
+        );
     }
 }
