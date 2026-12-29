@@ -962,3 +962,96 @@ fn beauty_and_clay_see_the_same_mesh() {
     assert_eq!(out.geometry_hash, again.geometry_hash);
     assert_eq!(out.beauty.rgb, again.beauty.rgb);
 }
+
+#[test]
+fn a_shadow_ray_does_not_start_beyond_a_layer_closer_than_the_lift() {
+    let corners = [Vec3::ZERO, Vec3::X, Vec3::Y];
+    let mut positions = corners.to_vec();
+    positions.extend(corners.map(|p| p + Vec3::Z * 1e-6));
+    let plain = TriangleMesh::new(positions, vec![[0, 1, 2], [3, 4, 5]], 0).unwrap();
+    let smooth = plain.clone().with_normals(vec![Vec3::Z; 6]).unwrap();
+    // From below, so the hit is on the lower triangle and the other one hides the light.
+    let ray = Ray::new(Vec3::new(0.25, 0.25, -1.0), Vec3::Z);
+    for mesh in [plain, smooth] {
+        let hit = mesh.intersect(&ray, 10.0).unwrap();
+        assert_eq!(hit.triangle_id, 0);
+        for light in [Vec3::Z, Vec3::new(0.1, 0.1, 1.0).normalize()] {
+            let start = mesh.shadow_origin(&hit, light);
+            assert!(start.z > 0.0 && start.z < 1e-6, "{start}");
+            assert!(mesh.shadowed(&hit, light, f32::INFINITY), "{light}");
+        }
+    }
+}
+
+#[test]
+fn a_thin_shell_refuses_sheets_that_it_cannot_close() {
+    // Two triangles that touch in one point only. Their rims share the edge through it.
+    let positions = vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::NEG_X, Vec3::NEG_Y];
+    let sheet = TriangleMesh::new(positions, vec![[0, 1, 2], [0, 3, 4]], 0).unwrap();
+    invalid_input(sheet.thin_shell(0.1));
+
+    // Two parallel sheets as far apart as the shell is thick, so that their sides meet.
+    let corners = [Vec3::ZERO, Vec3::X, Vec3::Y];
+    let mut positions = corners.to_vec();
+    positions.extend(corners.map(|p| p + Vec3::Z * 0.5));
+    let sheet = TriangleMesh::new(positions, vec![[0, 1, 2], [3, 4, 5]], 0).unwrap();
+    invalid_input(sheet.thin_shell(0.5));
+    sheet.thin_shell(0.1).unwrap().check_closed().unwrap();
+}
+
+#[test]
+fn a_needle_of_still_water_keeps_both_triangles() {
+    let water = WaveGrid {
+        origin: Vec2::ZERO,
+        size: Vec2::new(1e-8, 1.0),
+        ..grid(0.0, 1.0, 1)
+    };
+    let still = sea(0.0).choppy_at_time(0.0).unwrap();
+    let wave = wave_mesh(&still, water).unwrap();
+    assert_eq!(wave.mesh.triangles().len(), 2);
+    for (x, z) in [(0.2e-8, 0.3), (0.8e-8, 0.7)] {
+        let ray = Ray::new(Vec3::new(x, 1.0, z), Vec3::NEG_Y);
+        assert!(wave.mesh.intersect(&ray, 10.0).is_some(), "{x} {z}");
+    }
+}
+
+#[test]
+fn a_needle_is_a_triangle_and_a_line_is_not() {
+    let needle = vec![
+        Vec3::ZERO,
+        Vec3::X * 1e-8,
+        Vec3::Z,
+        Vec3::new(1e-8, 0.0, 1.0),
+    ];
+    // The second triangle has its narrow angle at the first corner.
+    TriangleMesh::new(needle, vec![[0, 2, 1], [1, 2, 3]], 0).unwrap();
+    let line = vec![Vec3::ZERO, Vec3::X * 1e-8, Vec3::X];
+    for order in [[0, 1, 2], [1, 2, 0], [2, 0, 1]] {
+        let flat = TriangleMesh::new(line.clone(), vec![order], 0);
+        invalid_input(flat);
+    }
+}
+
+#[test]
+fn a_second_side_of_a_sliver_is_not_another_layer() {
+    // Found with random triangles: the rounding of the hit point alone lifted it far enough
+    // below the thin triangle that a second side of it looked like a layer above.
+    let v = |bits: [u32; 3]| Vec3::from_array(bits.map(f32::from_bits));
+    let corners = vec![
+        v([0x3a6b_612a, 0xb9dc_26b9, 0x3a2f_e5a6]),
+        v([0xba01_7161, 0x3942_cb75, 0xba50_4bf8]),
+        v([0xba07_16cd, 0x3959_cf7e, 0xba55_e479]),
+    ];
+    let from = v([0x3ad1_2a02, 0xba2a_b8d1, 0xb789_a270]);
+    let to = v([0x3a0d_daee, 0xb98a_2814, 0x399a_e048]);
+    let light = v([0x3f40_64a3, 0x3ea8_f825, 0x3f12_3ae4]);
+    let ray = Ray::new(from, to - from);
+    let origin = |triangles: Vec<[u32; 3]>| {
+        let mesh = TriangleMesh::new(corners.clone(), triangles, 0).unwrap();
+        let hit = mesh.intersect(&ray, f32::INFINITY).unwrap();
+        assert_eq!(hit.triangle_id, 0);
+        mesh.shadow_origin(&hit, light)
+    };
+    let alone = origin(vec![[0, 1, 2]]);
+    assert_eq!(origin(vec![[0, 1, 2], [1, 0, 2], [2, 1, 0]]), alone);
+}

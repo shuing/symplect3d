@@ -775,3 +775,23 @@ fn broken_images_do_not_replace_a_file() {
     assert!(short.save_exr(&file.0).is_err() && infinite.save_exr(&file.0).is_err());
     assert_eq!(file.read(), b"old");
 }
+
+#[test]
+fn exposure_keeps_a_finite_image_finite() {
+    let image = HdrImage {
+        width: 1,
+        height: 1,
+        rgb: vec![Vec3::new(f32::MAX, -f32::MAX, 0.25)],
+    };
+    let exposure = ExposureSettings { ev100: -1.0 };
+    let gain = exposure.multiplier();
+    assert!(gain > 1.0);
+    let exposed = image.expose(exposure).unwrap();
+    assert_eq!(exposed.rgb[0], Vec3::new(f32::MAX, -f32::MAX, 0.25 * gain));
+    // What was not finite before is left as it was.
+    let lamp = HdrImage {
+        rgb: vec![Vec3::new(f32::INFINITY, f32::NEG_INFINITY, 0.0)],
+        ..image
+    };
+    assert_eq!(lamp.expose(exposure).unwrap().rgb, lamp.rgb);
+}

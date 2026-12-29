@@ -1114,3 +1114,15 @@ fn rays_per_second_for_100000_boxes() {
         rays.len()
     );
 }
+
+#[test]
+fn a_capsule_hit_that_rounds_onto_the_axis_has_a_unit_normal() {
+    // 2^-55.
+    let radius = 1.0 / (1_u64 << 55) as f32;
+    let ray = Ray::new(Vec3::new(1.0, 0.5, 0.0), Vec3::NEG_X);
+    for (a, b) in [(Vec3::ZERO, Vec3::Y), (Vec3::Y * 0.5, Vec3::Y * 0.5)] {
+        let (t, normal) = ray_capsule(&ray, 2.0, a, b, radius).unwrap();
+        assert_eq!(t, 1.0);
+        assert_eq!(normal, Vec3::X, "{a} {b}");
+    }
+}

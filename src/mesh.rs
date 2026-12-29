@@ -27,7 +27,7 @@ use glam::{DVec3, Vec2, Vec3};
 use crate::backend::{ComputeBackend, CpuRayonBackend};
 use crate::bvh::TriangleBvh;
 use crate::cloth::{ClothMesh, ClothWeave};
-use crate::math::{max, Ray};
+use crate::math::{max, min, Ray};
 use crate::sdf::Hit;
 use crate::sea::{ChoppyFrame, ChoppySample};
 
@@ -97,13 +97,20 @@ fn invalid(message: &'static str) -> io::Error {
 }
 
 /// The unit normal of a triangle, or `None` if its corners lie on one line or nearly so.
+/// A needle with two long sides and one very short side is a triangle.
 fn face_normal([a, b, c]: [Vec3; 3]) -> Option<Vec3> {
     let (ab, ac) = (b.as_dvec3() - a.as_dvec3(), c.as_dvec3() - a.as_dvec3());
     let cross = ab.cross(ac);
     let area2 = cross.length_squared();
-    // The squared sine of the angle at `a`.
-    (area2 > 1e-14 * ab.length_squared() * ac.length_squared())
-        .then(|| (cross / area2.sqrt()).as_vec3())
+    // The squared sine of the largest angle, between the two shortest sides. The same for
+    // every order of the corners, and small only if they are close to one line.
+    let mut sides = [
+        ab.length_squared(),
+        ac.length_squared(),
+        (c.as_dvec3() - b.as_dvec3()).length_squared(),
+    ];
+    sides.sort_unstable_by(f64::total_cmp);
+    (area2 > 1e-14 * sides[0] * sides[1]).then(|| (cross / area2.sqrt()).as_vec3())
 }
 
 fn usable(p: Vec3) -> bool {
@@ -326,9 +333,11 @@ impl TriangleMesh {
     /// shadow itself in facets where its shading normal still faces the light. A concave
     /// region and a mesh without normals move only off their triangle.
     ///
-    /// The move is at most the limit of [Self::with_shadow_offset_limit], and it stops half
-    /// way to any other triangle that lies on it, so it cannot jump through a second layer
-    /// and let light through.
+    /// The move is at most the limit of [Self::with_shadow_offset_limit]. Both the step off
+    /// the triangle and the move stop half way to any other triangle that lies on them, so
+    /// they cannot jump through a second layer and let light through. A layer closer than
+    /// the rounding of the coordinates, about 5e-7 of their size, is not told apart from
+    /// the triangle of the hit.
     ///
     /// `hit` must come from this mesh. Use it for this light only.
     pub fn shadow_origin(&self, hit: &MeshHit, light_dir: Vec3) -> Vec3 {
@@ -350,7 +359,25 @@ impl TriangleMesh {
             .map(|p| p.abs().max_element())
             .chain([(b - a).abs().max_element(), (c - a).abs().max_element()])
             .fold(0.0, max);
-        let lifted = point + face * (size * LIFT);
+        // Another layer may lie closer than the step off the triangle. Look for one from just
+        // above the rounding error of the point. Triangles in the plane of this one, such as
+        // its neighbours in a flat part or a second side, are not another layer.
+        let mut lift = size * LIFT;
+        let floor = size * (LIFT / 8.0);
+        let probe = Ray::new(point + face * floor, face);
+        let origin = a.as_dvec3();
+        let plane = (b.as_dvec3() - origin)
+            .cross(c.as_dvec3() - origin)
+            .normalize();
+        let off_plane = |triangle: u32| {
+            self.corners_of(&self.triangles[triangle as usize])
+                .iter()
+                .any(|p| (p.as_dvec3() - origin).dot(plane).abs() > f64::from(floor))
+        };
+        if let Some((t, ..)) = self.tree.closest_where(&probe, 2.0 * lift, off_plane) {
+            lift = min(lift, 0.5 * (floor + t));
+        }
+        let lifted = point + face * lift;
 
         let mut offset = Vec3::ZERO;
         if !self.normals.is_empty() {
@@ -494,7 +521,9 @@ impl TriangleMesh {
     /// Where the sheet bends more sharply than about half the thickness, the faces can cross
     /// each other. The error is [ErrorKind::InvalidInput] for a thickness that is not
     /// positive or too small to move the vertices, a sheet with an edge of more than two
-    /// triangles or of two that disagree, and a vertex whose triangles cancel.
+    /// triangles or of two that disagree, a vertex whose triangles cancel, and a shell that
+    /// would not pass [Self::check_closed], for example because two parts of the sheet
+    /// touch at a vertex of their boundaries.
     pub fn thin_shell(&self, thickness: f32) -> io::Result<Self> {
         if !(thickness.is_finite() && thickness > 0.0) {
             return Err(invalid("the thickness of a shell must be positive"));
@@ -562,6 +591,9 @@ impl TriangleMesh {
         }
 
         let mut shell = Self::new(positions, triangles, self.surface_id)?;
+        shell.check_closed().map_err(|_| {
+            invalid("the shell would not be closed: parts of the sheet touch each other")
+        })?;
         if !self.normals.is_empty() {
             shell.normals = sources
                 .iter()

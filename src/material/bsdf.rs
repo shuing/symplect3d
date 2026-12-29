@@ -218,9 +218,10 @@ impl Bsdf {
         }
     }
 
-    /// Density per steradian with which [Bsdf::sample] draws `wi`. It integrates to 1 over
-    /// the sphere of `wi`, including directions where [Bsdf::eval] is zero. Returns 0 where
-    /// [Bsdf::sample] cannot draw anything.
+    /// Density per steradian with which [Bsdf::sample] draws `wi`, including directions
+    /// where [Bsdf::eval] is zero. [Bsdf::sample] rejects a draw within 0.03° of the surface
+    /// plane, and the density there is 0, so the integral over the sphere of `wi` is 1 less
+    /// the share of such draws. Returns 0 where [Bsdf::sample] cannot draw anything.
     pub fn pdf(&self, normal: Vec3, wo: Vec3, wi: Vec3) -> f32 {
         let Some(surface) = Surface::new(self, normal, wo) else {
             return 0.0;
@@ -712,7 +713,9 @@ impl Surface {
             .then_some(surface)
     }
 
-    /// The frame of `wo`. `None` for a direction that is zero, not finite or grazing.
+    /// `wi` in the frame of the surface: tangent, bitangent and the normal on the side of
+    /// `wo`. `None` for a direction that is zero, not finite or within [GRAZING] of the
+    /// surface plane.
     fn local(&self, wi: Vec3) -> Option<Vec3> {
         let wi = wi.normalize_or_zero();
         let local = Vec3::new(

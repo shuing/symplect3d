@@ -842,8 +842,14 @@ fn a_constant_map_is_uniform_over_the_sphere() {
             let (dir, radiance, pdf) = map.sample_direction(u, v);
             assert!((dir.length() - 1.0).abs() < 1e-6);
             assert!(radiance.abs_diff_eq(Vec3::splat(3.0), 1e-5));
+            // The density counts whole numbers of 2^-24, so it can be two of them off
+            // in the row and in the column.
+            let (_, row) = texel_of(&map, dir, 0.0);
+            let row_share = solid_angle(row, width, height) * f64::from(width) / (4.0 * PI);
+            let grid = 2.0 / f64::from(1 << 24);
+            let allowed = 2e-6 + grid / row_share + grid * f64::from(width);
             assert!(
-                (f64::from(pdf) * 4.0 * PI - 1.0).abs() < 2e-6,
+                (f64::from(pdf) * 4.0 * PI - 1.0).abs() < allowed,
                 "{width} x {height}: {pdf}"
             );
         }
@@ -1146,7 +1152,7 @@ fn samples_have_the_same_bits_on_every_platform() {
         add(pdf);
         add(map.luminance_irradiance(dir));
     }
-    assert_eq!(hash, 0xe6ff_9842_c6a6_9d2a, "{hash:#018x}");
+    assert_eq!(hash, 0x543f_4fef_91d8_f21f, "{hash:#018x}");
 }
 
 #[test]
@@ -1221,5 +1227,84 @@ fn luminance_irradiance_approximates_the_cosine_integral() {
             (found / expected - 1.0).abs() < 0.01,
             "{n}: {found} for {expected}"
         );
+    }
+}
+
+#[test]
+fn a_dim_texel_beside_a_far_brighter_one_keeps_its_pdf_and_is_drawn() {
+    // The running sum of the row swallows the green light: its steps are 1e-20 of the sum.
+    let map = map_of(8, 1, |x, _| match x {
+        0 => Vec3::X * 1e20,
+        4 => Vec3::Y,
+        _ => Vec3::ZERO,
+    });
+    let angle = PI / 8.0;
+    let green = Vec3::new(angle.sin() as f32, 0.0, -angle.cos() as f32);
+    assert_eq!(map.sample(green).x, 0.0);
+    assert!(map.sample(green).y > 0.9);
+    assert!(map.pdf(green) > 0.0);
+
+    // The green light lies between the red light and its blur in the last column, which
+    // holds the last 1/8 of the numbers for the azimuth.
+    let drawn = (0..256_i32).find_map(|i| {
+        let u = 0.875 + (i - 128) as f32 * f32::EPSILON / 2.0;
+        let (dir, radiance, pdf) = map.sample_direction(u, 0.5);
+        (radiance.x == 0.0 && radiance.y > 0.5).then_some((dir, pdf))
+    });
+    let (dir, pdf) = drawn.expect("the green light is never drawn");
+    assert!(pdf > 0.0 && pdf == map.pdf(dir), "{pdf}");
+}
+
+#[test]
+fn every_texel_is_drawn_as_often_as_its_pdf_says() {
+    // All the numbers that a generator of 24 bits can give.
+    const NUMBERS: u32 = 1 << 24;
+    let number = |k: u32| k as f32 / NUMBERS as f32;
+    // A far brighter light at one end of a single row, and of a single column.
+    for (width, height) in [(4099, 1), (1, 1025)] {
+        let map = map_of(width, height, |x, y| {
+            if (x, y) == (0, 0) {
+                Vec3::X * 1e20
+            } else {
+                Vec3::Y
+            }
+        });
+        let count = width.max(height);
+        // The first number whose sample lies in the texel `index` or beyond it.
+        let first = |index: u32| {
+            let (mut low, mut high) = (0, NUMBERS);
+            while low < high {
+                let middle = low.midpoint(high);
+                let (u, v) = if height == 1 {
+                    (number(middle), 0.5)
+                } else {
+                    (0.5, number(middle))
+                };
+                let (x, y) = texel_of(&map, map.sample_direction(u, v).0, 0.0);
+                if x.max(y) < index {
+                    low = middle + 1;
+                } else {
+                    high = middle;
+                }
+            }
+            low
+        };
+        let mut start = first(0);
+        let mut sum = 0.0;
+        for index in 0..count {
+            let end = first(index + 1);
+            let (x, y) = if height == 1 { (index, 0) } else { (0, index) };
+            let center = direction(f64::from(x) + 0.5, f64::from(y) + 0.5, width, height);
+            let mass = f64::from(map.pdf(center)) * solid_angle(y, width, height);
+            let numbers = f64::from(end - start);
+            let expected = mass * f64::from(NUMBERS);
+            assert!(
+                numbers > 0.0 && (numbers - expected).abs() < 0.01 + 1e-6 * expected,
+                "{width} x {height}, texel {index}: {numbers} numbers for {expected}"
+            );
+            start = end;
+            sum += mass;
+        }
+        assert!((sum - 1.0).abs() < 1e-6, "{sum}");
     }
 }

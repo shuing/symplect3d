@@ -35,6 +35,7 @@
 //! ones. There is no aerial perspective, and light that a surface reflects does not reach the
 //! medium.
 
+use std::ops::RangeInclusive;
 use std::sync::OnceLock;
 
 use glam::Vec3;
@@ -507,16 +508,15 @@ pub fn optical_depth_sweep<B: ComputeBackend + ?Sized>(
     let drift = (slices - 1) as f32 * shift[1];
     let first_v = (-0.5 - drift.max(0.0)).floor() as isize;
     let last_v = (lines as f32 - 0.5 - drift.min(0.0)).ceil() as isize;
-    let mut sheet: Vec<Sheet> = (first_v..=last_v)
-        .map(|v| {
-            let within = |step: &usize| inside(point(*step, 0, v)[c], lines);
-            let start = (0..slices).find(within).unwrap_or(slices);
-            let end = (start..slices).find(|s| !within(s)).unwrap_or(slices);
-            Sheet {
-                start,
-                // A value below zero marks a ray that is outside the grid.
-                mean: vec![-1.0; (end - start) * width],
-            }
+    let spans = line_spans(first_v..=last_v, slices, lines, shift[1], |step, v| {
+        point(step, 0, v)[c]
+    });
+    let mut sheet: Vec<Sheet> = spans
+        .into_iter()
+        .map(|(start, end)| Sheet {
+            start,
+            // A value below zero marks a ray that is outside the grid.
+            mean: vec![-1.0; (end - start) * width],
         })
         .collect();
     backend.try_for_each_mut(&mut sheet, |index, sheet| {
@@ -534,14 +534,13 @@ pub fn optical_depth_sweep<B: ComputeBackend + ?Sized>(
                 let length = exit(q);
                 let slot = u.rem_euclid(width as isize) as usize;
                 let before = n > 0 && inside(point(step - 1, u, v)[b], columns);
-                depth[slot] = min(
-                    if before && length > spacing {
-                        integral(q, spacing, 1) + depth[slot]
-                    } else {
-                        whole(q, length)
-                    },
-                    MAX_DEPTH,
-                );
+                // No cap here: the cells average these depths, so a cap would darken too
+                // little next to a path longer than MAX_DEPTH.
+                depth[slot] = if before && length > spacing {
+                    integral(q, spacing, 1) + depth[slot]
+                } else {
+                    whole(q, length)
+                };
                 if length > 0.0 {
                     *mean = depth[slot] / length;
                 }
@@ -609,6 +608,45 @@ pub fn optical_depth_sweep<B: ComputeBackend + ?Sized>(
         data,
         blocks: OnceLock::new(),
     })
+}
+
+/// The slices `start..end` in which each line of rays of [optical_depth_sweep] is inside the
+/// grid, `(slices, slices)` for a line that never is. `at(step, v)` is the position of line
+/// `v` across the `lines` cells in the slice `step`, and it grows by `shift` per slice.
+///
+/// Over ascending lines the first slice that has reached the grid moves only one way, so it
+/// is followed from line to line. The work grows with the slices, the lines and the lengths
+/// of the spans, not with the slices times the lines.
+fn line_spans(
+    v: RangeInclusive<isize>,
+    slices: usize,
+    lines: usize,
+    shift: f32,
+    at: impl Fn(usize, isize) -> f32,
+) -> Vec<(usize, usize)> {
+    let limit = lines as f32;
+    let falling = shift < 0.0;
+    let mut reached = if falling { 0 } else { slices };
+    v.map(|v| {
+        if falling {
+            while reached < slices && at(reached, v) > limit {
+                reached += 1;
+            }
+        } else {
+            while reached > 0 && at(reached - 1, v) >= 0.0 {
+                reached -= 1;
+            }
+        }
+        let inside = |step| (0.0..=limit).contains(&at(step, v));
+        let start = if reached < slices && inside(reached) {
+            reached
+        } else {
+            slices
+        };
+        let end = (start..slices).find(|&s| !inside(s)).unwrap_or(slices);
+        (start, end)
+    })
+    .collect()
 }
 
 /// The rays of one line of [optical_depth_sweep].
@@ -799,6 +837,36 @@ fn henyey_greenstein(cos: f32, g: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_spans_of_the_sweep_take_work_in_proportion_to_the_grid() {
+        for lines in [1, 3, 40] {
+            for shift in [-1.0, -0.7, -0.5, -0.01, 0.0, 0.01, 0.5, 0.7, 1.0] {
+                for slices in [1, 2, 17, 4000] {
+                    let drift = (slices - 1) as f32 * shift;
+                    let first = (-0.5 - drift.max(0.0)).floor() as isize;
+                    let last = (lines as f32 - 0.5 - drift.min(0.0)).ceil() as isize;
+                    let at = |step: usize, v: isize| v as f32 + 0.5 + step as f32 * shift;
+                    let calls = std::cell::Cell::new(0);
+                    let spans = line_spans(first..=last, slices, lines, shift, |step, v| {
+                        calls.set(calls.get() + 1);
+                        at(step, v)
+                    });
+                    // The same as a search from the first slice for every line.
+                    let inside = |s: usize, v| (0.0..=lines as f32).contains(&at(s, v));
+                    let mut filled = 0;
+                    for (v, &(start, end)) in (first..=last).zip(&spans) {
+                        let from = (0..slices).find(|&s| inside(s, v)).unwrap_or(slices);
+                        let to = (from..slices).find(|&s| !inside(s, v)).unwrap_or(slices);
+                        assert_eq!((start, end), (from, to), "{lines} {shift} {slices} {v}");
+                        filled += end - start;
+                    }
+                    let bound = slices + 4 * spans.len() + filled;
+                    assert!(calls.get() <= bound, "{} {bound}", calls.get());
+                }
+            }
+        }
+    }
 
     #[test]
     fn the_phase_function_keeps_all_light_and_has_the_mean_cosine_g() {

@@ -1054,3 +1054,26 @@ fn every_thread_count_and_platform_returns_the_same_bits() {
         .fold(0_u64, |a, &b| (a ^ b).wrapping_mul(0x0100_0000_01b3));
     assert_eq!(all, 0x0843_ff77_f0fb_99a4, "{all:#x}");
 }
+
+#[test]
+fn a_sheen_at_normal_incidence_stays_finite_when_the_cosine_rounds_above_one() {
+    let sheen = Bsdf {
+        sheen_color: Vec3::ONE,
+        ..Bsdf::default()
+    };
+    let n = Vec3::new(1.0, 1.0, 4.0).normalize();
+    assert!(n.dot(n) > 1.0);
+    let value = sheen.eval(n, n, n);
+    assert!(value.is_finite() && value.min_element() >= 0.0, "{value}");
+    assert!(sheen.pdf(n, n, n).is_finite());
+    // The same direction with every other material of this file.
+    for (name, bsdf) in white_materials() {
+        assert!(bsdf.eval(n, n, n).is_finite(), "{name}");
+        assert!(bsdf.pdf(n, n, n).is_finite(), "{name}");
+    }
+    for i in 0..64 {
+        if let Some(s) = sheen.sample(n, n, point(i, 64)) {
+            assert!(s.weight.is_finite() && s.pdf.is_finite(), "{i}");
+        }
+    }
+}

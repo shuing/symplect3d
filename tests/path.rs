@@ -972,7 +972,7 @@ fn pictures_have_the_same_bits_with_1_4_and_11_threads() {
     let crc = crc32fast::hash(&bytes);
     println!("picture crc32: {crc:#010x}");
     // The same on every platform. A change here is a change of the output.
-    assert_eq!(crc, 0x7198_a2f0);
+    assert_eq!(crc, 0x532d_41cd);
 }
 
 /// Draws depend on the pixel, the sample and the frame, each by itself.

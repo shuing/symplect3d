@@ -20,6 +20,12 @@
 //! [EnvMap::sample] already returns the light of a neighbor, and estimates would lose
 //! that light. A map without any light is sampled uniformly over the sphere.
 //!
+//! The numbers that pick a texel are read in steps of 2^-24, the spacing of `f32` below one.
+//! Every lit row holds a whole count of these steps, at least one, and so does every lit
+//! texel of its row. What is left after these ones is shared in proportion to the light.
+//! So a light beside a far brighter one can still be drawn, and [EnvMap::pdf] counts the
+//! same steps, which makes it the density of the directions as they are drawn.
+//!
 //! All results come from additions, multiplications, divisions and square roots in a
 //! fixed order, so they have the same bits on every platform and with any number of
 //! threads.
@@ -64,6 +70,9 @@ const EXR_MAGIC: [u8; 4] = [0x76, 0x2f, 0x31, 0x01];
 const EDGE_ANGLE: f64 = 1e-6;
 /// Rec.709 luminance.
 const LUMA: [f64; 3] = [0.2126, 0.7152, 0.0722];
+/// The numbers `k / NUMBERS` that pick a texel. Each running sum of the sampling tables
+/// counts them and ends here.
+const NUMBERS: u32 = 1 << 24;
 
 /// Why an environment map could not be loaded or changed.
 #[derive(Debug)]
@@ -114,7 +123,7 @@ fn unsupported(what: impl Into<String>) -> EnvMapError {
     EnvMapError::Unsupported(what.into())
 }
 
-/// An equirectangular map of linear radiance with its sampling tables. It takes 20 bytes
+/// An equirectangular map of linear radiance with its sampling tables. It takes 16 bytes
 /// per texel.
 #[derive(Clone)]
 pub struct EnvMap {
@@ -126,10 +135,12 @@ pub struct EnvMap {
     row_cos: Vec<f64>,
     /// Solid angle of one texel of each row.
     row_omega: Vec<f64>,
-    /// Running sum of the filtered luminance along each row.
-    conditional: Vec<f64>,
-    /// Running sum over the rows of luminance times solid angle.
-    marginal: Vec<f64>,
+    /// Running count along each row of the numbers that pick a column, shared by the
+    /// filtered luminance.
+    conditional: Vec<u32>,
+    /// Running count over the rows of the numbers that pick a row, shared by luminance
+    /// times solid angle.
+    marginal: Vec<u32>,
     /// Spherical harmonics of the luminance up to band 2, in the frame of the map.
     harmonics: [f64; 9],
     peak: f32,
@@ -289,8 +300,9 @@ impl EnvMap {
     }
 
     /// A direction drawn from the light of the map, as `(dir, radiance, pdf)`. `u` picks
-    /// the azimuth and `v` the elevation, both uniform in `[0, 1)`. Values outside are
-    /// moved to the nearest end, and NaN counts as 0. `dir` is a unit vector, `radiance`
+    /// the azimuth and `v` the elevation, both uniform in `[0, 1)`. A map with light reads
+    /// them in steps of 2^-24. Values outside are moved to the nearest end, and NaN counts
+    /// as 0. `dir` is a unit vector, `radiance`
     /// is [EnvMap::sample] of it and `pdf` is [EnvMap::pdf] of it, per steradian.
     pub fn sample_direction(&self, u: f32, v: f32) -> (Vec3, Vec3, f32) {
         // Up to the largest f32 below 1. The first branch also takes NaN and -0.
@@ -302,11 +314,11 @@ impl EnvMap {
             }
         };
         let (u, v) = (unit(u), unit(v));
-        let total = self.total();
-        let (cos_polar, azimuth) = if total > 0.0 {
-            let (row, row_place) = invert(&self.marginal, v * total);
+        let (cos_polar, azimuth) = if self.total() > 0 {
+            let number = |x: f64| (x * f64::from(NUMBERS)) as u32;
+            let (row, row_place) = invert(&self.marginal, number(v));
             let cumulative = &self.conditional[row * self.width..(row + 1) * self.width];
-            let (column, column_place) = invert(cumulative, u * cumulative[self.width - 1]);
+            let (column, column_place) = invert(cumulative, number(u));
             let inside = |place: f64, cells: f64| {
                 let edge = EDGE_ANGLE * cells;
                 place.max(edge).min(1.0 - edge)
@@ -335,19 +347,15 @@ impl EnvMap {
         let Some((column, row)) = self.map_position(dir) else {
             return 0.0;
         };
-        let total = self.total();
-        if total <= 0.0 {
+        if self.total() == 0 {
             return (0.25 / PI) as f32;
         }
         let column = column as usize % self.width;
         let row = (row as usize).min(self.height - 1);
-        let row_mass = step(&self.marginal, row);
-        if row_mass <= 0.0 {
-            return 0.0;
-        }
         let cumulative = &self.conditional[row * self.width..(row + 1) * self.width];
-        let in_row = step(cumulative, column) / cumulative[self.width - 1];
-        (row_mass / total * in_row / self.row_omega[row]) as f32
+        let share = |sums: &[u32], index| f64::from(step(sums, index)) / f64::from(NUMBERS);
+        // A row without light holds no numbers, and neither do its columns.
+        (share(&self.marginal, row) * share(cumulative, column) / self.row_omega[row]) as f32
     }
 
     /// Irradiance from the luminance of the map on a surface with this normal, without
@@ -378,7 +386,8 @@ impl EnvMap {
         (sum.max(0.0) * self.intensity).min(f64::from(f32::MAX)) as f32
     }
 
-    fn total(&self) -> f64 {
+    /// [NUMBERS], or 0 for a map without any light.
+    fn total(&self) -> u32 {
         self.marginal[self.height - 1]
     }
 
@@ -443,18 +452,16 @@ impl EnvMap {
         blur_row(0, &mut above);
         blur_row(0, &mut here);
 
-        let mut conditional = filled(texels.len(), 0.0)?;
-        let mut marginal = filled(height, 0.0)?;
+        let mut conditional = filled(texels.len(), 0)?;
+        let mut weights = filled(width, 0.0)?;
+        let mut row_weights = filled(height, 0.0)?;
         let mut coefficients = [0.0; 9];
-        let mut total = 0.0;
         for row in 0..height {
             blur_row((row + 1).min(height - 1), &mut below);
             let (sin, cos) = row_center[row];
-            let mut along = 0.0;
             for column in 0..width {
                 let filtered = (above[column] + 6.0 * here[column] + below[column]) * 0.125;
-                along += filtered;
-                conditional[row * width + column] = along;
+                weights[column] = filtered;
                 let (sin_azimuth, cos_azimuth) = column_center[column];
                 let basis = harmonics(sin * sin_azimuth, cos, -sin * cos_azimuth);
                 let weight = filtered * row_omega[row];
@@ -462,11 +469,14 @@ impl EnvMap {
                     *coefficient += weight * value;
                 }
             }
-            total += along * row_omega[row];
-            marginal[row] = total;
+            let sums = &mut conditional[row * width..(row + 1) * width];
+            row_weights[row] = accumulate(&weights, sums) * row_omega[row];
             std::mem::swap(&mut above, &mut here);
             std::mem::swap(&mut here, &mut below);
         }
+
+        let mut marginal = filled(height, 0)?;
+        accumulate(&row_weights, &mut marginal);
 
         let peak = texels
             .iter()
@@ -511,28 +521,41 @@ fn harmonics(x: f64, y: f64, z: f64) -> [f64; 9] {
     ]
 }
 
-/// The increase of a running sum at `index`.
-fn step(cumulative: &[f64], index: usize) -> f64 {
-    let before = if index == 0 {
-        0.0
-    } else {
-        cumulative[index - 1]
-    };
+/// Shares [NUMBERS] among the entries by weight, writes their running count to `sums` and
+/// returns the sum of the weights. An entry with a weight above zero gets at least one
+/// number, so a dim entry cannot vanish beside a bright one. Without any such entry all
+/// counts are 0. There are fewer weights than [NUMBERS], none below zero.
+fn accumulate(weights: &[f64], sums: &mut [u32]) -> f64 {
+    let total = weights.iter().fold(0.0, |sum, &w| sum + w);
+    let lit = weights.iter().filter(|&&w| w > 0.0).count() as u32;
+    let (mut along, mut ones) = (0.0, 0);
+    for (&weight, sum) in weights.iter().zip(sums) {
+        along += weight;
+        ones += u32::from(weight > 0.0);
+        // `along` ends at `total` bit for bit, so the last count is exactly NUMBERS.
+        *sum = if total > 0.0 {
+            ones + (along / total * f64::from(NUMBERS - lit)).round() as u32
+        } else {
+            0
+        };
+    }
+    total
+}
+
+/// The count of the entry at `index` of a running count.
+fn step(cumulative: &[u32], index: usize) -> u32 {
+    let before = if index == 0 { 0 } else { cumulative[index - 1] };
     cumulative[index] - before
 }
 
-/// The entry of a running sum that holds `target`, and how far into it `target` lies.
-/// Entries without mass are never picked. The sum must end above 0.
-fn invert(cumulative: &[f64], target: f64) -> (usize, f64) {
-    let total = cumulative[cumulative.len() - 1];
-    let mut index = cumulative.partition_point(|&sum| sum <= target);
-    if index == cumulative.len() {
-        // The product of a number below 1 and the total can round to the total.
-        index = cumulative.partition_point(|&sum| sum < total);
-    }
-    let mass = step(cumulative, index);
-    let place = (target - (cumulative[index] - mass)) / mass;
-    (index, place)
+/// The entry of a running count that holds `number`, and where the middle of that number
+/// lies in the entry, from 0 to 1. `number` must be below the last count. Entries without
+/// numbers are never picked.
+fn invert(cumulative: &[u32], number: u32) -> (usize, f64) {
+    let index = cumulative.partition_point(|&sum| sum <= number);
+    let held = step(cumulative, index);
+    let before = cumulative[index] - held;
+    (index, (f64::from(number - before) + 0.5) / f64::from(held))
 }
 
 /// `angle` moved by whole turns into `[-π, π)`.
