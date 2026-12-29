@@ -9,8 +9,12 @@
 //! the contacts in solver order and the CRC32 of all that. The ID u32::MAX is the ground.
 //! The CRC finds accidents, not forgeries.
 
-use std::fs::{self, File};
+#[cfg(unix)]
+use std::fs::Permissions;
+use std::fs::{self, File, Metadata};
 use std::io::{self, ErrorKind, Read, Write};
+#[cfg(unix)]
+use std::os::unix::fs::{fchown, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use symplect3d::glam::{Quat, Vec3};
@@ -165,15 +169,9 @@ impl Snapshot {
         Ok(bytes)
     }
 
-    /// Replaces the file only with a complete and valid snapshot. The contents are synced before
-    /// the rename, but see [publish] for what a power failure can still undo.
+    /// Replaces the file only with a complete and valid snapshot. See [publish] for the rest.
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        let bytes = self.encode()?;
-        publish(path, |part| {
-            let mut file = File::options().write(true).open(part)?;
-            file.write_all(&bytes)?;
-            file.sync_all()
-        })
+        publish(path, &self.encode()?)
     }
 
     /// Refuses links and pipes as well as every file that [Self::decode] refuses.
@@ -253,25 +251,81 @@ impl Snapshot {
     }
 }
 
-/// Lets `write` fill a new file beside `path` and renames it when it is complete. A failed or
-/// interrupted write therefore leaves what `path` had before. A link at `path` is replaced and
-/// not followed, so the file that it names, or shares its contents with, never changes. This
-/// is no protection from a power failure: the folder is not synced, so the rename can be lost.
-pub fn publish(path: &Path, write: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
-    let part = create_part(path)?;
-    write(&part)
+/// Writes a new file beside `path` and renames it when it is complete. A failed or interrupted
+/// write therefore leaves what `path` had before. A link at `path` is replaced and not
+/// followed, so the file that it names, or shares its contents with, never changes. This is no
+/// protection from a power failure: the folder is not synced, so the rename can be lost.
+///
+/// A regular file at `path` must be writable. On Unix the new file takes over its permission
+/// bits, owner and group or is not published. Access control lists and extended attributes are
+/// lost.
+pub fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let old = match fs::symlink_metadata(path) {
+        Ok(old) if old.is_file() => Some(old),
+        Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+        // A rename replaces a link, and fails for a folder.
+        _ => None,
+    };
+    if let Some(old) = &old {
+        check_writable(path, old)?;
+    }
+    let (part, mut file) = create_part(path, old.is_some())?;
+    let written = old
+        .map_or(Ok(()), |old| copy_access(&old, &file))
+        .and_then(|()| file.write_all(bytes))
+        .and_then(|()| file.sync_all());
+    drop(file);
+    written
         .and_then(|()| fs::rename(&part, path))
         .inspect_err(|_| drop(fs::remove_file(&part)))
 }
 
-/// Creates an empty file next to `path` under a name that nothing has yet.
-fn create_part(path: &Path) -> io::Result<PathBuf> {
+/// A rename needs no permission of the file that it replaces, so this asks for it.
+fn check_writable(path: &Path, old: &Metadata) -> io::Result<()> {
+    let locked = old.permissions().readonly();
+    // Write access of others does not count, and the superuser could open the file anyway.
+    #[cfg(unix)]
+    let locked = locked || old.mode() & 0o200 == 0;
+    if locked {
+        let reason = format!("{} is write-protected", path.display());
+        return Err(io::Error::new(ErrorKind::PermissionDenied, reason));
+    }
+    File::options().write(true).open(path).map(drop)
+}
+
+/// The file must still be empty and private, so that nobody can open it too early.
+#[cfg(unix)]
+fn copy_access(old: &Metadata, file: &File) -> io::Result<()> {
+    let new = file.metadata()?;
+    if (new.uid(), new.gid()) != (old.uid(), old.gid()) {
+        fchown(file, Some(old.uid()), Some(old.gid()))?;
+    }
+    file.set_permissions(Permissions::from_mode(old.mode() & 0o777))
+}
+
+/// Both files are writable, and there are no other permissions here.
+#[cfg(not(unix))]
+fn copy_access(_: &Metadata, _: &File) -> io::Result<()> {
+    Ok(())
+}
+
+/// Creates a file next to `path` under a name that nothing has yet. On Unix only its owner can
+/// open a private one.
+fn create_part(path: &Path, private: bool) -> io::Result<(PathBuf, File)> {
+    let mut options = File::options();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if private {
+        options.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = private;
     let mut number = 0;
     loop {
         let part = path.with_extension(format!("{}-{number}.part", std::process::id()));
-        match File::create_new(&part) {
+        match options.open(&part) {
             Err(e) if e.kind() == ErrorKind::AlreadyExists => number += 1,
-            file => return file.map(|_| part),
+            file => return Ok((part, file?)),
         }
     }
 }

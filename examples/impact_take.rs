@@ -22,10 +22,26 @@ pub mod impact;
 pub mod take;
 
 use std::error::Error;
-use std::fs;
+use std::io;
 use std::path::Path;
 
 use symplect3d::qa::QaReport;
+use symplect3d::render::ImageBuffer;
+
+/// The bytes that [ImageBuffer::save_png] writes. It would follow a link at its destination,
+/// perhaps to a snapshot.
+fn encode_png(image: &ImageBuffer) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, image.width, image.height);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().map_err(io::Error::other)?;
+    writer
+        .write_image_data(&image.rgb)
+        .map_err(io::Error::other)?;
+    writer.finish().map_err(io::Error::other)?;
+    Ok(bytes)
+}
 
 fn draw(dir: &Path, tick: u32) -> Result<(), Box<dyn Error>> {
     let path = impact::path(dir, tick);
@@ -36,11 +52,10 @@ fn draw(dir: &Path, tick: u32) -> Result<(), Box<dyn Error>> {
     if !qa.pass {
         return Err(qa.to_json().into());
     }
-    // Saving in place would follow a link, perhaps to a snapshot.
     let out = |name: &str, kind: &str| dir.join(format!("{name}_{tick:04}.{kind}"));
-    take::publish(&out("beauty", "png"), |part| pair.beauty.save_png(part))?;
-    take::publish(&out("clay", "png"), |part| pair.clay.save_png(part))?;
-    take::publish(&out("qa", "json"), |part| qa.save_json(part))?;
+    take::publish(&out("beauty", "png"), &encode_png(&pair.beauty)?)?;
+    take::publish(&out("clay", "png"), &encode_png(&pair.clay)?)?;
+    take::publish(&out("qa", "json"), qa.to_json().as_bytes())?;
     println!(
         "tick {tick}, {} contacts, geometry {}",
         frame.events.len(),
@@ -97,6 +112,6 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn Error>> {
         .map(|s| &s[3..])
         .collect::<Vec<_>>()
         .join("\n");
-    take::publish(&dir.join("credits.txt"), |part| fs::write(part, credits))?;
+    take::publish(&dir.join("credits.txt"), credits.as_bytes())?;
     Ok(())
 }

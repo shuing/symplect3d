@@ -483,17 +483,25 @@ fn a_refused_snapshot_never_replaces_a_valid_file() {
     });
 }
 
+fn program(folder: &Path, op: &str, ticks: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
+    let args = [&[op, folder.to_str().unwrap()], ticks].concat();
+    example::run(&args.into_iter().map(String::from).collect::<Vec<_>>())
+}
+
 #[test]
 fn the_program_never_writes_through_a_link_to_a_snapshot() {
     with_folder("program", |folder| {
-        let run = |op: &str, ticks: &[&str]| {
-            let args = [&[op, folder.to_str().unwrap()], ticks].concat();
-            example::run(&args.into_iter().map(String::from).collect::<Vec<_>>())
-        };
-        run("bake", &[]).unwrap();
+        program(folder, "bake", &[]).unwrap();
         let takes = contents(folder);
-        run("render", &["48", "56"]).unwrap();
+        program(folder, "render", &["48", "56"]).unwrap();
         let drawn = contents(folder);
+        // The example compresses its images on its own.
+        let frame = Snapshot::load(&impact::path(folder, 48), CASE, 48).unwrap();
+        let image = folder.join("library.png");
+        let pair = impact::render(&frame, 640, 360, 4).unwrap();
+        pair.beauty.save_png(&image).unwrap();
+        assert!(fs::read(&image).unwrap() == fs::read(folder.join("beauty_0048.png")).unwrap());
+        fs::remove_file(&image).unwrap();
         assert!(takes.iter().all(|take| drawn.contains(take)));
         let others: Vec<_> = drawn
             .iter()
@@ -530,9 +538,82 @@ fn the_program_never_writes_through_a_link_to_a_snapshot() {
                 fs::remove_file(folder.join(name)).unwrap();
                 link(&impact::path(folder, tick), &folder.join(name)).unwrap();
             }
-            run("render", ticks).unwrap();
+            program(folder, "render", ticks).unwrap();
             // Symlinks are not listed, so this also shows that files took their place.
             assert!(contents(folder) == drawn, "ticks {ticks:?}");
         }
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn outputs_keep_their_permissions_and_protected_files_stay() {
+    use std::os::unix::fs::{chown, MetadataExt, PermissionsExt};
+
+    let set = |path: &Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let mode = |path: &Path| fs::metadata(path).unwrap().mode() & 0o7777;
+    with_folder("modes", |folder| {
+        program(folder, "bake", &[]).unwrap();
+        // The usual umask gives none of the first three to a new file.
+        let outputs = [
+            ("beauty_0048.png", 0o600),
+            ("clay_0048.png", 0o640),
+            ("qa_0048.json", 0o666),
+            ("credits.txt", 0o600),
+        ]
+        .map(|(name, mode)| (folder.join(name), mode));
+        for (path, mode) in &outputs {
+            fs::write(path, "old").unwrap();
+            set(path, *mode);
+        }
+        program(folder, "render", &["48"]).unwrap();
+        for (path, old) in &outputs {
+            assert_ne!(fs::read(path).unwrap(), b"old", "{}", path.display());
+            assert_eq!(mode(path), *old, "{}", path.display());
+        }
+
+        let beauty = &outputs[0].0;
+        fs::write(beauty, "keep").unwrap();
+        set(beauty, 0o400);
+        let before = contents(folder);
+        let error = program(folder, "render", &["48"]).unwrap_err().to_string();
+        assert!(error.contains("write-protected"), "{error}");
+        assert!(contents(folder) == before);
+        assert_eq!(mode(beauty), 0o400);
+
+        // The same for a snapshot, and for a file that only its group may write.
+        let path = impact::path(folder, TICK);
+        for protected in [0o400, 0o444, 0o460] {
+            set(&path, protected);
+            let error = sample().save(&path).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+            assert!(contents(folder) == before, "{protected:o}");
+            assert_eq!(mode(&path), protected);
+        }
+
+        // Permission bits for a group are of no use without the group. This takes any other
+        // group of this user.
+        set(&path, 0o640);
+        let output = std::process::Command::new("id").arg("-G").output().unwrap();
+        let groups = String::from_utf8(output.stdout).unwrap();
+        let usual = fs::metadata(&path).unwrap().gid();
+        let group = groups
+            .split_whitespace()
+            .map(|id| id.parse().unwrap())
+            .find(|&id| id != usual && chown(&path, None, Some(id)).is_ok());
+        sample().save(&path).unwrap();
+        assert!(fs::read(&path).unwrap() == sample().encode().unwrap());
+        assert_eq!(fs::metadata(&path).unwrap().gid(), group.unwrap_or(usual));
+        assert_eq!(mode(&path), 0o640);
+
+        // A link lends neither its protection nor its permissions.
+        let link = folder.join("link");
+        std::os::unix::fs::symlink(beauty, &link).unwrap();
+        take::publish(&link, b"new").unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().is_file());
+        assert_eq!(fs::read(beauty).unwrap(), b"keep");
+        assert_eq!(mode(beauty), 0o400);
     });
 }
