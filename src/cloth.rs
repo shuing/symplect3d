@@ -184,6 +184,20 @@ pub struct ClothMesh {
     pub triangles: Vec<[u32; 3]>,
 }
 
+/// Where the fabric of a [ClothMesh] lies on its sheet and which way it runs there, one
+/// entry per vertex in the order of [ClothMesh::positions]. It is kept apart from the mesh,
+/// so only those who ask for it pay its 20 bytes per vertex.
+/// See [Cloth::refined_mesh_with_weave].
+#[derive(Debug, Clone)]
+pub struct ClothWeave {
+    /// Place on the flat sheet from 0 to 1, `u` along the columns and `v` along the rows.
+    pub uvs: Vec<Vec2>,
+    /// Unit direction of the warp yarns towards larger `v`, at right angles to the normal,
+    /// or zero where the normal is zero. `normal.cross(tangent)` points towards larger `u`,
+    /// along the weft unless the weave is sheared.
+    pub tangents: Vec<Vec3>,
+}
+
 /// A rectangular sheet of [Fabric] sampled at `columns * rows` vertices, row by row.
 ///
 /// ```
@@ -330,14 +344,71 @@ impl Cloth {
     /// Fails for a factor of 0, for more than 67108864 vertices and for a state that is
     /// not finite.
     pub fn refined_mesh(&self, factor: usize) -> Result<ClothMesh, &'static str> {
+        self.refine(factor, |_, _| {})
+    }
+
+    /// The mesh of [Self::refined_mesh] together with the fabric coordinates and the warp
+    /// direction of each of its vertices, for textures and for sheen that follows the
+    /// threads. Fails where [Self::refined_mesh] does.
+    ///
+    /// ```
+    /// use symplect3d::cloth::{Cloth, Fabric};
+    /// use symplect3d::glam::{Vec2, Vec3};
+    ///
+    /// // A flat sheet with the rows running towards +Z.
+    /// let place = |uv: Vec2| Vec3::new(uv.x, 0.0, uv.y);
+    /// let cloth = Cloth::new(3, 3, Vec2::ONE, Fabric::SILK, place)?;
+    /// let (mesh, weave) = cloth.refined_mesh_with_weave(4)?;
+    /// let last = mesh.positions.len() - 1;
+    /// assert_eq!((weave.uvs[0], weave.uvs[last]), (Vec2::ZERO, Vec2::ONE));
+    /// assert_eq!(weave.tangents[0], Vec3::Z);
+    /// assert_eq!(mesh.normals[0].cross(weave.tangents[0]), Vec3::X);
+    /// # Ok::<(), &'static str>(())
+    /// ```
+    pub fn refined_mesh_with_weave(
+        &self,
+        factor: usize,
+    ) -> Result<(ClothMesh, ClothWeave), &'static str> {
+        let (columns, rows) = self.refined_size(factor)?;
+        let mut tangents = Vec::with_capacity(columns * rows);
+        let mesh = self.refine(factor, |down, normal| {
+            let flatten = |t: Vec3| (t - normal * t.dot(normal)).normalize_or_zero();
+            // Where the weave is all but collapsed, the normal is mostly rounding error and
+            // can lie near `down`. The second pass removes what the first one leaves.
+            tangents.push(if normal == Vec3::ZERO {
+                Vec3::ZERO
+            } else {
+                flatten(flatten(down))
+            });
+        })?;
+        let mut uvs = Vec::with_capacity(columns * rows);
+        for row in 0..rows {
+            let v = row as f32 / (rows - 1) as f32;
+            uvs.extend(
+                (0..columns).map(|column| Vec2::new(column as f32 / (columns - 1) as f32, v)),
+            );
+        }
+        Ok((mesh, ClothWeave { uvs, tangents }))
+    }
+
+    /// Columns and rows of the mesh refined by `factor`.
+    fn refined_size(&self, factor: usize) -> Result<(usize, usize), &'static str> {
         const MAX_VERTICES: usize = 1 << 26;
         let fine = |n: usize| (n - 1).checked_mul(factor)?.checked_add(1);
-        let size = fine(self.columns)
+        fine(self.columns)
             .zip(fine(self.rows))
-            .filter(|&(c, r)| factor > 0 && c.checked_mul(r).is_some_and(|n| n <= MAX_VERTICES));
-        let Some((columns, rows)) = size else {
-            return Err("cloth refinement needs a positive factor and at most 67108864 vertices");
-        };
+            .filter(|&(c, r)| factor > 0 && c.checked_mul(r).is_some_and(|n| n <= MAX_VERTICES))
+            .ok_or("cloth refinement needs a positive factor and at most 67108864 vertices")
+    }
+
+    /// Builds the refined mesh and hands `visit` the derivative down the rows and the normal
+    /// of every vertex in order.
+    fn refine(
+        &self,
+        factor: usize,
+        mut visit: impl FnMut(Vec3, Vec3),
+    ) -> Result<ClothMesh, &'static str> {
+        let (columns, rows) = self.refined_size(factor)?;
         let p = &self.positions;
         if [p.x.len(), p.y.len(), p.z.len()] != [self.inv_mass.len(); 3] {
             return Err("cloth component lengths differ from the grid");
@@ -374,8 +445,10 @@ impl Cloth {
                 if !point.is_finite() {
                     return Err("non-finite refined cloth");
                 }
+                let normal = down.cross(right).normalize_or_zero();
                 mesh.positions.push(point);
-                mesh.normals.push(down.cross(right).normalize_or_zero());
+                mesh.normals.push(normal);
+                visit(down, normal);
             }
         }
         for row in 1..rows {

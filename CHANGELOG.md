@@ -7,6 +7,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 ### Added
 
 - `Subsurface::shade_with_back_shadow` takes the sun visibility of the far side on its own, so a translucent body whose front is in shadow can still pass the light behind it. `shade` gives the same bits as before.
+- `Cloth::refined_mesh_with_weave` returns the mesh of `refined_mesh` with a `ClothWeave`: the place of every vertex on the flat sheet (`uvs`) and the direction of the warp yarns (`tangents`), for textures and anisotropic shading. It takes 20 bytes per vertex more. `refined_mesh` and `ClothMesh` are unchanged.
 
 ## [0.2.0] - 2026-12-28
 
