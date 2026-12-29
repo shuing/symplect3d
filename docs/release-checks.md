@@ -29,9 +29,9 @@ These already hold for the project. A failure blocks the release.
 | U01 | Help, version and scene list | `symplect3d --help`, `--version`, `list-scenes` | exit 0, version of `Cargo.toml` | `release_check.py`, CI |
 | U02 | Invalid arguments | for example `symplect3d render --width 0` | exit 2, a reason, no files | `release_check.py`, CI |
 | U03, L01 | Unwritable destinations | for example `--out` naming a file | exit 1, no success line or new QA report | `release_check.py`, CI |
-| M01 | Tests, including the image bits of `tests/scenes.rs` | `cargo test --locked` | exit 0 | CI on Linux (Rust 1.85.0 and stable), macOS and Windows |
+| M01 | Tests, including the image bits of `tests/scenes.rs` | `cargo test --locked` | exit 0 | CI on Linux (Rust 1.85.0 and stable) and Windows; on macOS after merges and daily |
 | M02 | Format, lint and rustdoc | `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps`, the last two also with `--features wgpu` | exit 0 | CI on Linux |
-| M01 | Python tests | `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_farm.py scripts/test_pgo.py scripts/test_release_check.py scripts/test_review_sheet.py` | exit 0 | CI on Linux |
+| M01 | Python tests | `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_farm.py scripts/test_pgo.py scripts/test_release_check.py scripts/test_review_sheet.py scripts/test_provenance.py` | exit 0 | CI on Linux |
 
 ## Budgets
 

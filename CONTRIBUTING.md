@@ -15,7 +15,7 @@ cargo test
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
-python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_release_check.py scripts/test_pgo.py scripts/test_farm.py scripts/test_review_sheet.py
+python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_release_check.py scripts/test_pgo.py scripts/test_farm.py scripts/test_review_sheet.py scripts/test_provenance.py
 ```
 
 GPU code is behind the cargo feature `wgpu`, so check it separately. The tests need a graphics driver. Mesa's lavapipe (`mesa-vulkan-drivers` on Debian and Ubuntu) works without a GPU.
@@ -32,11 +32,11 @@ On a shared machine, limit the load with `CARGO_BUILD_JOBS=2` and `RAYON_NUM_THR
 
 ### What runs automatically
 
-GitHub Actions runs `.github/workflows/checks.yml` on every pull request and on `main`.
+GitHub Actions runs `.github/workflows/checks.yml` on every pull request and on `main`. `.github/workflows/macos.yml` runs the macOS tests on `main`: after a push, once a day and on request. A newer run cancels an older one, so not every commit gets its own macOS result. If a change can behave differently on macOS, run `cargo test` there or start the workflow by hand on your branch.
 
 | Check | Automated on | Still needed locally |
 | --- | --- | --- |
-| Tests with default features | Linux with Rust 1.85.0 and stable, macOS and Windows with stable | |
+| Tests with default features | Linux with Rust 1.85.0 and stable and Windows with stable; macOS with stable on `main` only | |
 | Formatting, Clippy and rustdoc, with and without `wgpu` | Linux with Rust 1.85.0 and stable | |
 | Python script tests | Linux with Python 3.10 | |
 | GPU kernels | Compiled on Linux, never run | `SYMPLECT3D_REQUIRE_GPU=1 cargo test --features wgpu` if you change GPU code or the CPU code it repeats |
