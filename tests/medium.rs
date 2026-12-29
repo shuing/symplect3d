@@ -8,7 +8,9 @@ use symplect3d::color::linear_to_srgb_channel;
 use symplect3d::glam::Vec3;
 use symplect3d::material::LightingRig;
 use symplect3d::math::{fbm3, smoothstep, Ray};
-use symplect3d::medium::{optical_depth, pixel_jitter, DensityGrid, Medium, MAX_STEPS};
+use symplect3d::medium::{
+    optical_depth, optical_depth_sweep, pixel_jitter, DensityGrid, Medium, MAX_STEPS,
+};
 
 const SIGMA: f32 = 1.3;
 
@@ -365,7 +367,9 @@ fn results_do_not_depend_on_the_number_of_threads() {
             (bits, rows)
         })
     };
-    assert_eq!(run(1), run(4));
+    let one = run(1);
+    assert_eq!(run(4), one);
+    assert_eq!(run(11), one);
 }
 
 #[test]
@@ -511,4 +515,281 @@ fn march_rejects_invalid_input_and_bounds_the_number_of_steps() {
             calls.get()
         );
     }
+}
+
+/// Numbers that look random and are the same on every platform.
+fn numbers(mut state: u64) -> impl FnMut() -> f32 {
+    move || {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut x = state;
+        x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((x ^ (x >> 31)) >> 40) as f32 / (1u64 << 24) as f32
+    }
+}
+
+fn fnv(hash: &mut u64, values: impl IntoIterator<Item = f32>) {
+    for value in values {
+        for byte in value.to_bits().to_le_bytes() {
+            *hash = (*hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3);
+        }
+    }
+}
+
+/// Soft balls in a mostly empty box, made with arithmetic and square roots only.
+fn cloudlets() -> DensityGrid {
+    let mut next = numbers(7);
+    let balls: Vec<(Vec3, f32)> = (0..14)
+        .map(|_| {
+            let centre = Vec3::new(next(), next(), next()) * Vec3::new(7.2, 3.6, 6.0);
+            (centre, 0.15 + 0.6 * next())
+        })
+        .collect();
+    grid(Vec3::new(-3.6, -1.8, -3.0), 0.15, [48, 24, 40], |p| {
+        let q = p + Vec3::new(3.6, 1.8, 3.0);
+        balls
+            .iter()
+            .map(|&(centre, radius)| 9.0 * (1.0 - q.distance(centre) / radius).max(0.0))
+            .sum()
+    })
+}
+
+/// The expected values are those of the walk that reads every sample, as released in 0.3.0.
+#[test]
+fn empty_space_keeps_the_bits_of_every_march_and_optical_depth() {
+    let density = cloudlets();
+    let empty = density.data().iter().filter(|&&v| v == 0.0).count();
+    assert!(empty * 4 > 3 * density.data().len(), "{empty}");
+
+    let mut depth_hash = 0xcbf2_9ce4_8422_2325;
+    let sun = Vec3::new(-0.8, 0.4, -0.16);
+    let solid = |p: Vec3| if p.y < -1.2 { 0.25 } else { 0.0 };
+    let to_sun = optical_depth(&density, sun, solid, &CpuRayonBackend).unwrap();
+    fnv(&mut depth_hash, to_sun.data().iter().copied());
+    for dir in [Vec3::Y, Vec3::X, -Vec3::Z, Vec3::new(1.0, -1.0, 1.0)] {
+        let depth = optical_depth(&density, dir, |_| 0.0, &CpuRayonBackend).unwrap();
+        fnv(&mut depth_hash, depth.data().iter().copied());
+    }
+
+    let m = medium(&density, &to_sun);
+    let mut march_hash = 0xcbf2_9ce4_8422_2325;
+    let calls = Cell::new(0u32);
+    let mut next = numbers(8);
+    for n in 0..5000 {
+        let mut point = || Vec3::new(next(), next(), next()) * 2.0 - 1.0;
+        let origin = point() * 6.0;
+        let target = point() * Vec3::new(3.6, 1.8, 3.0);
+        // Every seventh ray runs along an axis.
+        let dir = if n % 7 == 0 {
+            [Vec3::X, Vec3::Y, Vec3::Z][n / 7 % 3]
+        } else {
+            (target - origin).normalize()
+        };
+        let origin = if n % 7 == 0 {
+            target - dir * 6.0
+        } else {
+            origin
+        };
+        let step = [0.02, 0.075, 0.15, 0.6][n % 4];
+        let t_max = if n % 3 == 0 {
+            12.0 * next()
+        } else {
+            f32::INFINITY
+        };
+        let count = |_: Vec3, extinction: f32| {
+            calls.set(calls.get() + 1);
+            extinction
+        };
+        let (light, through) = m
+            .march(
+                &Ray { origin, dir },
+                t_max,
+                step,
+                pixel_jitter(n as u32, 3),
+                &rig(),
+                count,
+            )
+            .unwrap();
+        fnv(&mut march_hash, [light.x, light.y, light.z, through]);
+    }
+    assert_eq!(
+        (calls.get(), march_hash, depth_hash),
+        (23135, 0x07a6_44ba_7cdf_028c, 0xdad4_5030_5a35_0f97),
+        "{} {march_hash:#x} {depth_hash:#x}",
+        calls.get()
+    );
+}
+
+/// Directions along the axes, along diagonals, oblique and nearly along a face.
+const DIRECTIONS: [Vec3; 10] = [
+    Vec3::X,
+    Vec3::Y,
+    Vec3::Z,
+    Vec3::NEG_X,
+    Vec3::NEG_Y,
+    Vec3::NEG_Z,
+    Vec3::ONE,
+    Vec3::new(-0.8, 0.4, -0.16),
+    Vec3::new(0.3, 0.8, -0.2),
+    Vec3::new(1.0, -0.02, 0.0),
+];
+
+#[test]
+fn a_sweep_of_a_uniform_box_is_exact() {
+    let density = uniform();
+    let flat = grid(Vec3::ZERO, 0.5, [1, 23, 1], |_| SIGMA);
+    let plank = grid(Vec3::ZERO, 0.5, [31, 1, 2], |_| SIGMA);
+    for g in [density, flat, plank] {
+        for dir in DIRECTIONS {
+            let exact = optical_depth(&g, dir, |_| 0.0, &CpuRayonBackend).unwrap();
+            let swept = optical_depth_sweep(&g, dir * 3.0, |_| 0.0, &CpuRayonBackend).unwrap();
+            assert_eq!(swept.dims(), g.dims());
+            assert_eq!(swept.origin(), g.origin());
+            for (c, (&a, &b)) in swept.data().iter().zip(exact.data()).enumerate() {
+                assert!(close(a, b, 2e-5), "{:?} {dir} cell {c}: {a} {b}", g.dims());
+            }
+        }
+    }
+}
+
+/// Along an axis the trilinear density is linear between two centres, so the integral from a
+/// centre is a sum of trapezoids and the value of the last cell over its outer half.
+#[test]
+fn a_sweep_along_an_axis_is_the_sum_of_trapezoids() {
+    let g = cloudlets();
+    let dims = g.dims();
+    let strides = [1, dims[0], dims[0] * dims[1]];
+    for (n, dir) in DIRECTIONS[..6].iter().enumerate() {
+        let (axis, back) = (n % 3, n >= 3);
+        let swept = optical_depth_sweep(&g, *dir, |_| 0.0, &CpuRayonBackend).unwrap();
+        for (c, &depth) in swept.data().iter().enumerate() {
+            let at = c / strides[axis] % dims[axis];
+            // The cells from this one to the face that the light enters.
+            let last = if back { at } else { dims[axis] - 1 - at };
+            let value = |step: usize| {
+                let cell = if back {
+                    c - step * strides[axis]
+                } else {
+                    c + step * strides[axis]
+                };
+                f64::from(g.data()[cell])
+            };
+            let sum: f64 = (0..last).map(|s| 0.5 * (value(s) + value(s + 1))).sum();
+            let exact = (f64::from(g.cell()) * (sum + 0.5 * value(last))).min(100.0) as f32;
+            assert!(
+                (depth - exact).abs() <= 2e-5 * (1.0 + exact),
+                "{dir} cell {c}: {depth} {exact}"
+            );
+        }
+    }
+}
+
+/// Root mean square of the differences, in units of the root mean square of `exact`.
+fn relative_rms(approximate: &DensityGrid, exact: &DensityGrid) -> f32 {
+    let mut error = 0.0;
+    let mut size = 0.0;
+    for (&a, &b) in approximate.data().iter().zip(exact.data()) {
+        error += (a - b) * (a - b);
+        size += b * b;
+    }
+    (error / size).sqrt()
+}
+
+#[test]
+fn a_sweep_of_a_smooth_cloud_is_within_two_percent_of_the_integral() {
+    let g = grid(Vec3::splat(-1.0), 1.0 / 24.0, [48, 48, 48], |p| {
+        let body = 1.0 - smoothstep(0.3, 1.0, p.length());
+        3.0 * body * (0.4 + fbm3(p * 2.5, 3))
+    });
+    for dir in DIRECTIONS {
+        let exact = optical_depth(&g, dir, |_| 0.0, &CpuRayonBackend).unwrap();
+        let swept = optical_depth_sweep(&g, dir, |_| 0.0, &CpuRayonBackend).unwrap();
+        let error = relative_rms(&swept, &exact);
+        assert!(error < 0.02, "{dir}: {error}");
+    }
+}
+
+#[test]
+fn a_sweep_adds_a_solid_to_its_own_cell_only() {
+    let g = cloudlets();
+    let wall = |p: Vec3| {
+        if p.x > 0.0 {
+            f32::INFINITY
+        } else if p.y < -1.0 {
+            0.25
+        } else {
+            0.0
+        }
+    };
+    let dir = Vec3::new(0.8, 0.4, -0.16);
+    let open = optical_depth_sweep(&g, dir, |_| 0.0, &CpuRayonBackend).unwrap();
+    let shaded = optical_depth_sweep(&g, dir, wall, &CpuRayonBackend).unwrap();
+    let [nx, ny, _] = g.dims();
+    for (c, (&a, &b)) in shaded.data().iter().zip(open.data()).enumerate() {
+        let index = Vec3::new(
+            (c % nx) as f32,
+            (c / nx % ny) as f32,
+            (c / (nx * ny)) as f32,
+        );
+        let solid = wall(g.origin() + (index + 0.5) * g.cell());
+        assert_eq!(a.to_bits(), (b + solid).min(100.0).to_bits(), "cell {c}");
+    }
+}
+
+#[test]
+fn a_sweep_has_the_same_bits_with_any_number_of_threads() {
+    let g = cloudlets();
+    let solid = |p: Vec3| if p.y < -1.2 { 0.25 } else { 0.0 };
+    let run = |threads: usize| {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            let mut hash = 0xcbf2_9ce4_8422_2325;
+            for dir in DIRECTIONS {
+                let depth = optical_depth_sweep(&g, dir, solid, &CpuRayonBackend).unwrap();
+                fnv(&mut hash, depth.data().iter().copied());
+            }
+            hash
+        })
+    };
+    let one = run(1);
+    assert_eq!(run(4), one);
+    assert_eq!(run(11), one);
+    // The same bits on every platform.
+    assert_eq!(one, 0xb6b3_3be1_cb93_cf2c, "{one:#x}");
+}
+
+#[test]
+fn a_sweep_rejects_what_the_integral_rejects() {
+    let g = uniform();
+    let run = |g: &DensityGrid, dir: Vec3, shadow: f32| {
+        optical_depth_sweep(g, dir, |_| shadow, &CpuRayonBackend).map(|d| d.data().to_vec())
+    };
+    for dir in [
+        Vec3::ZERO,
+        Vec3::splat(f32::NAN),
+        Vec3::splat(f32::INFINITY),
+    ] {
+        assert!(run(&g, dir, 0.0).is_err(), "{dir}");
+    }
+    for shadow in [-1.0, f32::NAN] {
+        assert!(run(&g, Vec3::Y, shadow).is_err(), "{shadow}");
+    }
+    for dir in [Vec3::splat(1e30), Vec3::splat(1e-40), -Vec3::splat(1e-40)] {
+        assert!(run(&g, dir, 0.0).is_ok(), "{dir}");
+    }
+    let full = grid(Vec3::ZERO, 1.0, [2, 2, 2], |_| f32::MAX);
+    assert!(run(&full, Vec3::ONE, 0.0)
+        .unwrap()
+        .iter()
+        .all(|&v| v == 100.0));
+    // The diagonal of this box is longer than f32 can say, but its edges are not.
+    let huge = DensityGrid::new(Vec3::ZERO, 1.5e38, [2; 3], vec![0.0; 8]).unwrap();
+    assert_eq!(
+        run(&huge, Vec3::ONE, 0.0),
+        Err("the path through the grid is too long for f32")
+    );
+    assert_eq!(run(&huge, Vec3::X, 0.0), Ok(vec![0.0; 8]));
 }
