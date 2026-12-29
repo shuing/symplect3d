@@ -2,28 +2,33 @@
 
 [English](README.md) | [日本語](README.ja.md) | 简体中文
 
-本目录收集了制作 symplect3d 示例时交给 AI 代理的请求文，以及供您自行尝试的模板。
+点击示例名称即可打开[全部 13 个复现用提示词](recipes.zh-CN.md)。它们是新写的。旁边一栏收录了留存的日文原始请求文，并标明删节处。
 
 仓库本身起点的需求文见[抽象版](origin/README.zh-CN.md)。它是简短改写版，并非原文。
 
 ## 画面与请求文对照
 
-| 画面 | 示例 | 原始请求文 | 模板 |
+| 画面 | 示例与复现用提示词 | 原始请求文 | 模板 |
 |---|---|---|---|
-| <img src="../docs/images/gallery/01-shoreline.jpg" width="240" alt="海浪边特写"> | 01 海浪边特写 | [水与冰](originals/water.md) | [模板（英文）](templates/shoreline.md) |
-| <img src="../docs/images/gallery/02-coast.jpg" width="240" alt="海岸"> | 02 海岸 | [水与冰](originals/water.md) | — |
-| <img src="../docs/images/gallery/03-tropical.jpg" width="240" alt="清澈的热带浅滩"> | 03 清澈的热带浅滩 | [水与冰](originals/water.md) | [模板（英文）](templates/clear-shallows.md) |
-| <img src="../docs/images/gallery/04-shampoo.jpg" width="240" alt="洗发水泡沫与水滴"> | 04 洗发水泡沫与水滴 | [运动](originals/motion.md) | [模板（英文）](templates/foam-and-drops.md) |
-| <img src="../docs/images/gallery/05-rocks.jpg" width="240" alt="滚落的岩石"> | 05 滚落的岩石 | [运动](originals/motion.md) | — |
-| <img src="../docs/images/gallery/06-avalanche.jpg" width="240" alt="雪崩"> | 06 雪崩 | [运动](originals/motion.md) | [模板（英文）](templates/avalanche.md) |
-| <img src="../docs/images/gallery/07-glacier.jpg" width="240" alt="冰川崩解"> | 07 冰川崩解 | [水与冰](originals/water.md) | [模板（英文）](templates/glacier-calving.md) |
-| <img src="../docs/images/gallery/08-cloth.jpg" width="240" alt="下落的布料"> | 08 下落的布料 | [求解器](originals/solvers.md) | [模板（英文）](templates/cloth.md) |
-| <img src="../docs/images/gallery/10-translucent.jpg" width="240" alt="皮肤与蜡的透光感"> | 10 皮肤与蜡的透光感 | [求解器](originals/solvers.md) | — |
-| <img src="../docs/images/gallery/11-waterfall.jpg" width="240" alt="瀑布"> | 11 瀑布 | [调查节选](originals/waterfall-survey.md) | — |
+| <img src="../docs/images/gallery/01-shoreline.jpg" width="240" alt="海浪边特写"> | [01 浪花涌上沙滩](recipes.zh-CN.md#01-浪花涌上沙滩) | [水与冰](originals/water.md) | [模板（英文）](templates/shoreline.md) |
+| <img src="../docs/images/gallery/02-coast.jpg" width="240" alt="海岸"> | [02 礁石海岸](recipes.zh-CN.md#02-礁石海岸) | [水与冰](originals/water.md) | — |
+| <img src="../docs/images/gallery/03-tropical.jpg" width="240" alt="清澈的热带浅滩"> | [03 热带浅滩与焦散](recipes.zh-CN.md#03-热带浅滩与焦散) | [水与冰](originals/water.md) | [模板（英文）](templates/clear-shallows.md) |
+| <img src="../docs/images/gallery/04-shampoo.jpg" width="240" alt="洗发水泡沫与水滴"> | [04 洗发水泡沫与水滴](recipes.zh-CN.md#04-洗发水泡沫与水滴) | [运动](originals/motion.md) | [模板（英文）](templates/foam-and-drops.md) |
+| <img src="../docs/images/gallery/05-rocks.jpg" width="240" alt="滚落的岩石"> | [05 滚落的岩石](recipes.zh-CN.md#05-滚落的岩石) | [运动](originals/motion.md) | — |
+| <img src="../docs/images/gallery/06-avalanche.jpg" width="240" alt="雪崩"> | [06 粉雪雪崩](recipes.zh-CN.md#06-粉雪雪崩) | [运动](originals/motion.md) | [模板（英文）](templates/avalanche.md) |
+| <img src="../docs/images/gallery/07-glacier.jpg" width="240" alt="冰川崩解"> | [07 冰川崩解](recipes.zh-CN.md#07-冰川崩解) | [水与冰](originals/water.md) | [模板（英文）](templates/glacier-calving.md) |
+| <img src="../docs/images/gallery/08-cloth.jpg" width="240" alt="下落的布料"> | [08 飘落的丝绸](recipes.zh-CN.md#08-飘落的丝绸) | [求解器](originals/solvers.md) | [模板（英文）](templates/cloth.md) |
+| — | [09 狂风中的落叶](recipes.zh-CN.md#09-狂风中的落叶) | [求解器](originals/solvers.md) | — |
+| <img src="../docs/images/gallery/10-translucent.jpg" width="240" alt="皮肤与蜡的透光感"> | [10 皮肤与蜡的透光感](recipes.zh-CN.md#10-皮肤与蜡的透光感) | [求解器](originals/solvers.md) | — |
+| <img src="../docs/images/gallery/11-waterfall.jpg" width="240" alt="瀑布"> | [11 庭园瀑布](recipes.zh-CN.md#11-庭园瀑布) | — | — |
 
-所有请求都同时适用[通用规则](originals/common-rules.md)。没有保留任何指定“瀑布”的请求文。它起源于[被忽视用途的调查](originals/waterfall-survey.md)，是在所有者就这类用途提问之后制作的。09（树叶）没有图片：4K 单帧需要 14.6 秒，视频预计约 73 分钟，因此未制作。
+**基于公开 Rust 示例的复现用提示词**　[水气球破裂](recipes.zh-CN.md#水气球破裂) · [庭园蛞蝓](recipes.zh-CN.md#庭园蛞蝓)
+
+所有请求都同时适用[通用规则](originals/common-rules.md)。没有保留任何指定“瀑布”的请求文。它起源于[被忽视用途的调查](originals/waterfall-survey.md)，是在所有者就这类用途提问之后制作的。09 只制作了静帧。4K 单帧耗时 14.6 秒，整部影片预计需要约 73 分钟，因此未制作视频。
 
 ## 使用方法
+
+使用复现用提示词时，复制文本框中的内容即可。如需包含准备命令的详细模板，请按以下步骤操作。
 
 1. 选择一个[模板](templates/)（提供[英文](templates/shoreline.md)和[日文](templates/shoreline.ja.md)版本）。
 2. 将分隔线以下的内容粘贴给您的 AI 代理，可自由修改尺寸、题材和上限。

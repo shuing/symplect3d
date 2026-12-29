@@ -2,28 +2,33 @@
 
 [English](README.md) | 日本語 | [简体中文](README.zh-CN.md)
 
-symplect3d の作例を作ったときに AI エージェントへ渡した依頼文と、同じようなことを試すための雛形を置いています。
+作例名から[全 13 作の再現用レシピ](recipes.ja.md)に移れます。いずれも新たに書いたものです。隣の列には、実在した依頼文のうち残っているものを、削除箇所を示して載せています。
 
 リポジトリそのものの出発点になった依頼文は、[抽象版](origin/README.ja.md)をご覧ください。原文ではなく、短く書き直したものです。
 
 ## 絵と依頼文の対応
 
-| 絵 | 作例 | 依頼文（原文） | 雛形 |
+| 絵 | 作例と再現用レシピ | 依頼文（原文） | 雛形 |
 |---|---|---|---|
-| <img src="../docs/images/gallery/01-shoreline.jpg" width="240" alt="波打ち際の接写"> | 01 波打ち際の接写 | [水と氷](originals/water.md) | [雛形](templates/shoreline.ja.md) |
-| <img src="../docs/images/gallery/02-coast.jpg" width="240" alt="海岸の世界"> | 02 海岸の世界 | [水と氷](originals/water.md) | — |
-| <img src="../docs/images/gallery/03-tropical.jpg" width="240" alt="透き通る南国の浅瀬"> | 03 透き通る南国の浅瀬 | [水と氷](originals/water.md) | [雛形](templates/clear-shallows.ja.md) |
-| <img src="../docs/images/gallery/04-shampoo.jpg" width="240" alt="シャンプーの泡としずく"> | 04 シャンプーの泡としずく | [動き](originals/motion.md) | [雛形](templates/foam-and-drops.ja.md) |
-| <img src="../docs/images/gallery/05-rocks.jpg" width="240" alt="転がる岩"> | 05 転がる岩 | [動き](originals/motion.md) | — |
-| <img src="../docs/images/gallery/06-avalanche.jpg" width="240" alt="雪崩"> | 06 雪崩 | [動き](originals/motion.md) | [雛形](templates/avalanche.ja.md) |
-| <img src="../docs/images/gallery/07-glacier.jpg" width="240" alt="氷河の崩落"> | 07 氷河の崩落 | [水と氷](originals/water.md) | [雛形](templates/glacier-calving.ja.md) |
-| <img src="../docs/images/gallery/08-cloth.jpg" width="240" alt="布の落下"> | 08 布の落下 | [ソルバー](originals/solvers.md) | [雛形](templates/cloth.ja.md) |
-| <img src="../docs/images/gallery/10-translucent.jpg" width="240" alt="肌と蝋の透け感"> | 10 肌と蝋の透け感 | [ソルバー](originals/solvers.md) | — |
-| <img src="../docs/images/gallery/11-waterfall.jpg" width="240" alt="滝"> | 11 滝 | [調査の抜粋](originals/waterfall-survey.md) | — |
+| <img src="../docs/images/gallery/01-shoreline.jpg" width="240" alt="波打ち際の接写"> | [01 波打ち際の接写](recipes.ja.md#01-波打ち際の接写) | [水と氷](originals/water.md) | [雛形](templates/shoreline.ja.md) |
+| <img src="../docs/images/gallery/02-coast.jpg" width="240" alt="海岸の世界"> | [02 岩礁の海](recipes.ja.md#02-岩礁の海) | [水と氷](originals/water.md) | — |
+| <img src="../docs/images/gallery/03-tropical.jpg" width="240" alt="透き通る南国の浅瀬"> | [03 南国の浅瀬とコースティクス](recipes.ja.md#03-南国の浅瀬とコースティクス) | [水と氷](originals/water.md) | [雛形](templates/clear-shallows.ja.md) |
+| <img src="../docs/images/gallery/04-shampoo.jpg" width="240" alt="シャンプーの泡としずく"> | [04 シャンプーの泡としずく](recipes.ja.md#04-シャンプーの泡としずく) | [動き](originals/motion.md) | [雛形](templates/foam-and-drops.ja.md) |
+| <img src="../docs/images/gallery/05-rocks.jpg" width="240" alt="転がる岩"> | [05 転がる岩](recipes.ja.md#05-転がる岩) | [動き](originals/motion.md) | — |
+| <img src="../docs/images/gallery/06-avalanche.jpg" width="240" alt="雪崩"> | [06 粉雪の雪崩](recipes.ja.md#06-粉雪の雪崩) | [動き](originals/motion.md) | [雛形](templates/avalanche.ja.md) |
+| <img src="../docs/images/gallery/07-glacier.jpg" width="240" alt="氷河の崩落"> | [07 氷河の崩落](recipes.ja.md#07-氷河の崩落) | [水と氷](originals/water.md) | [雛形](templates/glacier-calving.ja.md) |
+| <img src="../docs/images/gallery/08-cloth.jpg" width="240" alt="布の落下"> | [08 落ちる絹布](recipes.ja.md#08-落ちる絹布) | [ソルバー](originals/solvers.md) | [雛形](templates/cloth.ja.md) |
+| — | [09 強風に舞う落ち葉](recipes.ja.md#09-強風に舞う落ち葉) | [ソルバー](originals/solvers.md) | — |
+| <img src="../docs/images/gallery/10-translucent.jpg" width="240" alt="肌と蝋の透け感"> | [10 肌と蝋の透け感](recipes.ja.md#10-肌と蝋の透け感) | [ソルバー](originals/solvers.md) | — |
+| <img src="../docs/images/gallery/11-waterfall.jpg" width="240" alt="滝"> | [11 庭園の滝](recipes.ja.md#11-庭園の滝) | — | — |
 
-どの依頼にも[共通ルール](originals/common-rules.md)が適用されています。滝を指定した依頼文は残っていません。[見落とされた用途の調査](originals/waterfall-survey.md)が出発点で、そのような用途についてのオーナーの質問を受けて作られました。09（葉）の絵はありません。4K の1フレームに 14.6 秒かかり、動画は約73分になる見込みだったため、作りませんでした。
+**公開 Rust 作例からの再現用レシピ**　[水風船の破裂](recipes.ja.md#水風船の破裂) · [庭のナメクジ](recipes.ja.md#庭のナメクジ)
+
+どの依頼にも[共通ルール](originals/common-rules.md)が適用されています。滝を指定した依頼文は残っていません。[見落とされた用途の調査](originals/waterfall-survey.md)が出発点で、そのような用途についてのオーナーの質問を受けて作られました。09 は静止画のみです。4K の 1 フレームに 14.6 秒かかり、動画は約 73 分になる見込みだったため、制作を見送りました。
 
 ## 使い方
+
+再現用レシピは枠内の文章をコピーしてください。準備コマンド付きの詳しい雛形を使う場合は、次の手順で進めます。
 
 1. [雛形](templates/)を選びます（[日本語](templates/shoreline.ja.md)と[英語](templates/shoreline.md)があります）。
 2. 線より下を AI エージェントに渡します。大きさ、題材、上限は自由に変えてください。

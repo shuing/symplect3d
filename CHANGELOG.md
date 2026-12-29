@@ -4,6 +4,11 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+### Added
+
+- `Subsurface::shade_with_back_shadow` takes the sun visibility of the far side on its own, so a translucent body whose front is in shadow can still pass the light behind it. `shade` gives the same bits as before.
+- `Cloth::refined_mesh_with_weave` returns the mesh of `refined_mesh` with a `ClothWeave`: the place of every vertex on the flat sheet (`uvs`) and the direction of the warp yarns (`tangents`), for textures and anisotropic shading. It takes 20 bytes per vertex more. `refined_mesh` and `ClothMesh` are unchanged.
+
 ### Changed
 
 - Motion blur renders faster and gives the same bytes as before. With a shutter, each frame now gets full batches of one sample of up to 64 neighboring pixels, instead of every `samples`-th ray of 64, and no memory is allocated per batch. A `SceneFrame` still shades the samples of a pixel in order on one thread, but with a shutter it shades other pixels between them.

@@ -1144,6 +1144,8 @@ $`\mathbf p`$：像素中心。$`\mathbf X_{t'}`$：该像素当前显示的点�
 
 ## 6. AI 工作流与多智能体编排经验
 
+[13 个复现用提示词](../prompts/recipes.zh-CN.md)为每个镜头配有 Rust 示例和目视检查的关键时刻，例如水滴脱离的一帧。
+
 ### 6.1 分层多智能体编排
 
 由上层编排器（如 Grok Bot、Muse、Dot、Antigravity 或 MuseWonder）管理创意要求、输出路径、CPU 预算和验收标准。为 Codex 和 Claude Code 等编码智能体分配范围明确的实现与交叉评审任务。要求各方返回命令、帧号、报告和图像，便于其他评审者复现。

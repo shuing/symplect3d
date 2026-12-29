@@ -49,7 +49,7 @@ On the left is **Beauty**, the finished picture. On the right is **Clay**, the s
 
 Eight samples built on top of symplect3d. The engine drew the frames, found what is visible, wrote the files and checked them. Much of the look and motion of the materials was written for each sample, and **that code is not in this repository**.
 
-The [requests given to the AI agents](prompts/README.md) are published with all ten samples, with templates you can try yourself.
+Browse [ten stills and the surviving requests](prompts/README.md) or try [13 copy-ready prompt recipes](prompts/recipes.md), including bursting water balloons and a garden slug.
 
 ## How a picture comes together
 
