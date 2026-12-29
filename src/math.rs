@@ -7,6 +7,9 @@ use glam::{UVec4, Vec2, Vec3, Vec4, Vec4Swizzles};
 
 pub mod portable;
 
+pub(crate) use portable::simd::sin4;
+use portable::simd::{corners2x4, corners3x4};
+
 /// A 3D ray with origin and unit direction.
 #[derive(Debug, Clone, Copy)]
 pub struct Ray {
@@ -152,48 +155,8 @@ pub(crate) fn sin_cos(x: f64) -> (f64, f64) {
     (x * sin, cos)
 }
 
-/// [portable::sin] of four numbers in lanes, with the same bits.
-#[inline]
-pub(crate) fn sin4(x: Vec4) -> Vec4 {
-    use std::f64::consts::{FRAC_2_PI, FRAC_PI_2};
-    const LIMIT: Vec4 = Vec4::splat(120.0);
-    if !x.abs().cmplt(LIMIT).all() {
-        return sin4_large(x);
-    }
-    // The operations of portable::sin in the same order. Change both. Operators on DVec4
-    // compile to vector instructions, unlike closures over arrays of f64.
-    const ROUND: f64 = 6_755_399_441_055_744.0;
-    let shifted = x.as_dvec4() * FRAC_2_PI + ROUND;
-    let turns = shifted - ROUND;
-    let rest = x.as_dvec4() - turns * FRAC_PI_2;
-    let x2 = rest * rest;
-    let sin = {
-        let x3 = rest * x2;
-        let high = 0.008_332_178_146_138_854 + x2 * -0.000_195_172_989_813_857_25;
-        (rest + x3 * -0.166_666_549_437_010_84) + x3 * x2 * high
-    };
-    let cos = {
-        let x4 = x2 * x2;
-        let high = -0.001_388_676_379_437_604 + x2 * 2.439_045_070_356_454_2e-5;
-        let low = 1.0 + x2 * -0.499_999_997_251_082_24;
-        (low + x4 * 0.041_666_623_324_344_516) + x4 * x2 * high
-    };
-    // The low bits of the shifted numbers count quarter turns.
-    let turns = UVec4::from_array(shifted.to_array().map(|v| v.to_bits() as u32));
-    let lanes = |bits: UVec4| Vec4::from_array(bits.to_array().map(f32::from_bits));
-    let even = lanes((turns & 1_u32) << 30_u32).cmpeq(Vec4::ZERO);
-    let sign = lanes(((turns & 2_u32) << 30_u32) | 1.0_f32.to_bits());
-    let value = Vec4::select(even, sin.as_vec4(), cos.as_vec4()) * sign;
-    const TINY: Vec4 = Vec4::splat(1.0 / 4096.0);
-    Vec4::select(x.abs().cmplt(TINY), x, value)
-}
-
-#[cold]
-fn sin4_large(x: Vec4) -> Vec4 {
-    Vec4::from_array(x.to_array().map(portable::sin))
-}
-
 /// Deterministic 32-bit PCG-style hash for pixel/voxel seeding.
+// The hashes in portable::simd repeat this and the lattice values below. Change both.
 #[inline]
 pub const fn hash_u32(mut x: u32) -> u32 {
     x = x.wrapping_mul(747796405).wrapping_add(2891336453);
@@ -244,8 +207,8 @@ const fn corners2([ix, iy]: [i32; 2]) -> [f32; 4] {
 }
 
 /// Smooth 2D value noise in [0.0, 1.0].
-// Fbm2Memo::sample, LaneCells2::noise and Fbm2Table::noise repeat these operations in vector
-// lanes. Change all.
+// Fbm2Memo::sample, LaneCells2::noise, Fbm2Table::noise and simd::value_noise2x4 repeat these
+// operations in vector lanes. Change all.
 #[inline]
 pub fn value_noise2(p: Vec2) -> f32 {
     if !p.is_finite() {
@@ -286,8 +249,10 @@ fn split_cell3(p: Vec3) -> ([i32; 3], Vec3) {
 }
 
 /// Smooth 3D value noise in [0.0, 1.0].
-// LaneCells3::noise repeats these operations in vector lanes. Change both.
-#[inline]
+// LaneCells3::noise and simd::value_noise3x4 repeat these operations in vector lanes. Change
+// all.
+// Always inline: with the lanes as a second caller, a call in every octave slowed the medium.
+#[inline(always)]
 pub fn value_noise3(p: Vec3) -> f32 {
     if !p.is_finite() {
         return 0.0;
@@ -384,18 +349,13 @@ impl LaneCells2 {
     #[inline]
     fn at(cell: [Vec4; 2]) -> Self {
         let [x, y] = cell.map(|axis| axis.to_array().map(|v| v as i32));
-        // One corner of all four cells at a time, so that the compiler can hash them together.
-        let corner = |dx: i32, dy: i32| {
-            let hash = |i: usize| hash2(x[i].wrapping_add(dx), y[i].wrapping_add(dy));
-            Vec4::new(hash(0), hash(1), hash(2), hash(3))
-        };
         // Neighboring rays mostly share a cell.
         let [a, b, c, d] = if x == [x[0]; 4] && y == [y[0]; 4] {
             let [a, b, c, d] = corners2([x[0], y[0]]);
             let all = |v: f32| Vec4::new(v, v, v, v);
             [all(a), all(b), all(c), all(d)]
         } else {
-            [corner(0, 0), corner(1, 0), corner(0, 1), corner(1, 1)]
+            corners2x4([x, y].map(|axis| UVec4::from_array(axis.map(|v| v as u32))))
         };
         let (b, d) = (b - a, d - c);
         Self {
@@ -709,19 +669,8 @@ impl LaneCells3 {
     /// Hashes the corners of four cells.
     #[inline]
     fn at(cell: [Vec4; 3]) -> Self {
-        let [x, y, z] = cell.map(|axis| axis.to_array().map(|v| v as i32));
-        // One corner of all four cells at a time, so that the compiler can hash them together.
-        let corner = |dx: i32, dy: i32, dz: i32| {
-            let hash = |i: usize| {
-                let (x, y) = (x[i].wrapping_add(dx), y[i].wrapping_add(dy));
-                hash3(x, y, z[i].wrapping_add(dz))
-            };
-            Vec4::new(hash(0), hash(1), hash(2), hash(3))
-        };
-        let (a, b) = (corner(0, 0, 0), corner(1, 0, 0));
-        let (c, d) = (corner(0, 1, 0), corner(1, 1, 0));
-        let (e, f) = (corner(0, 0, 1), corner(1, 0, 1));
-        let (g, h) = (corner(0, 1, 1), corner(1, 1, 1));
+        let index = cell.map(|axis| UVec4::from_array(axis.to_array().map(|v| v as i32 as u32)));
+        let [a, b, c, d, e, f, g, h] = corners3x4(index);
         const LIMIT: Vec4 = Vec4::splat(WHOLE);
         Self {
             cell,

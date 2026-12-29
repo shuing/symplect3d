@@ -10,11 +10,11 @@ use std::convert::Infallible;
 use std::f64::consts::TAU;
 use std::io;
 
-use glam::Vec2;
+use glam::{DVec4, Vec2, Vec4};
 
 use crate::backend::{ComputeBackend, CpuRayonBackend};
 use crate::math::hash_u32;
-use crate::math::portable::{cos, exp_f64, exp_m1_f64, ln_f64, sin};
+use crate::math::portable::{cos, exp_f64, exp_m1_f64, ln_f64, simd::sin_cos4, sin};
 
 /// Gravity in m/s².
 const GRAVITY: f64 = 9.81;
@@ -380,30 +380,7 @@ impl Sea {
 impl Waves {
     fn at_time<B: ComputeBackend + ?Sized>(&self, backend: &B, t: f64) -> Tile {
         let n = self.n;
-        let spacing = TAU / f64::from(self.edge);
-        // Two real fields share one complex transform: the height with the slope along x,
-        // and the slope along z with the mixed derivative.
-        let mut height = vec![Vec2::ZERO; n * n];
-        let mut steep = vec![Vec2::ZERO; n * n];
-        let mut rows: Vec<_> = height.chunks_mut(n).zip(steep.chunks_mut(n)).collect();
-        let Ok(()) = backend.try_for_each_mut(&mut rows, |z, (height, steep)| {
-            let kz = (f64::from(signed(z, n).unwrap_or(0)) * spacing) as f32;
-            for x in 0..n {
-                let at = z * n + x;
-                let [along, against] = self.start[at];
-                if along == Vec2::ZERO && against == Vec2::ZERO {
-                    continue;
-                }
-                let turns = self.omega[at] * t / TAU;
-                let phase = ((turns - turns.round()) * TAU) as f32;
-                let (c, s) = (cos(phase), sin(phase));
-                let h = times(along, Vec2::new(c, -s)) + times(against, Vec2::new(c, s));
-                let kx = (f64::from(signed(x, n).unwrap_or(0)) * spacing) as f32;
-                height[x] = h * (1.0 - kx);
-                steep[x] = Vec2::new(-h.y, h.x) * (kz * (1.0 - kx));
-            }
-            Ok::<(), Infallible>(())
-        });
+        let [mut height, mut steep] = self.spectrum(backend, t);
         let mut scratch = vec![Vec2::ZERO; n * n];
         let twiddle = twiddles(n);
         fft2(backend, &twiddle, &mut height, &mut scratch);
@@ -418,12 +395,65 @@ impl Waves {
                 .collect(),
         }
     }
+
+    /// The Fourier transforms of the height and of the slope along z. Two real fields share
+    /// each: the height with the slope along x, and the slope along z with the mixed
+    /// derivative.
+    fn spectrum<B: ComputeBackend + ?Sized>(&self, backend: &B, t: f64) -> [Vec<Vec2>; 2] {
+        let n = self.n;
+        let spacing = TAU / f64::from(self.edge);
+        let wavenumber = |i| (f64::from(signed(i, n).unwrap_or(0)) * spacing) as f32;
+        let across: Vec<f32> = (0..n).map(|x| 1.0 - wavenumber(x)).collect();
+        let mut height = vec![Vec2::ZERO; n * n];
+        let mut steep = vec![Vec2::ZERO; n * n];
+        let mut rows: Vec<_> = height.chunks_mut(n).zip(steep.chunks_mut(n)).collect();
+        let Ok(()) = backend.try_for_each_mut(&mut rows, |z, (height, steep)| {
+            let kz = wavenumber(z);
+            // The edge is a power of two from 4, so four lanes at a time leave no rest.
+            for x in (0..n).step_by(4) {
+                let at = z * n + x;
+                let start = &self.start[at..at + 4];
+                let part =
+                    |f: fn(&[Vec2; 2]) -> f32| Vec4::from_array([0, 1, 2, 3].map(|i| f(&start[i])));
+                let along = [part(|w| w[0].x), part(|w| w[0].y)];
+                let against = [part(|w| w[1].x), part(|w| w[1].y)];
+                let zero = |[x, y]: [Vec4; 2]| x.cmpeq(Vec4::ZERO) & y.cmpeq(Vec4::ZERO);
+                let still = zero(along) & zero(against);
+                if still.all() {
+                    continue;
+                }
+                let turns = DVec4::from_slice(&self.omega[at..at + 4]) * t / TAU;
+                let phase = ((turns - turns.round()) * TAU).as_vec4();
+                let (s, c) = sin_cos4(phase);
+                let (a, b) = (times4(along, [c, -s]), times4(against, [c, s]));
+                let h = [a[0] + b[0], a[1] + b[1]];
+                let across = Vec4::from_slice(&across[x..x + 4]);
+                let store = |to: &mut [Vec2], re: Vec4, im: Vec4| {
+                    // Lanes without a wave keep their positive zeros.
+                    let [re, im] = [re, im].map(|v| Vec4::select(still, Vec4::ZERO, v).to_array());
+                    for (i, to) in to[x..x + 4].iter_mut().enumerate() {
+                        *to = Vec2::new(re[i], im[i]);
+                    }
+                };
+                store(height, h[0] * across, h[1] * across);
+                store(steep, -h[1] * (kz * across), h[0] * (kz * across));
+            }
+            Ok::<(), Infallible>(())
+        });
+        [height, steep]
+    }
 }
 
 /// Product of complex numbers.
 #[inline]
 fn times(a: Vec2, b: Vec2) -> Vec2 {
     Vec2::new(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x)
+}
+
+/// [times] in four lanes. Real parts come first.
+#[inline]
+fn times4(a: [Vec4; 2], b: [Vec4; 2]) -> [Vec4; 2] {
+    [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]]
 }
 
 /// `exp(2 pi i j / n)` for `j` below `n / 2`.
@@ -594,6 +624,66 @@ impl SeaFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Runs `f` on pools of 1, 4 and 11 threads.
+    fn on_pools(f: impl Fn() + Sync) {
+        for threads in [1, 4, 11] {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads);
+            pool.build().unwrap().install(&f);
+        }
+    }
+
+    #[test]
+    fn spectrum_lanes_have_the_bits_of_single_waves() {
+        let band = WaveBand {
+            wavelength: 3.0,
+            rms: 0.1,
+            width: 0.4,
+            direction: Vec2::new(-0.35, -1.0),
+            spread: 3.0,
+        };
+        let tiles = [(64, 40.0), (128, 9.0), (4, 1.0)];
+        let tiles = tiles.map(|(texels, edge)| SeaTile { texels, edge });
+        let mut sea = Sea::new(&tiles, &[band], 2.0, 7).unwrap();
+        // Waves that stand still next to moving ones, also with negative zeros.
+        for (i, start) in sea.tiles[1].start.iter_mut().enumerate() {
+            if i % 5 == 0 {
+                *start = [Vec2::ZERO, Vec2::new(-0.0, 0.0)];
+            } else if i % 7 == 0 {
+                start[i % 2] = Vec2::ZERO;
+            }
+        }
+        let bits = |v: &[Vec2]| -> Vec<[u32; 2]> {
+            v.iter().map(|v| v.to_array().map(f32::to_bits)).collect()
+        };
+        for waves in &sea.tiles {
+            for t in [0.0, 0.1, 2.5, -7.25, 16_383.97, 1e12, f64::from(f32::MAX)] {
+                let n = waves.n;
+                let spacing = TAU / f64::from(waves.edge);
+                let wavenumber = |i| (f64::from(signed(i, n).unwrap_or(0)) * spacing) as f32;
+                let mut height = vec![Vec2::ZERO; n * n];
+                let mut steep = vec![Vec2::ZERO; n * n];
+                for at in 0..n * n {
+                    let [along, against] = waves.start[at];
+                    if along == Vec2::ZERO && against == Vec2::ZERO {
+                        continue;
+                    }
+                    let turns = waves.omega[at] * t / TAU;
+                    let phase = ((turns - turns.round()) * TAU) as f32;
+                    let (c, s) = (cos(phase), sin(phase));
+                    let h = times(along, Vec2::new(c, -s)) + times(against, Vec2::new(c, s));
+                    let (kx, kz) = (wavenumber(at % n), wavenumber(at / n));
+                    height[at] = h * (1.0 - kx);
+                    steep[at] = Vec2::new(-h.y, h.x) * (kz * (1.0 - kx));
+                }
+                on_pools(|| {
+                    let lanes = waves.spectrum(&CpuRayonBackend, t);
+                    assert!(bits(&lanes[0]) == bits(&height), "height, n = {n}, t = {t}");
+                    assert!(bits(&lanes[1]) == bits(&steep), "slope, n = {n}, t = {t}");
+                });
+            }
+        }
+    }
 
     #[test]
     fn the_fft_matches_the_direct_sum() {

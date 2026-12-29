@@ -7,8 +7,9 @@
 //! simulation or a sound. `clippy.toml` rejects the methods of the standard library.
 //!
 //! [sin], [cos], [exp] and [powf] evaluate the polynomials of the Arm Optimized Routines
-//! in `f64`, as glibc does since release 2.28. NaN results always have the bits of
-//! [f32::NAN].
+//! in `f64`, as glibc does since release 2.28. [ln] uses the logarithm of [powf]. NaN
+//! results always have the bits of [f32::NAN]. [simd] has the same functions for four
+//! numbers at once.
 //!
 //! ```
 //! use symplect3d::math::portable::{cos, exp, powf, sin};
@@ -184,6 +185,13 @@ const EXP2_TERMS: [f64; 3] = [
     0.693_147_180_691_620_3,
 ];
 
+/// [EXP2_TERMS] for a remainder in units of 1/32.
+const EXP_TERMS: [f64; 3] = [
+    EXP2_TERMS[0] / 32768.0,
+    EXP2_TERMS[1] / 1024.0,
+    EXP2_TERMS[2] / 32.0,
+];
+
 /// 2^(k/32) times a power of two or of `e` near 1, given by the polynomial
 /// `1 + c r + b r^2 + a r^3` in the remainder `r`.
 #[inline]
@@ -195,16 +203,11 @@ fn exp2_split(k: u64, r: f64, [a, b, c]: [f64; 3]) -> f64 {
 /// `e` to the power of `x`, within 0.51 ULP.
 #[inline]
 pub fn exp(x: f32) -> f32 {
-    const TERMS: [f64; 3] = [
-        EXP2_TERMS[0] / 32768.0,
-        EXP2_TERMS[1] / 1024.0,
-        EXP2_TERMS[2] / 32.0,
-    ];
     // Beyond this range every result is 0 or infinite in f32.
     if x.abs() < 150.0 {
         let z = 32.0 * LOG2_E * f64::from(x);
         let k = z + ROUND;
-        return exp2_split(k.to_bits(), z - (k - ROUND), TERMS) as f32;
+        return exp2_split(k.to_bits(), z - (k - ROUND), EXP_TERMS) as f32;
     }
     if x.is_nan() {
         f32::NAN
@@ -248,6 +251,36 @@ fn log2(bits: u32) -> f64 {
     let mid = 0.480_898_481_472_577 * r + -0.721_347_467_500_629_1;
     let low = 1.442_695_040_877_434_2 * r + (log + f64::from(exponent as i32 >> 23));
     high * (r2 * r2) + (mid * r2 + low)
+}
+
+/// Natural logarithm of `x`, within 0.6 ULP. It is NaN below zero and minus infinity at
+/// either zero.
+#[inline]
+pub fn ln(x: f32) -> f32 {
+    if (f32::MIN_POSITIVE..f32::INFINITY).contains(&x) {
+        return (log2(x.to_bits()) * LN_2) as f32;
+    }
+    ln_special(x)
+}
+
+/// Numbers that are not positive normal ones.
+#[cold]
+fn ln_special(x: f32) -> f32 {
+    if x == 0.0 {
+        f32::NEG_INFINITY
+    } else if x.is_nan() || x < 0.0 {
+        f32::NAN
+    } else if x == f32::INFINITY {
+        x
+    } else {
+        (log2(normalized(x)) * LN_2) as f32
+    }
+}
+
+/// The bits of a positive subnormal number for [log2].
+#[inline]
+fn normalized(x: f32) -> u32 {
+    (x * 8_388_608.0).to_bits().wrapping_sub(23 << 23)
 }
 
 /// `x` to the power of `y`, within 0.83 ULP. Special cases follow IEEE 754, so
@@ -305,8 +338,7 @@ fn powf_special(x: f32, y: f32) -> f32 {
     } else if x < 0.0 && !whole {
         return f32::NAN;
     } else if magnitude < f32::MIN_POSITIVE {
-        let normal = (magnitude * 8_388_608.0).to_bits();
-        exp2(f64::from(y) * log2(normal.wrapping_sub(23 << 23)))
+        exp2(f64::from(y) * log2(normalized(magnitude)))
     } else {
         exp2(f64::from(y) * log2(magnitude.to_bits()))
     };
@@ -373,18 +405,359 @@ pub(crate) fn log10_f64(x: f64) -> f64 {
     ln_f64(x) / LN_10
 }
 
+/// The functions of [portable](self) and the noise of [math](super) for four numbers at once.
+///
+/// Every lane has the bits that the scalar function returns for it, on every platform and for
+/// every input, including signed zeros, subnormal numbers, infinities and NaN. The lanes do not
+/// affect each other, but one lane outside the usual range sends all four through the scalar
+/// function, which costs time. The functions use neither `unsafe` nor fused operations.
+///
+/// ```
+/// use symplect3d::glam::Vec4;
+/// use symplect3d::math::portable::{exp, simd::exp4};
+///
+/// let x = [-1.5, 0.0, 2.25, f32::INFINITY];
+/// assert_eq!(exp4(Vec4::from_array(x)).to_array(), x.map(exp));
+/// ```
+// Operators on UVec4 and DVec4 compile to vector instructions, unlike closures over arrays.
+// Scalar code repeats here operation by operation. Change both.
+pub mod simd {
+    use glam::{DVec4, UVec4, Vec2, Vec3, Vec4};
+
+    use super::*;
+    use crate::math::{fbm, rotate_octave2, shift_octave3, value_noise2, value_noise3};
+
+    #[inline]
+    fn to_bits(x: Vec4) -> UVec4 {
+        UVec4::from_array(x.to_array().map(f32::to_bits))
+    }
+
+    #[inline]
+    fn from_bits(bits: UVec4) -> Vec4 {
+        Vec4::from_array(bits.to_array().map(f32::from_bits))
+    }
+
+    /// Calls a scalar function for each lane.
+    #[cold]
+    fn each(x: Vec4, f: impl Fn(f32) -> f32) -> Vec4 {
+        Vec4::from_array(x.to_array().map(f))
+    }
+
+    /// Whether [quadrant] accepts every lane.
+    #[inline]
+    fn small_angles(x: Vec4) -> bool {
+        const LIMIT: Vec4 = Vec4::splat(120.0);
+        x.abs().cmplt(LIMIT).all()
+    }
+
+    /// Quarter turns in the low bits, and sine and cosine of what remains of `x`, from
+    /// [quadrant] and [sine].
+    #[inline]
+    fn reduced_sin_cos(x: Vec4) -> (UVec4, Vec4, Vec4) {
+        let x = x.as_dvec4();
+        let shifted = x * FRAC_2_PI + ROUND;
+        let turns = shifted - ROUND;
+        let rest = x - turns * FRAC_PI_2;
+        let x2 = rest * rest;
+        let sin = {
+            let x3 = rest * x2;
+            let high = 0.008_332_178_146_138_854 + x2 * -0.000_195_172_989_813_857_25;
+            (rest + x3 * -0.166_666_549_437_010_84) + x3 * x2 * high
+        };
+        let cos = {
+            let x4 = x2 * x2;
+            let high = -0.001_388_676_379_437_604 + x2 * 2.439_045_070_356_454_2e-5;
+            let low = 1.0 + x2 * -0.499_999_997_251_082_24;
+            (low + x4 * 0.041_666_623_324_344_516) + x4 * x2 * high
+        };
+        let turns = UVec4::from_array(shifted.to_array().map(|v| v.to_bits() as u32));
+        (turns, sin.as_vec4(), cos.as_vec4())
+    }
+
+    /// The end of [sine]: `even` after an even number of quarter turns and `odd` after an odd
+    /// one, negated in the second half of a turn.
+    #[inline]
+    fn turned(turns: UVec4, even: Vec4, odd: Vec4) -> Vec4 {
+        let first = from_bits((turns & 1_u32) << 30_u32).cmpeq(Vec4::ZERO);
+        let sign = from_bits(((turns & 2_u32) << 30_u32) | 1.0_f32.to_bits());
+        Vec4::select(first, even, odd) * sign
+    }
+
+    /// The sine from [reduced_sin_cos], but tiny angles are their own sine.
+    #[inline]
+    fn turned_sin(x: Vec4, turns: UVec4, sin: Vec4, cos: Vec4) -> Vec4 {
+        const TINY: Vec4 = Vec4::splat(1.0 / 4096.0);
+        Vec4::select(x.abs().cmplt(TINY), x, turned(turns, sin, cos))
+    }
+
+    /// [sin] in four lanes.
+    #[inline]
+    pub fn sin4(x: Vec4) -> Vec4 {
+        if !small_angles(x) {
+            return each(x, sin);
+        }
+        let (turns, sin, cos) = reduced_sin_cos(x);
+        turned_sin(x, turns, sin, cos)
+    }
+
+    /// [cos] in four lanes.
+    #[inline]
+    pub fn cos4(x: Vec4) -> Vec4 {
+        if !small_angles(x) {
+            return each(x, cos);
+        }
+        let (turns, sin, cos) = reduced_sin_cos(x);
+        turned(turns.wrapping_add(UVec4::ONE), sin, cos)
+    }
+
+    /// [sin4] and [cos4] of the same angles, for little more than the cost of one.
+    #[inline]
+    pub fn sin_cos4(x: Vec4) -> (Vec4, Vec4) {
+        if !small_angles(x) {
+            return (each(x, sin), each(x, cos));
+        }
+        let (turns, sin, cos) = reduced_sin_cos(x);
+        (
+            turned_sin(x, turns, sin, cos),
+            turned(turns.wrapping_add(UVec4::ONE), sin, cos),
+        )
+    }
+
+    /// [exp2_split] with `k` in the low bits of `shifted`.
+    #[inline]
+    pub(super) fn exp2_split4(shifted: DVec4, r: DVec4, [a, b, c]: [f64; 3]) -> DVec4 {
+        let scale = |k: u64| f64::from_bits(EXP2[(k % 32) as usize].wrapping_add(k << 47));
+        let scale = DVec4::from_array(shifted.to_array().map(|k| scale(k.to_bits())));
+        ((a * r + b) * (r * r) + (c * r + 1.0)) * scale
+    }
+
+    /// [exp] in four lanes.
+    #[inline]
+    pub fn exp4(x: Vec4) -> Vec4 {
+        const LIMIT: Vec4 = Vec4::splat(150.0);
+        if !x.abs().cmplt(LIMIT).all() {
+            return each(x, exp);
+        }
+        let z = 32.0 * LOG2_E * x.as_dvec4();
+        let k = z + ROUND;
+        exp2_split4(k, z - (k - ROUND), EXP_TERMS).as_vec4()
+    }
+
+    /// Whether every lane is a positive normal number.
+    #[inline]
+    fn positive_normal(x: Vec4) -> bool {
+        const LEAST: Vec4 = Vec4::splat(f32::MIN_POSITIVE);
+        (x.cmpge(LEAST) & x.cmplt(Vec4::INFINITY)).all()
+    }
+
+    /// [log2] of positive normal numbers.
+    #[inline]
+    pub(super) fn log2x4(x: Vec4) -> DVec4 {
+        let bits = to_bits(x);
+        let offset = bits.wrapping_sub(UVec4::splat(0x3f33_0000));
+        let exponent = offset & 0xff80_0000_u32;
+        let [p, q, r, s] = ((offset >> 19_u32) & 15_u32)
+            .to_array()
+            .map(|i| LOG2[i as usize % 16]);
+        let inverse = DVec4::new(p.0, q.0, r.0, s.0);
+        let log = DVec4::new(p.1, q.1, r.1, s.1);
+        let r = from_bits(bits.wrapping_sub(exponent)).as_dvec4() * inverse - 1.0;
+        let r2 = r * r;
+        let high = 0.288_457_581_109_214 * r + -0.360_926_062_297_131_64;
+        let mid = 0.480_898_481_472_577 * r + -0.721_347_467_500_629_1;
+        let whole = (exponent.as_ivec4() >> 23_i32).as_dvec4();
+        let low = 1.442_695_040_877_434_2 * r + (log + whole);
+        high * (r2 * r2) + (mid * r2 + low)
+    }
+
+    /// [ln] in four lanes.
+    #[inline]
+    pub fn ln4(x: Vec4) -> Vec4 {
+        if !positive_normal(x) {
+            return each(x, ln);
+        }
+        (log2x4(x) * LN_2).as_vec4()
+    }
+
+    /// [powf] in four lanes.
+    #[inline]
+    pub fn powf4(x: Vec4, y: Vec4) -> Vec4 {
+        if positive_normal(x) && y.is_finite() {
+            let power = y.as_dvec4() * log2x4(x);
+            // Elsewhere exp2 returns zero or infinity.
+            if (power.cmplt(DVec4::splat(128.0)) & power.cmpgt(DVec4::splat(-150.0))).all() {
+                let k = power + ROUND / 32.0;
+                return exp2_split4(k, power - (k - ROUND / 32.0), EXP2_TERMS).as_vec4();
+            }
+        }
+        powf_each(x, y)
+    }
+
+    #[cold]
+    fn powf_each(x: Vec4, y: Vec4) -> Vec4 {
+        let (x, y) = (x.to_array(), y.to_array());
+        Vec4::from_array(std::array::from_fn(|i| powf(x[i], y[i])))
+    }
+
+    /// Factors of the coordinates in [hash2](crate::math::hash2) and
+    /// [hash3](crate::math::hash3).
+    const PRIMES: [u32; 3] = [374_761_393, 668_265_263, 2_147_483_647];
+
+    #[inline]
+    fn hash_lanes(x: UVec4) -> UVec4 {
+        let x = x
+            .wrapping_mul(UVec4::splat(747_796_405))
+            .wrapping_add(UVec4::splat(2_891_336_453));
+        let shift = (x >> 28_u32).wrapping_add(UVec4::splat(4));
+        let word = ((x >> shift) ^ x).wrapping_mul(UVec4::splat(277_803_737));
+        (word >> 22_u32) ^ word
+    }
+
+    /// [hash_u32](crate::math::hash_u32) in four lanes.
+    #[inline]
+    pub fn hash_u32x4(x: [u32; 4]) -> [u32; 4] {
+        hash_lanes(UVec4::from_array(x)).to_array()
+    }
+
+    /// The end of [hash2](crate::math::hash2) and [hash3](crate::math::hash3).
+    #[inline]
+    fn unit(x: UVec4) -> Vec4 {
+        // Below 2^24 both the conversion and the product are exact.
+        (hash_lanes(x) & 0x00ff_ffff_u32).as_ivec4().as_vec4() * (1.0 / 16_777_216.0)
+    }
+
+    /// The products of [PRIMES] with the coordinates of the low and the high sides of cells.
+    #[inline]
+    fn sides<const N: usize>(cell: [UVec4; N]) -> [[UVec4; 2]; N] {
+        std::array::from_fn(|axis| {
+            let prime = UVec4::splat(PRIMES[axis]);
+            let low = cell[axis].wrapping_mul(prime);
+            [low, low.wrapping_add(prime)]
+        })
+    }
+
+    /// Lattice values at the corners of four 2D cells, in x-first order.
+    #[inline]
+    pub(crate) fn corners2x4(cell: [UVec4; 2]) -> [Vec4; 4] {
+        let [[ix, jx], [iy, jy]] = sides(cell);
+        [unit(ix ^ iy), unit(jx ^ iy), unit(ix ^ jy), unit(jx ^ jy)]
+    }
+
+    /// Lattice values at the corners of four 3D cells, in x-first order.
+    #[inline]
+    pub(crate) fn corners3x4(cell: [UVec4; 3]) -> [Vec4; 8] {
+        let [[ix, jx], [iy, jy], [iz, jz]] = sides(cell);
+        let [a, b, c, d] = [iy ^ iz, jy ^ iz, iy ^ jz, jy ^ jz];
+        [
+            unit(ix ^ a),
+            unit(jx ^ a),
+            unit(ix ^ b),
+            unit(jx ^ b),
+            unit(ix ^ c),
+            unit(jx ^ c),
+            unit(ix ^ d),
+            unit(jx ^ d),
+        ]
+    }
+
+    /// Whether [split_cells] accepts every coordinate.
+    #[inline]
+    fn near_origin<const N: usize>(p: [Vec4; N]) -> bool {
+        const LIMIT: Vec4 = Vec4::splat(4_194_304.0);
+        let mut near = Vec4::ZERO.cmplt(LIMIT);
+        for axis in p {
+            near &= axis.abs().cmplt(LIMIT);
+        }
+        near.all()
+    }
+
+    /// The lattice cells of coordinates below 2^22 in magnitude and the smoothed offsets
+    /// inside.
+    #[inline]
+    fn split_cells(x: Vec4) -> (UVec4, Vec4) {
+        // Between 2^23 and 2^24 an f32 holds an integer in its low bits.
+        const BIAS: f32 = 12_582_912.0;
+        let cell = x.floor();
+        let f = x - cell;
+        let index = to_bits(cell + BIAS).wrapping_sub(UVec4::splat(BIAS.to_bits()));
+        (index, f * f * (3.0 - 2.0 * f))
+    }
+
+    #[inline]
+    fn lerp(a: Vec4, b: Vec4, t: Vec4) -> Vec4 {
+        a + (b - a) * t
+    }
+
+    /// [value_noise2] at four points, given by their X and Y coordinates.
+    #[inline]
+    pub fn value_noise2x4(x: Vec4, y: Vec4) -> Vec4 {
+        if !near_origin([x, y]) {
+            return value_noise2_each(x, y);
+        }
+        let [(ix, ux), (iy, uy)] = [x, y].map(split_cells);
+        let [a, b, c, d] = corners2x4([ix, iy]);
+        lerp(lerp(a, b, ux), lerp(c, d, ux), uy)
+    }
+
+    #[cold]
+    fn value_noise2_each(x: Vec4, y: Vec4) -> Vec4 {
+        let (x, y) = (x.to_array(), y.to_array());
+        Vec4::from_array(std::array::from_fn(|i| value_noise2(Vec2::new(x[i], y[i]))))
+    }
+
+    /// [value_noise3] at four points, given by their X, Y and Z coordinates.
+    #[inline]
+    pub fn value_noise3x4(x: Vec4, y: Vec4, z: Vec4) -> Vec4 {
+        if !near_origin([x, y, z]) {
+            return value_noise3_each(x, y, z);
+        }
+        let [(ix, ux), (iy, uy), (iz, uz)] = [x, y, z].map(split_cells);
+        let [a, b, c, d, e, f, g, h] = corners3x4([ix, iy, iz]);
+        let near = lerp(lerp(a, b, ux), lerp(c, d, ux), uy);
+        let far = lerp(lerp(e, f, ux), lerp(g, h, ux), uy);
+        lerp(near, far, uz)
+    }
+
+    #[cold]
+    fn value_noise3_each(x: Vec4, y: Vec4, z: Vec4) -> Vec4 {
+        let (x, y, z) = (x.to_array(), y.to_array(), z.to_array());
+        let noise = |i| value_noise3(Vec3::new(x[i], y[i], z[i]));
+        Vec4::from_array(std::array::from_fn(noise))
+    }
+
+    /// [fbm2](crate::math::fbm2) at four points, given by their X and Y coordinates. They may
+    /// lie anywhere, because no lattice cell is kept for the next call.
+    #[inline]
+    pub fn fbm2x4(x: Vec4, y: Vec4, octaves: u32) -> Vec4 {
+        let noise = |_, &[x, y]: &[Vec4; 2]| value_noise2x4(x, y);
+        fbm([x, y], octaves as usize, noise, rotate_octave2)
+    }
+
+    /// [fbm3](crate::math::fbm3) at four points, given by their X, Y and Z coordinates. They
+    /// may lie anywhere, because no lattice cell is kept for the next call.
+    #[inline]
+    pub fn fbm3x4(x: Vec4, y: Vec4, z: Vec4, octaves: u32) -> Vec4 {
+        let noise = |_, &[x, y, z]: &[Vec4; 3]| value_noise3x4(x, y, z);
+        fbm([x, y, z], octaves as usize, noise, shift_octave3)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use glam::{DVec4, Vec4};
+
+    use super::simd::*;
     use super::*;
 
     /// Name, function, reference and largest error in ULP.
     type Unary = (&'static str, fn(f32) -> f32, fn(f64) -> f64, f64);
 
-    const UNARY: [Unary; 4] = [
+    const UNARY: [Unary; 5] = [
         ("sin", sin, f64::sin, 0.57),
         ("cos", cos, f64::cos, 0.57),
         ("tan", tan, f64::tan, 0.52),
         ("exp", exp, f64::exp, 0.51),
+        ("ln", ln, f64::ln, 0.6),
     ];
 
     /// Every 65,537th bit pattern, so all exponents, both signs, infinities and NaN occur.
@@ -418,7 +791,7 @@ mod tests {
                 (hash ^ u64::from(value.to_bits())).wrapping_mul(0x0100_0000_01b3)
             })
         };
-        let [sine, cosine, tangent, power_of_e] =
+        let [sine, cosine, tangent, power_of_e, logarithm] =
             UNARY.map(|(_, f, ..)| checksum(&mut sweep().map(f)));
         let power = checksum(&mut pairs().map(|(x, y)| powf(x, y)));
         // Kernels round the f64 results to f32, but their last bits must agree as well.
@@ -433,7 +806,7 @@ mod tests {
             ]
             .map(|value| f32::from_bits(value.to_bits() as u32))
         }));
-        let sums = [sine, cosine, tangent, power_of_e, power, wide];
+        let sums = [sine, cosine, tangent, power_of_e, power, wide, logarithm];
         let expected = [
             0xda06_65bd_831a_5548,
             0xff86_097f_3a12_5874,
@@ -441,6 +814,7 @@ mod tests {
             0xb7b7_653c_7508_e5fc,
             0xc5ec_9bed_42b5_faf4,
             0x864d_e1fb_d4f5_14f4,
+            0x8892_b8ba_72ff_b8b6,
         ];
         assert_eq!(sums, expected, "{sums:#x?}");
     }
@@ -517,6 +891,7 @@ mod tests {
                 ("sin", sin(x), wide.sin()),
                 ("cos", cos(x), wide.cos()),
                 ("exp", exp(x), wide.exp()),
+                ("ln", ln(x), wide.ln()),
             ] {
                 assert!(agree(ours, std), "{name}({x:e}) = {ours:e}, not {std:e}");
             }
@@ -535,5 +910,239 @@ mod tests {
         assert_eq!(exp_m1_f64(f64::NEG_INFINITY), -1.0);
         assert!(exp_f64(f64::NAN).is_nan() && exp_m1_f64(f64::NAN).is_nan());
         assert_eq!(exp_m1_f64(-0.0).to_bits(), (-0.0_f64).to_bits());
+    }
+
+    #[track_caller]
+    fn same_bits(name: &str, input: &[[f32; 4]], lanes: Vec4, single: [f32; 4]) {
+        let lanes = lanes.to_array();
+        assert!(
+            lanes.map(f32::to_bits) == single.map(f32::to_bits),
+            "{name}{input:?} = {lanes:?}, not {single:?}"
+        );
+    }
+
+    /// Compares every function of one number in lanes with the scalar one.
+    fn check_unary(x: [f32; 4]) {
+        let lanes = Vec4::from_array(x);
+        let (sines, cosines) = (x.map(sin), x.map(cos));
+        same_bits("sin4", &[x], sin4(lanes), sines);
+        same_bits("cos4", &[x], cos4(lanes), cosines);
+        let both = sin_cos4(lanes);
+        same_bits("sin_cos4", &[x], both.0, sines);
+        same_bits("sin_cos4", &[x], both.1, cosines);
+        same_bits("exp4", &[x], exp4(lanes), x.map(exp));
+        same_bits("ln4", &[x], ln4(lanes), x.map(ln));
+    }
+
+    fn check_powf(x: [f32; 4], y: [f32; 4]) {
+        let single = std::array::from_fn(|i| powf(x[i], y[i]));
+        let lanes = powf4(Vec4::from_array(x), Vec4::from_array(y));
+        same_bits("powf4", &[x, y], lanes, single);
+    }
+
+    /// Four random words for each `i`.
+    fn words(i: u32) -> [u32; 4] {
+        hash_u32x4([i, !i, i ^ 0x5bd1_e995, i.wrapping_mul(9)])
+    }
+
+    /// Four random numbers from `low` to `high`.
+    fn uniform(i: u32, low: f32, high: f32) -> [f32; 4] {
+        words(i).map(|w| low + (high - low) * (w as f32 / 2.0_f32.powi(32)))
+    }
+
+    /// Numbers at which some function changes its path, with their neighbors and negatives.
+    fn edges() -> Vec<f32> {
+        let mut edges = vec![
+            1.0 / 4096.0,
+            0.5,
+            std::f32::consts::FRAC_PI_4,
+            1.0,
+            2.0,
+            88.72284,
+            103.97208,
+            // The path of the sine for small numbers would round these the other way.
+            120.0,
+            128.8053,
+            226.32365,
+            235.6221,
+            150.0,
+            1e10,
+            f32::MIN_POSITIVE,
+            f32::MIN_POSITIVE / 2.0,
+            f32::MAX,
+        ];
+        let bits: Vec<u32> = edges.iter().map(|x| x.to_bits()).collect();
+        edges.extend(bits.iter().flat_map(|b| [b - 1, b + 1]).map(f32::from_bits));
+        // Where the logarithm changes its interval.
+        edges.extend((0..=16).map(|i| f32::from_bits(0x3f33_0000 + (i << 19))));
+        edges.extend([0.0, f32::from_bits(1), f32::INFINITY, f32::NAN]);
+        edges.push(f32::from_bits(0x7fa0_0001));
+        let negative: Vec<f32> = edges.iter().map(|x| -x).collect();
+        edges.extend(negative);
+        edges
+    }
+
+    #[test]
+    fn lanes_have_the_bits_of_the_scalar_functions() {
+        // All signs and exponents. The lanes share an exponent, so that every one of them
+        // reaches the vector path where there is one. Two million numbers.
+        for (i, bits) in (0..=u32::MAX).step_by(8_191).enumerate() {
+            let [a, b, c, _] = words(i as u32).map(|w| w & 0x007f_ffff);
+            let sign = if i % 2 == 0 { 0 } else { 1 << 31 };
+            check_unary([bits, bits ^ a ^ sign, bits ^ b, bits ^ c ^ sign].map(f32::from_bits));
+            check_unary([bits ^ a, bits ^ b, bits ^ c, bits].map(f32::from_bits));
+        }
+        // The usual ranges in more detail, and unrelated bits in every lane.
+        for i in 0..250_000 {
+            check_unary(uniform(i, -125.0, 125.0));
+            check_unary(uniform(i, 0.0, 4.0));
+            check_unary(words(i).map(f32::from_bits));
+        }
+        for x in edges() {
+            for lane in 0..4 {
+                let mut lanes = [0.3, 2.0, 4.0, 119.9];
+                lanes[lane] = x;
+                check_unary(lanes);
+                check_unary(lanes.map(|x| -x));
+            }
+            check_unary([x; 4]);
+        }
+    }
+
+    #[test]
+    fn power_lanes_have_the_bits_of_the_scalar_power() {
+        for i in 0..500_000 {
+            // Most results are finite, and most groups stay on the vector path.
+            let x = words(i).map(|w| f32::from_bits(0x3c00_0000 + (w >> 5)));
+            check_powf(x, uniform(!i, -14.0, 14.0));
+            if i % 4 == 0 {
+                // Results around the largest number and in the subnormal range.
+                check_powf(uniform(i, 1.9, 2.1), uniform(!i, 120.0, 130.0));
+                check_powf(uniform(i, 1.9, 2.1), uniform(!i, -152.0, -124.0));
+                check_powf(words(i).map(f32::from_bits), words(!i).map(f32::from_bits));
+            }
+        }
+        let mut edges = edges();
+        for power in [128.0_f32, 150.0, 149.0, 126.0, 3.0] {
+            let near = [-1, 0, 1].map(|d| f32::from_bits(power.to_bits().wrapping_add_signed(d)));
+            edges.extend(near.into_iter().chain(near.map(|x| -x)));
+        }
+        for (i, &x) in edges.iter().enumerate() {
+            for (j, &y) in edges.iter().enumerate() {
+                let (mut xs, mut ys) = ([0.3, 2.0, 1.0, 7.5], [2.2, -3.0, 0.0, 1.5]);
+                xs[(i + j) % 4] = x;
+                ys[(i + j) % 4] = y;
+                check_powf(xs, ys);
+                check_powf([x; 4], [y; 4]);
+            }
+        }
+    }
+
+    /// No test can cover all pairs, and rounding to f32 hides most errors in the last bits.
+    /// But [powf] and its lanes only multiply between these two halves.
+    #[test]
+    fn both_halves_of_the_power_agree_in_every_bit_of_an_f64() {
+        let same = |lanes: DVec4, single: [f64; 4]| {
+            lanes.to_array().map(f64::to_bits) == single.map(f64::to_bits)
+        };
+        for i in 0..500_000 {
+            let normal = f32::INFINITY.to_bits() - f32::MIN_POSITIVE.to_bits();
+            let x = words(i).map(|w| f32::from_bits(f32::MIN_POSITIVE.to_bits() + w % normal));
+            let logarithms = x.map(|x| log2(x.to_bits()));
+            assert!(same(log2x4(Vec4::from_array(x)), logarithms), "{x:?}");
+
+            let r = uniform(i, -1.0 / 64.0, 1.0 / 64.0).map(f64::from);
+            let k = words(!i).map(|w| ROUND + f64::from(w % 8_000) - 4_000.0);
+            let single = std::array::from_fn(|i| exp2_split(k[i].to_bits(), r[i], EXP2_TERMS));
+            let lanes = exp2_split4(DVec4::from_array(k), DVec4::from_array(r), EXP2_TERMS);
+            assert!(same(lanes, single), "{k:?} {r:?}");
+        }
+    }
+
+    /// Every number there is. A minute or so in a release build:
+    /// `cargo test --release --lib every_number -- --ignored`
+    #[test]
+    #[ignore = "covers all 2^32 numbers"]
+    fn lanes_have_the_bits_of_the_scalar_functions_for_every_number() {
+        use rayon::prelude::*;
+        (0..1_u32 << 16).into_par_iter().for_each(|high| {
+            for low in (0..1 << 16).step_by(4) {
+                let bits = (high << 16) | low;
+                check_unary([0, 1, 2, 3].map(|i| f32::from_bits(bits | i)));
+            }
+        });
+    }
+
+    #[test]
+    fn noise_lanes_have_the_bits_of_the_scalar_noise() {
+        use crate::math::{fbm2, fbm3, hash_u32, value_noise2, value_noise3};
+        use glam::{Vec2, Vec3};
+
+        let check = |x: [f32; 4], y: [f32; 4], z: [f32; 4], octaves: &[u32]| {
+            let [a, b, c] = [x, y, z].map(Vec4::from_array);
+            let flat = |f: &dyn Fn(Vec2) -> f32| [0, 1, 2, 3].map(|i| f(Vec2::new(x[i], y[i])));
+            let solid =
+                |f: &dyn Fn(Vec3) -> f32| [0, 1, 2, 3].map(|i| f(Vec3::new(x[i], y[i], z[i])));
+            same_bits(
+                "value_noise2x4",
+                &[x, y],
+                value_noise2x4(a, b),
+                flat(&value_noise2),
+            );
+            same_bits(
+                "value_noise3x4",
+                &[x, y, z],
+                value_noise3x4(a, b, c),
+                solid(&value_noise3),
+            );
+            for &n in octaves {
+                same_bits("fbm2x4", &[x, y], fbm2x4(a, b, n), flat(&|p| fbm2(p, n)));
+                same_bits(
+                    "fbm3x4",
+                    &[x, y, z],
+                    fbm3x4(a, b, c, n),
+                    solid(&|p| fbm3(p, n)),
+                );
+            }
+        };
+        for i in 0..100_000 {
+            assert_eq!(hash_u32x4(words(i)), words(i).map(hash_u32));
+            // Around the origin, around the limit of the vector path and beyond it.
+            let reach = [3.0, 1e3, 4.3e6, 5e9][i as usize % 4];
+            let axis = |salt: u32| uniform(i ^ (salt << 24), -reach, reach);
+            check(axis(1), axis(2), axis(3), &[2]);
+        }
+        let mut edges = vec![
+            0.0,
+            f32::from_bits(1),
+            1e-10,
+            0.25,
+            1.0,
+            7.0,
+            1e30,
+            f32::MAX,
+        ];
+        for power in [20, 21, 22, 23, 24, 31, 32] {
+            let bits = 2.0_f32.powi(power).to_bits();
+            edges.extend([bits - 1, bits, bits + 1].map(f32::from_bits));
+        }
+        edges.extend([f32::INFINITY, f32::NAN]);
+        let negative: Vec<f32> = edges.iter().map(|x| -x).collect();
+        edges.extend(negative);
+        for &edge in &edges {
+            for lane in 0..4 {
+                for axis in 0..3 {
+                    let mut p = [
+                        [0.3, -1.7, 40.2, -9.0],
+                        [5.5, 0.0, -3.1, 8.8],
+                        [-0.4, 2.2, 6.0, 1.9],
+                    ];
+                    p[axis][lane] = edge;
+                    let [x, y, z] = p;
+                    // No octaves, and more than an f32 can weigh.
+                    check(x, y, z, &[0, 1, 2, 4, 7, 200]);
+                }
+            }
+        }
     }
 }
