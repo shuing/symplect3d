@@ -618,6 +618,56 @@ fn light_through_a_pane_counts_in_full() {
 }
 
 // ---------------------------------------------------------------------------------------
+// Huge lights
+
+/// A scene without surfaces.
+struct Nothing;
+
+impl PathScene for Nothing {
+    fn intersect(&self, _: &Ray, _: f32) -> Option<Hit> {
+        None
+    }
+
+    fn material(&self, _: &Hit) -> PathMaterial {
+        matte(Vec3::ZERO)
+    }
+}
+
+/// The sky and the sun are each finite, but not their sum.
+#[test]
+fn a_sum_of_finite_lights_stays_finite() {
+    let lighting = Lighting::default()
+        .with_environment(uniform_sky(2e38))
+        .with_light(Light::SunDisk {
+            direction: Vec3::Y,
+            irradiance: Vec3::splat(1.5e38),
+            angular_radius: 0.5,
+        })
+        .unwrap();
+    let tracer = PathTracer::new(&Nothing, &lighting, PathConfig::default()).unwrap();
+    let id = SampleId {
+        x: 0,
+        y: 0,
+        sample: 0,
+    };
+    let value = tracer.radiance(&Ray::new(Vec3::ZERO, Vec3::Y), id, 0);
+    assert_eq!(value, Vec3::splat(f32::MAX));
+    // Nor does the mean of a pixel overflow.
+    let camera = Camera::look_at(Vec3::ZERO, Vec3::Y, Vec3::Z, 10.0);
+    let render = RenderConfig {
+        width: 2,
+        height: 2,
+        frame: 0,
+        fps: 30,
+        samples: 4,
+    };
+    let image = tracer.render(&CpuRayonBackend::new(), &camera, render);
+    for pixel in image.unwrap().rgb {
+        assert_eq!(pixel, Vec3::splat(f32::MAX));
+    }
+}
+
+// ---------------------------------------------------------------------------------------
 // Far from the origin
 
 /// The step by which rays leave a surface does not grow to the size of the scene around it,

@@ -18,7 +18,8 @@
 //!
 //! Paths end after [PathConfig::max_depth] scatterings, which loses the light of longer
 //! paths, or earlier by Russian roulette, whose survivors are divided by their chance to
-//! survive. Nothing is clamped. A contribution that is not finite is left out.
+//! survive. No contribution is clamped. One that is not finite is left out, and a sum past
+//! [f32::MAX] stays there.
 //!
 //! # Lights
 //!
@@ -625,7 +626,8 @@ fn unit_color(c: Vec3) -> Vec3 {
 
 fn add(sum: &mut Vec3, contribution: Vec3) {
     if contribution.is_finite() {
-        *sum += contribution;
+        // Finite terms can sum to an infinity.
+        *sum = (*sum + contribution).min(Vec3::splat(f32::MAX));
     }
 }
 
@@ -648,6 +650,10 @@ fn glass(dir: Vec3, normal: Vec3, ior: f32, tint: Vec3, u: f32) -> (Vec3, Vec3) 
     } else {
         1.5
     };
+    // Nothing to reflect. Below, `1 - cos²` of a grazing ray rounds to 1, which would.
+    if ior == 1.0 {
+        return (dir, unit_color(tint));
+    }
     let entering = dir.dot(normal) < 0.0;
     let (normal, eta) = if entering {
         (normal, ior)
@@ -655,7 +661,11 @@ fn glass(dir: Vec3, normal: Vec3, ior: f32, tint: Vec3, u: f32) -> (Vec3, Vec3) 
         (-normal, 1.0 / ior)
     };
     let cos_in = min(max(-dir.dot(normal), 0.0), 1.0);
-    let k = 1.0 - (1.0 - cos_in * cos_in) / (eta * eta);
+    let mut k = 1.0 - (1.0 - cos_in * cos_in) / (eta * eta);
+    if k <= 0.0 {
+        // Close to an index of 1 that difference loses `cos²`. The factored form keeps it.
+        k = ((eta - 1.0) * (eta + 1.0) + cos_in * cos_in) / (eta * eta);
+    }
     let (fresnel, cos_out) = if k > 0.0 {
         let cos_out = k.sqrt();
         let s = (cos_in - eta * cos_out) / (cos_in + eta * cos_out);
@@ -898,4 +908,30 @@ impl<'a, S: PathScene + ?Sized> PathTracer<'a, S> {
 
 fn invalid(what: &str) -> io::Error {
     io::Error::new(ErrorKind::InvalidInput, what)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `1 - cos²` of a grazing ray rounds to 1, which must not turn the ray back.
+    #[test]
+    fn a_grazing_ray_passes_straight_through_an_index_of_1() {
+        let tint = Vec3::new(1.0, 0.5, 0.25);
+        for y in [-1e-4, 1e-4] {
+            let dir = Vec3::new(1.0, y, 0.0).normalize();
+            // A draw of 0 reflects if there is any reflectance at all.
+            assert_eq!(glass(dir, Vec3::Y, 1.0, tint, 0.0), (dir, tint), "{y}");
+        }
+    }
+
+    /// Leaving an index just above 1, a ray above the critical angle is partly let through.
+    #[test]
+    fn an_index_close_to_1_does_not_reflect_all_of_a_grazing_ray() {
+        // cos² of 2.5e-7 is above the critical 2.4e-7.
+        let dir = Vec3::new(1.0, 5e-4, 0.0).normalize();
+        let (through, weight) = glass(dir, Vec3::Y, 1.0 + f32::EPSILON, Vec3::ONE, 0.9);
+        assert!(through.y > 0.0 && through.y < dir.y, "{through}");
+        assert!((weight - Vec3::ONE).abs().max_element() < 1e-6, "{weight}");
+    }
 }
