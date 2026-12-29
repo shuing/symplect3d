@@ -63,7 +63,7 @@ Both WAV files have the same bytes as those of v0.2.0.
 
 ### Linux and Windows
 
-The measurements were not repeated on Linux for this version. GitHub Actions runs the checks of [`.github/workflows`](../.github/workflows) on every pull request: formatting, tests, documentation and Clippy on Linux x86-64 with Rust 1.85.0 and stable, the tests on macOS and Windows, and the Python tests on Linux. Those runners have no GPU. Linux ARM64 and Intel Macs remain untested.
+The measurements were not repeated on Linux for this version. GitHub Actions runs the checks of [`.github/workflows`](../.github/workflows) on every pull request: formatting, tests, documentation and Clippy on Linux x86-64 with Rust 1.85.0 and stable, the tests on Windows, and the Python tests on Linux. The tests on macOS run on `main` after merges and once a day. Those runners have no GPU. Linux ARM64 and Intel Macs remain untested.
 
 On any platform, `cargo test --lib portable` checks that sines, exponentials and powers return the bits of the reference values.
 
@@ -292,6 +292,14 @@ cargo run --release --example clear_water -- 1280 720 16 ./out/clear
 ```
 
 Rocks and two posts stand under wavy clear water that runs out on a sand bank, with the pattern of light on the floor. Clay shows the surface as opaque grey, so that the waves can be inspected, and the directory also receives `clay_behind.png`, the Clay view of what lies below. The arguments are width, height, samples per pixel and an optional directory.
+
+### Break a wave into a rock pool
+
+```bash
+cargo run --release --example rock_pool -- --width 960 --height 540 --start 0 --frames 8 --fps 3 --diagnostics --out ./out/rock_pool
+```
+
+A wave strikes the rim of a carved rock pool, throws up spray, runs in through a gap and leaves foam, bubbles and wet rock while it drains. One `shore::Whitewater` run drives all of it. The relief of the foam and the drops are geometry that Beauty and Clay share; the white of the foam, bubbles below the surface and wetness only shade Beauty. The command writes `beauty_NNNN.png`, `clay_NNNN.png` and `qa_NNNN.json` for 8 moments a third of a second apart. `--diagnostics` adds `particles_NNNN.png` (bubbles blue, foam yellow, spray red) and `wetness_NNNN.png` (orange dry, blue wet), which are not part of the pair or its QA. Older files are replaced, but the command refuses to replace symbolic links and files that it cannot write. On Unix it also refuses hard links and files of another owner or group. Without options it renders one 640×360 frame. The frame rate must divide 60. The wave follows a formula, not a fluid solver.
 
 ### Lay a cloud on the ground
 
@@ -1160,6 +1168,7 @@ Rows use columns. Read a row to see what a module depends on. The figure shows t
 | `src/refraction.rs` | `ClearMedium`: refraction, Fresnel reflection and absorption in water and other clear media |
 | `src/caustics.rs` | Light gathered on a floor below a wavy surface |
 | `src/sea.rs` | `Sea` waves of many lengths, built with an FFT |
+| `src/shore.rs` | `Whitewater`, bounded tracers of bubbles, foam and spray where water hits rock, and the wetness of the rock |
 | `src/medium.rs` | `DensityGrid` and `Medium`: smoke, dust and cloud, with single scattering and shadows |
 | `src/fluid.rs` | `FluidGrid`, air that keeps its volume and carries grains in a box |
 | `src/rigid.rs` | `RigidWorld`, convex rigid bodies with contact, friction and bounce |
@@ -1198,6 +1207,7 @@ Rows use columns. Read a row to see what a module depends on. The figure shows t
 | `examples/open_water.rs` | Draws a `WaveField` up to the horizon with a `HeightMap` |
 | `examples/open_sea.rs` | Draws a `Sea` up to the horizon with a `HeightMap` |
 | `examples/clear_water.rs` | Draws rocks and posts under wavy clear water, with the light pattern on the floor |
+| `examples/rock_pool.rs` | Draws a wave that breaks into a rock pool with spray, foam, bubbles and wet rock, and diagnostic views |
 | `examples/ground_cloud.rs` | Draws a cloud on the ground around solid objects |
 | `examples/powder_slope.rs` | Sends a cloud of grains down a slope and draws it |
 | `examples/rolling_rocks.rs` | Rolls rocks down a slope and renders Beauty and Clay |
@@ -1215,6 +1225,7 @@ Rows use columns. Read a row to see what a module depends on. The figure shows t
 | `examples/autumn_leaves.rs` | Leaves pile up and fall against a low sun |
 | `examples/lens_and_light.rs` | A thin lens, tone curves, bloom and files with more than 8 bits |
 | `examples/saved_states.rs` | Saves a simulation per frame and renders from the files |
+| `examples/impact_take.rs` | Bakes the collision of two blocks into one file per step and draws the steps in any order |
 | `examples/kernel_bench.rs` | Times one step of each simulation and hashes the result |
 | `scripts/farm.py` | Splits a sequence into jobs for several machines |
 | `scripts/pgo.py` | Profile-guided build that checks the output bytes |

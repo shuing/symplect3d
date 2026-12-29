@@ -128,7 +128,7 @@ Mutation and independent review findings, fixes and reruns:
 Visual observations and inspected ranges:
 Estimates or hypotheses (assumptions and method):
 Unverified checks, reasons and remaining risks:
-CI run, PR head, tested merge commit and five job results:
+CI run, PR head, tested merge commit and four job results:
 ```
 
 List only roles actually performed. Mark absent assistance as none, unavailable
@@ -141,15 +141,18 @@ checks as pending and irrelevant checks as inapplicable with a reason.
 - [ ] Check the public diff, commit identities and AI role descriptions.
 - [ ] Match the latest PR head to the [Checks workflow](../.github/workflows/checks.yml)
       run and its logged test commit. A PR run tests a merge with the base branch.
-      Confirm all five jobs succeeded before merge. Repeat after any new push.
+      Confirm all four jobs succeeded before merge. Repeat after any new push.
 
 | Job | Evidence |
 | --- | --- |
 | Rust 1.85.0 / Linux | MSRV, full Rust block |
 | Rust stable / Linux | Full Rust block |
-| Rust stable / macOS | Default tests |
 | Rust stable / Windows | Default tests |
 | Python scripts / Linux | Python 3.10 unit tests |
+
+The [macOS workflow](../.github/workflows/macos.yml) runs the default tests on
+`main` after merges and daily, not on pull requests. Check its latest run after
+a merge.
 
 CI compiles GPU code. Runtime GPU behavior, image quality and speed require
 separate evidence.

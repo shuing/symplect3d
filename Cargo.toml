@@ -13,6 +13,8 @@ categories = ["graphics", "rendering", "simulation"]
 exclude = ["prompts/", "docs/images/", "docs/figures/"]
 
 [features]
+# NatuPy 400_bra for explicitly confirmed adult avatars only.
+adult-motion = []
 # GPU compute through Vulkan, Metal, DirectX 12 or OpenGL ES. Off by default, so the
 # CPU build stays small and needs no graphics driver.
 wgpu = ["dep:pollster", "dep:wgpu"]

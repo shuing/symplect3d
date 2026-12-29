@@ -39,3 +39,10 @@ Design reference for whitewater transitions and visualization.
 Copyright (c) 2026 るー (@ru__ru__ru__ru) · project under MIT ([upstream license](https://github.com/mino-minomushi/NatuPy/blob/dfc65a6cee27d32ca167632c95808764f6039b1a/LICENSE))
 
 Reference for reduced-order secondary motion. No model port or coefficient data is included.
+
+## Cargo dependencies
+
+The source distribution bundles none of these crates. A compiled binary contains them
+and needs their license texts, which this list does not include.
+
+[Declared licenses and the choice made for each](LICENSES/dependencies.txt)
