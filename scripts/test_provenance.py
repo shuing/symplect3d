@@ -268,6 +268,37 @@ class LicenseTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "invalid license expression"):
                     GATE.select_license(expression)
 
+    def test_every_operand_is_validated(self):
+        path = "/Users" + "/example"
+        for expression in (
+                "MIT OR LicenseRef-", "MIT OR licenseref-other", "MIT OR LicenseRef-other+",
+                "MIT OR DocumentRef-other", "MIT OR DocumentRef-other:MIT", "MIT OR noassertion",
+                "MIT OR NoAssertion+", "MIT OR none", "MIT OR with", "MIT AND DocumentRef-a:NONE",
+                "MIT OR Apache-2.0 WITH noassertion", "MIT OR Apache-2.0 WITH LicenseRef-other",
+                "MIT OR Apache-2.0 WITH LLVM-exception+", "MIT" + path, "MIT OR ISC" + path,
+                "MIT/Unknown", "MIT/", "/MIT", "MIT//ISC", "MIT/ISC OR Zlib", "(MIT/ISC)",
+                "MIT\tOR ISC", "MIT\u00a0OR ISC", "MIT OR a_b", "MIT OR $HOME"):
+            with self.subTest(expression=expression):
+                with self.assertRaisesRegex(ValueError, "invalid license expression"):
+                    GATE.select_license(expression)
+        for expression in ("MIT OR LicenseRef-other", "MIT OR DocumentRef-a:LicenseRef-b",
+                           "Apache-2.0 / MIT", "Apache-2.0/MIT"):
+            with self.subTest(expression=expression):
+                self.assertEqual(GATE.select_license(expression), "MIT")
+
+    def test_sources_of_one_version_must_agree(self):
+        def source(identity, license_id):
+            return {**package("twin", license_id), "id": identity}
+
+        mit, isc = source("registry", "MIT"), source("git", "ISC")
+        for graphs in ((graph(mit, isc), graph()), (graph(mit), graph(isc))):
+            with self.assertRaisesRegex(ValueError, "twin 1.0.0: sources disagree"):
+                GATE.check_graphs(*graphs)
+        either = source("git", "MIT OR Apache-2.0")
+        entries = GATE.check_graphs(graph(mit, either), graph(mit, either))
+        self.assertEqual([(e[3], e[4]) for e in entries],
+                         [("MIT", "MIT"), ("MIT OR Apache-2.0", "MIT")])
+
     def test_graphs(self):
         clean = package("clean", "Apache-2.0 OR MIT OR Zlib")
         entries = GATE.check_graphs(graph(clean), graph(clean, package("llvm", "Apache-2.0 WITH LLVM-exception")))
@@ -361,6 +392,13 @@ class DependencyCommandTest(CargoCase):
         self.cli(mode="--check-deps")
         self.cli()
 
+    def test_path_in_a_license_is_never_written(self):
+        self.depend('license = "MIT/Users' + '/example"\n')
+        original = (self.root / DEPENDENCIES).read_bytes()
+        result = self.cli("invalid license expression", "--generate-deps")
+        self.assertNotIn("example", result.stderr)
+        self.assertEqual((self.root / DEPENDENCIES).read_bytes(), original)
+
     def test_copyleft_in_an_optional_feature(self):
         self.depend(f'license = "{LicenseTest.gpl}-or-later"\n')
         original = (self.root / DEPENDENCIES).read_bytes()
@@ -388,6 +426,27 @@ class ZipTest(CargoCase):
         self.check(self.files)
         self.check(self.files, prefix="demo-1.0.0/")
         self.check(self.files, "forbidden path", prefix=".serena/")
+
+    def test_wrapper_directory_names(self):
+        for prefix, error in (("C:/", "unsafe archive member path"), (".SeReNa/", "forbidden path"),
+                              (".GiT/", "forbidden path"), ("__macosx/", "forbidden path")):
+            with self.subTest(prefix=prefix):
+                self.check(self.files, error, prefix=prefix)
+
+    def test_names_ignore_case(self):
+        for name, error in (("docs/.Serena/note.md", "forbidden path"),
+                            ("Out/log.txt", "forbidden path"), ("Tmp", "forbidden path"),
+                            ("docs/C:/note.md", "unsafe archive member path")):
+            with self.subTest(name=name):
+                self.check({**self.files, name: b"synthetic"}, error)
+
+    def test_name_collisions(self):
+        for name in ("LICENSE/", "license/", "LICENSE/note.md", "license", "SRC/", "Docs/images/"):
+            for prefix in ("", "demo-1.0.0/"):
+                with self.subTest(name=name, prefix=prefix):
+                    data = b"" if name.endswith("/") else b"synthetic"
+                    self.check({**self.files, name: data}, "name collision", prefix=prefix)
+        self.check({**self.files, "src/": b"", "docs/images/": b""})
 
     def test_missing_notices_and_licenses(self):
         for name in (NOTICES, "LICENSE", "LICENSES/Arm-MIT.txt", DEPENDENCIES):
@@ -545,6 +604,28 @@ class CrateTest(CargoCase):
                 files = dict(self.files)
                 del files[name]
                 self.check(files, "missing files that cargo packages: " + name)
+
+    def test_commit_must_be_the_checked_out_one(self):
+        for digit in (b"0", b"1"):
+            with self.subTest(digit=digit):
+                info = b'{"git":{"sha1":"%s"},"path_in_vcs":""}' % (digit * 40)
+                self.check({**self.files, ".cargo_vcs_info.json": info},
+                           "not packaged from this commit")
+        self.tool("git", "-c", "user.name=test", "-c", "user.email=test@example.invalid",
+                  "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "next")
+        self.cli("not packaged from this commit", "--check-crate", str(self.crate))
+
+    def test_commit_is_required_even_if_cargo_records_none(self):
+        read = GATE.read_crate
+
+        def without(path):
+            members, top = read(path)
+            del members[".cargo_vcs_info.json"]
+            return members, top
+
+        with mock.patch.object(GATE, "read_crate", without):
+            with self.assertRaisesRegex(ValueError, "cannot be verified"):
+                GATE.check_crate(self.root, self.crate)
 
     def test_headers(self):
         owner = tarfile.TarInfo("demo-1.0.0/extra")
