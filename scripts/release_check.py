@@ -1041,26 +1041,35 @@ def gate_markdown(summary):
 
 
 def lies_below(path, directory):
-    real = Path(os.path.realpath(path))
+    """Whether path, which holds no symlink, is directory or lies below it."""
     # samefile, not text: a file system can ignore case.
     return any(os.path.exists(step) and os.path.samefile(step, directory)
-               for step in [real, *real.parents])
+               for step in [path, *path.parents])
 
 
 def unsafe_output(out, evidence_dir):
-    """Whether --out is a symlink, or leads through one that lies in the evidence. Removing
-    or writing a summary there could change files elsewhere."""
-    known = evidence_dir is not None and os.path.isdir(evidence_dir)
+    """Whether --out is a symlink, or leads through a symlink that lies in the evidence,
+    directly or by way of other links. Removing or writing a summary there could change files
+    elsewhere."""
     path = Path.cwd() / out  # Keeps "..", which leads elsewhere after a symlink.
-    for step in [path, *path.parents]:
-        if not os.path.islink(step):
-            continue
-        # Without the evidence directory, no link can be told apart from one inside it.
-        if not known or lies_below(step.parent, evidence_dir):
+    if os.path.islink(path):
+        return True
+    # Without the evidence directory no link lies in it, and one above the output is the
+    # user's own, such as /tmp on macOS.
+    if evidence_dir is None or not os.path.isdir(evidence_dir):
+        return False
+    real, parts, followed = Path(), list(path.parts), 0
+    while parts:
+        part = parts.pop(0)
+        if part == "..":
+            real = real.parent
+        elif not os.path.islink(real / part):
+            real = real / part  # An absolute target starts over here, at its root.
+        elif followed == 40 or lies_below(real, evidence_dir):  # 40: the links form a loop.
             return True
-        # A link above the output is the user's own, such as /tmp on macOS.
-        if step == path and not (os.path.exists(step) and os.path.samefile(step, evidence_dir)):
-            return True
+        else:
+            followed += 1
+            parts[:0] = Path(os.readlink(real / part)).parts
     return False
 
 

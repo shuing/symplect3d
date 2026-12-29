@@ -881,6 +881,12 @@ class ReleaseGateTest(unittest.TestCase):
                                    str(self.evidence / "report")], capture_output=True)
             self.assertEqual(done.returncode, 2, done.stderr)
             untouched(target)
+        with self.subTest("to the evidence itself"):
+            self.fresh()
+            (self.dir / "linked").symlink_to(self.evidence)
+            done, _ = self.gate("--out", self.dir / "linked")
+            self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+            self.assertFalse((self.evidence / "gate.json").exists())
         with self.subTest("a link above both"):
             self.fresh()
             alias = self.dir / "alias"
@@ -1081,6 +1087,58 @@ class ReleaseGateTest(unittest.TestCase):
         (out / "gate.json").write_text('{"release_ready": true}')
         (out / "gate.md").write_text("- release ready: true")
         return out
+
+    def test_an_output_behind_a_chain_of_symlinks(self):
+        report, chain = "evidence/report", "L/sub"
+        for label, links, out in [
+            ("two hops", {report: "external", "L": report}, chain),
+            ("relative targets", {report: "../external", "L": report}, chain),
+            ("three hops", {report: "external", "M": report, "L": "M"}, chain),
+            ("into the evidence", {report: "external", "L": "evidence"}, "L/report/sub"),
+            ("a loop", {"L": "M", "M": "L"}, chain),
+        ]:
+            for extra in [[], ["--unknown"]]:
+                with self.subTest(label, extra=extra):
+                    earlier = self.earlier_pass()
+                    (self.dir / "external").mkdir()
+                    target = earlier.rename(self.dir / "external" / "sub")
+                    for link, to in links.items():
+                        # A target that starts with ".." stays relative.
+                        (self.dir / link).symlink_to(to if to[0] == "." else self.dir / to)
+                    done, _ = self.gate("--out", self.dir / out, *extra)
+                    self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                    self.assertEqual(sorted(p.name for p in target.iterdir()),
+                                     ["gate.json", "gate.md"])
+                    self.assertEqual((target / "gate.json").read_text(),
+                                     '{"release_ready": true}')
+        with self.subTest("a chain outside the evidence"):
+            self.fresh()
+            (self.dir / "M").symlink_to(self.dir, target_is_directory=True)
+            (self.dir / "L").symlink_to("M", target_is_directory=True)
+            done, _ = self.gate("--out", self.dir / "L" / "out")
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_a_wrong_evidence_directory_below_a_link(self):
+        script = str(self.repo / "scripts" / "release_check.py")
+        for label, evidence, reason in [
+            ("mistyped", "typo", "--evidence-dir: not a directory"),
+            ("a file", "evidence/inputs.json", "--evidence-dir: not a directory"),
+            ("none", None, "--release-gate needs --evidence-dir"),
+        ]:
+            for extra in [[], ["--unknown"]]:
+                with self.subTest(label, extra=extra):
+                    out = self.earlier_pass()
+                    # As /tmp is on macOS: a link above everything, left unresolved.
+                    alias = self.dir / "alias"
+                    alias.symlink_to(self.dir, target_is_directory=True)
+                    command = [sys.executable, script, "--release-gate",
+                               "--out", str(alias / "out"), *extra]
+                    if evidence:
+                        command += ["--evidence-dir", str(alias / evidence)]
+                    done = subprocess.run(command, capture_output=True, text=True, timeout=120)
+                    self.assertEqual(done.returncode, 2, done.stderr)
+                    self.assertIn(reason if not extra else "--unknown", done.stderr)
+                    self.assertEqual(list(out.iterdir()), [])
 
     def test_a_rejected_run_leaves_no_earlier_summary(self):
         script = str(self.repo / "scripts" / "release_check.py")
