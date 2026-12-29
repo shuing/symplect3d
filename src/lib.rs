@@ -50,6 +50,7 @@ pub mod medium;
 pub mod mesh;
 pub mod motion;
 mod output;
+pub mod path;
 pub mod post;
 pub mod qa;
 pub mod refraction;
