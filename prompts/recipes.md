@@ -4,12 +4,12 @@ English | [日本語](recipes.ja.md) | [简体中文](recipes.zh-CN.md) | [Galle
 
 Copy one text block into a coding agent with access to this checkout. Each **reproducible prompt recipe** is a new brief. The [gallery and original requests](README.md) document what was actually asked. The request for [Waves on rocks](owner-works/README.md) was not kept. That work is separate from 02.
 
-The ten films behind the gallery stills were rendered at 3840×2160 and 30 fps. The recipes keep their frame counts. Only stills were made for **09**. Its 90 frames and the lengths for the two Rust examples are suggested trials. The links below point to building blocks in this checkout. The films used custom scene code, so expect a new interpretation.
+The ten films behind the gallery stills were rendered at 3840×2160 and 30 fps. The recipes keep their frame counts. Only stills were made for **09**. Its 90 frames and the lengths for the two Rust examples are suggested trials. [Slug on a rainy deck](#slug-on-a-rainy-deck) follows a separate 15-second film at 1920×1080 and 24 fps. The links below point to building blocks in this checkout. The films used custom scene code, so expect a new interpretation.
 
 - [01 Shoreline close-up](#01-shoreline-close-up) · [02 Rocky coast](#02-rocky-coast) · [03 Tropical shallows](#03-tropical-shallows) · [04 Shampoo foam and drops](#04-shampoo-foam-and-drops)
 - [05 Rolling rocks](#05-rolling-rocks) · [06 Powder avalanche](#06-powder-avalanche) · [07 Glacier calving](#07-glacier-calving) · [08 Falling silk](#08-falling-silk)
 - [09 Windblown leaves](#09-windblown-leaves) · [10 Translucent skin and wax](#10-translucent-skin-and-wax) · [11 Garden waterfall](#11-garden-waterfall)
-- [Bursting water balloons](#bursting-water-balloons) · [Garden slug](#garden-slug)
+- [Bursting water balloons](#bursting-water-balloons) · [Garden slug](#garden-slug) · [Slug on a rainy deck](#slug-on-a-rainy-deck)
 
 ## Make it your own
 
@@ -337,3 +337,40 @@ Quick check from the repository root
 ```bash
 cargo run --release --locked --example garden_slug -- 2 320 180 1 out/slug
 ```
+
+## Slug on a rainy deck
+
+```text
+Film “Slug on a rainy deck” as one continuous 15-second close-up.
+Build a Rust scene with symplect3d in a separate crate. Refer to
+examples/garden_slug.rs and examples/clear_water.rs.
+Show a slug crawling across a wet wooden deck in the rain. The raindrops, the
+running water, the slug’s motion and the splashes must all read clearly.
+Use a slug about 62 mm long and three boards with 7 mm gaps. Look from a low angle
+with a narrow view and shallow depth of field. Let the camera drift closer.
+Drive the slug with slug::Slug and leave a trail. Run water over the boards with
+film::Film on a 1 mm grid. Add rain streaks, crown splashes, flying droplets, ring
+waves and beads on the skin. So that the flow can be followed, play the water
+about 7 times slower than real time, and say that the slug and the water do not
+share one clock.
+0–3 s: establish the slug, the rain and the trail. A heavy drop lands beside the
+head at about 1.6 s and the slug flinches.
+3–8 s: the crawl goes on as water drains through the gaps. More heavy drops land
+at about 4.6 and 7.4 s.
+8–12 s: the camera is closer. Show beads and glints on the skin. A fourth heavy
+drop lands at about 10.4 s.
+12–15 s: after a last heavy drop at about 13 s, the slug reaches out and moves on.
+Compare consecutive frames at full size and play the whole cut. Fix stripes and
+speckles in the board gaps, white dots on the floor beside the foot, a white
+dotted line along the foot contact and splashes repeated as multiple ghosts.
+Check that wood grain does not flicker and that frame brightness stays steady.
+Check a 640×360 preview first. Deliver a 360-frame Beauty MP4 at 1920×1080, 24 fps,
+6 samples per pixel. Include matching Beauty and Clay PNGs for key moments, the
+commands, approximations and any checks you could not run.
+```
+
+**Why it works** Heavy drops beside the head give the 15 seconds a rhythm and a reaction to watch. `slug::Slug` and `slug::TrailPatch` supply the crawl and the mucus, `film::Film` the flowing water, `subsurface::Subsurface` the translucent skin, `refraction::ClearMedium` the water optics and `bvh::Bvh` the ray tests. `render::RenderOptions::shutter` adds motion blur. The film exposed objects for 1/144 s and rain streaks for 1/72 s. Wood, crowns, rings, beads, streaks and depth of field are custom scene code. The splashes and rings are procedural, not a fluid simulation. The source of the film is not in this repository.
+
+[garden_slug.rs](../examples/garden_slug.rs) · [clear_water.rs](../examples/clear_water.rs)
+
+**Try this** Keep the rain and the camera fixed and move only the time of the first heavy drop to compare how the flinch reads.

@@ -4,6 +4,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+### Added
+
+- A prompt recipe in three languages for a 15-second close-up of a slug on a rainy wooden deck (`prompts/recipes*.md`).
+
 ## [0.3.0] - 2026-12-29
 
 symplect3d now draws water balloons that burst and a slug on its mucus, simulates drops, threads of liquid and twisted ropes, and gives its library a path tracer, a material model, environment maps, lenses, denoising and adaptive sampling. The command line can describe and time the computer it runs on, and a sequence can be rendered on several machines. Several parts are much faster. The pull request numbers in this section cover every merge since v0.2.0 (#69 to #74 and #104 to #129).

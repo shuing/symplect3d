@@ -62,7 +62,7 @@ On the left is **Beauty**, the finished picture. On the right is **Clay**, the s
 
 Eight samples built on top of symplect3d. The engine drew the frames, found what is visible, wrote the files and checked them. Much of the look and motion of the materials was written for each sample, and **that code is not in this repository**.
 
-Browse [ten stills and the surviving requests](prompts/README.md) or try [13 copy-ready prompt recipes](prompts/recipes.md), including bursting water balloons and a garden slug.
+Browse [ten stills and the surviving requests](prompts/README.md) or try [14 copy-ready prompt recipes](prompts/recipes.md), including bursting water balloons, a garden slug and a [slug on a rainy deck](prompts/recipes.md#slug-on-a-rainy-deck).
 
 ## How a picture comes together
 

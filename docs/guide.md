@@ -1234,7 +1234,7 @@ Rows use columns. Read a row to see what a module depends on. The figure shows t
 
 ## 6. AI Workflow & Orchestration Tips
 
-Agents that change this repository start from [AGENTS.md](../AGENTS.md) and the [agent workflow](agent-workflow.md). Try one of the [13 prompt recipes](../prompts/recipes.md). Each pairs a shot with Rust examples and a moment to inspect, such as the frame when a drop breaks free.
+Agents that change this repository start from [AGENTS.md](../AGENTS.md) and the [agent workflow](agent-workflow.md). Try one of the [14 prompt recipes](../prompts/recipes.md). Each pairs a shot with Rust examples and a moment to inspect, such as the frame when a drop breaks free.
 
 ### 6.1 Hierarchical multi-agent orchestration
 
