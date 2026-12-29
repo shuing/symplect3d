@@ -83,6 +83,7 @@ def index_artifacts(rows, *, inputs=False):
     if not rows:
         raise GateFailure("no artifacts")
     index = {}
+    repeated = None
     for row in rows:
         fields(row, (*KEY, "path") if inputs else (*KEY, "size", "sha256"))
         public_id(row["case"])
@@ -91,8 +92,7 @@ def index_artifacts(rows, *, inputs=False):
             if type(row[name]) is not int or row[name] < 0:
                 raise SchemaError(f"invalid {name}")
         key = tuple(row[name] for name in KEY)
-        if key in index:
-            raise GateFailure(f"duplicate artifact {describe(key)}")
+        repeated = repeated or (key if key in index else None)
         if inputs:
             path = row["path"]
             if (not isinstance(path, str) or not path or "\\" in path or ":" in path
@@ -103,6 +103,9 @@ def index_artifacts(rows, *, inputs=False):
                 raise SchemaError("invalid size")
             check_string(row["sha256"], SHA256, "artifact SHA-256")
         index[key] = row
+    # Raised last, so that a later malformed row is still a schema error.
+    if repeated:
+        raise GateFailure(f"duplicate artifact {describe(repeated)}")
     return index
 
 
@@ -135,7 +138,7 @@ def host_metadata():
         "commit": run("git", "rev-parse", "HEAD"),
         "cargo_lock_sha256": hashlib.sha256((ROOT / "Cargo.lock").read_bytes()).hexdigest(),
         "rustc": rustc,
-        "os": {"Darwin": "macos", "Linux": "linux"}.get(platform.system()),
+        "os": {"Darwin": "macos", "Linux": "linux"}.get(platform.system(), "unsupported"),
         "arch": {"arm64": "aarch64", "amd64": "x86_64"}.get(arch, arch),
         "target": os.environ.get("CARGO_BUILD_TARGET", rustc["host"]),
     }
@@ -155,13 +158,11 @@ def validate(manifest):
     check_string(rustc["commit-hash"], COMMIT, "rustc commit")
     check_string(rustc["commit-date"], r"\d{4}-\d{2}-\d{2}", "rustc date")
     check_string(rustc["LLVM version"], r"\d+\.\d+\.\d+", "LLVM version")
-    arch, system = manifest["arch"], manifest["os"]
-    if arch not in ("x86_64", "aarch64") or system not in ("linux", "macos"):
-        raise GateFailure("missing or unsupported CPU architecture or OS")
-    targets = ([f"{arch}-apple-darwin"] if system == "macos" else
-               [f"{arch}-unknown-linux-gnu", f"{arch}-unknown-linux-musl"])
-    if manifest["target"] not in targets or rustc["host"] != manifest["target"]:
-        raise GateFailure("target, rustc host and native platform disagree")
+    # Every type before any judgement: a wrong one is a schema error, not a host that fails.
+    for name, value in [("os", manifest["os"]), ("arch", manifest["arch"]),
+                        ("target", manifest["target"]), ("rustc host", rustc["host"])]:
+        if not isinstance(value, str):
+            raise SchemaError(f"invalid {name}")
     features = manifest["features"]
     if not isinstance(features, list):
         raise SchemaError("expected a features list")
@@ -169,7 +170,15 @@ def validate(manifest):
         public_id(feature)
     if len(set(features)) != len(features):
         raise SchemaError("duplicate feature")
-    return index_artifacts(manifest["artifacts"])
+    index = index_artifacts(manifest["artifacts"])
+    arch, system = manifest["arch"], manifest["os"]
+    if arch not in ("x86_64", "aarch64") or system not in ("linux", "macos"):
+        raise GateFailure("missing or unsupported CPU architecture or OS")
+    targets = ([f"{arch}-apple-darwin"] if system == "macos" else
+               [f"{arch}-unknown-linux-gnu", f"{arch}-unknown-linux-musl"])
+    if manifest["target"] not in targets or rustc["host"] != manifest["target"]:
+        raise GateFailure("target, rustc host and native platform disagree")
+    return index
 
 
 def hash_artifacts(directory, inputs):

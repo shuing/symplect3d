@@ -8,8 +8,8 @@ docs/release-checks.md. This local record never qualifies a release on its own.
 With --release-gate, no build or render runs. The evidence of all hosts in --evidence-dir
 is judged against the checkout, and gate.json and gate.md are written to --out.
 Exit codes: 0 every required check passed, 1 a required check failed or did not run,
-2 invalid arguments or, with --release-gate, evidence that breaks its schema or a summary
-that cannot be replaced."""
+2 invalid arguments or, with --release-gate, evidence that breaks its schema or an --out
+that cannot take the summary."""
 
 import argparse
 import datetime
@@ -647,11 +647,6 @@ class Evidence:
         elif name == "record.json":
             self.check_record(data)
         else:
-            # compare_artifacts calls these a failed gate. Here a wrong type is a schema error.
-            if isinstance(data, dict):
-                for key in ("os", "arch", "target"):
-                    if key in data:
-                        self.text(data[key], key)
             self.tool.validate(data)
         return data
 
@@ -816,6 +811,22 @@ def measured_by(host, item):
     return found["measured"]
 
 
+# A P03 that failed on the CPU ratio alone: check_baseline() joins the ratio and its lines
+# with "; " into one.
+SLOW_P03 = re.compile(r"worst CPU ratio \d+\.\d+ is above \d+\.\d+; ")
+
+
+def compared_output(host):
+    """The lines of P03. Its CPU time is a budget, so a P03 that failed on that alone has
+    still compared the output."""
+    for check in host["record"]["checks"]:
+        if check["id"] == "P03" and check["verdict"] == "fail" and len(check["measured"]) == 1:
+            slow = SLOW_P03.match(check["measured"][0])
+            if slow:
+                return check["measured"][0][slow.end():].split("; ")
+    return measured_by(host, "P03")
+
+
 def digests(lines, prefix=""):
     """The `name: digest` lines of a check that start with prefix, one digest for each name."""
     found = {}
@@ -914,7 +925,7 @@ def gate_compat(evidence):
         require(not any("output: CHANGED" in line for c in host["record"]["checks"]
                         if c["id"] == "P03" for line in c["measured"]),
                 f"{name}: output changed from the baseline")
-        measured = measured_by(host, "P03")
+        measured = compared_output(host)
         if BASELINE_SAME not in measured:
             raise NotRun(f"{name}: record.json has no baseline comparison (--baseline)")
         # The reference digests are those of the baseline, R04 lists those of the candidate.
@@ -987,8 +998,8 @@ def gates():
          "set has the same bytes everywhere", gate_cross_host),
         ("Q03", "Every QA report passes. Saved states, ray count, order and resume are "
          "recorded", gate_visual),
-        ("COMP01", "P03 passes with the output of the previous release, and the API and tests "
-         "are recorded", gate_compat),
+        ("COMP01", "P03 finds the output of the previous release, and the API and tests are "
+         "recorded", gate_compat),
         ("LIC01", "Provenance check passes and the license review is recorded", gate_license),
         ("PKG01", "The .crate and .zip match their recorded digests and review", gate_package),
         ("REV01", "Five CI jobs, independent review and human approval for this candidate",
@@ -1023,10 +1034,34 @@ def gate_markdown(summary):
     lines += ["", "| ID | Verdict | Expected | Reason |", "| --- | --- | --- | --- |"]
     lines += [f"| {g['id']} | {g['verdict']} | {g['expected']} | {g['reason']} |"
               for g in summary["gates"]]
-    lines += ["", "A failed P02 does not change the verdict. Explain it in the release notes. "
-              "COMP01 needs a passing P03.", ""]
+    lines += ["", "A failed budget does not change the verdict. Explain it in the release notes. "
+              "COMP01 still needs the output comparison of P03.", ""]
     lines += [f"- {b['host']} {b['id']}: {b['verdict']}" for b in summary["budgets"]]
     return "\n".join(lines) + "\n"
+
+
+def lies_below(path, directory):
+    real = Path(os.path.realpath(path))
+    # samefile, not text: a file system can ignore case.
+    return any(os.path.exists(step) and os.path.samefile(step, directory)
+               for step in [real, *real.parents])
+
+
+def unsafe_output(out, evidence_dir):
+    """Whether --out is a symlink, or leads through one that lies in the evidence. Removing
+    or writing a summary there could change files elsewhere."""
+    known = evidence_dir is not None and os.path.isdir(evidence_dir)
+    path = Path.cwd() / out  # Keeps "..", which leads elsewhere after a symlink.
+    for step in [path, *path.parents]:
+        if not os.path.islink(step):
+            continue
+        # Without the evidence directory, no link can be told apart from one inside it.
+        if not known or lies_below(step.parent, evidence_dir):
+            return True
+        # A link above the output is the user's own, such as /tmp on macOS.
+        if step == path and not (os.path.exists(step) and os.path.samefile(step, evidence_dir)):
+            return True
+    return False
 
 
 def discard_summary(directory):
@@ -1130,14 +1165,25 @@ def release_gate(parser, args):
     return 0 if ready else 1
 
 
-def gate_output_directory():
-    """Where a gate run would write, read before any argument can be rejected."""
-    early = argparse.ArgumentParser(add_help=False)
-    early.add_argument("--release-gate", action="store_true")
-    early.add_argument("--evidence-dir", nargs="?", type=Path)
-    early.add_argument("--out", nargs="?", type=Path)
-    found = early.parse_known_args()[0]
-    return (found.out or found.evidence_dir) if found.release_gate else None
+def gate_paths(argv):
+    """--evidence-dir and --out of a gate run, or None for another run. argparse stops at the
+    first bad argument, and a rejected run still has an earlier summary to remove."""
+    found = {}
+    for index, token in enumerate(argv):
+        if token == "--":
+            break
+        typed, assigned, value = token.partition("=")
+        for name in ["--release-gate", "--evidence-dir", "--out"]:
+            # argparse also takes the start of a name.
+            if len(typed) > 2 and name.startswith(typed):
+                if not assigned:
+                    following = argv[index + 1:index + 2]
+                    value = "".join(v for v in following if not v.startswith("-"))
+                found[name] = value or found.get(name)
+    if "--release-gate" not in found:
+        return None
+    return tuple(Path(found[name]) if found.get(name) else None
+                 for name in ["--evidence-dir", "--out"])
 
 
 def main():
@@ -1152,15 +1198,20 @@ def main():
                         help="judge the evidence of all hosts")
     parser.add_argument("--evidence-dir", type=Path, help="evidence for --release-gate")
     # No rejected run may leave an earlier pass, so a summary goes before any verdict.
-    summary_directory = gate_output_directory()
+    early = gate_paths(sys.argv[1:])
     try:
         args = parser.parse_args()
     except SystemExit as stop:
-        if stop.code:  # --help is not a rejected run.
-            discard_summary(summary_directory)
+        if stop.code and early:  # --help is not a rejected run.
+            evidence_dir, out = early
+            if not (out and unsafe_output(out, evidence_dir)):
+                discard_summary(out or evidence_dir)
         raise
     if args.release_gate:
-        discard_summary(summary_directory)
+        if args.out and unsafe_output(args.out, args.evidence_dir):
+            parser.error("--out: it is a symlink or leads through one in the evidence, so "
+                         "nothing was removed or written there")
+        discard_summary(args.out or args.evidence_dir)
         if args.evidence_dir is None:
             parser.error("--release-gate needs --evidence-dir")
         if args.binary or args.baseline or args.full:

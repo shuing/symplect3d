@@ -341,6 +341,14 @@ def rehash(host):
             row.update(size=path.stat().st_size, sha256=sha(path.read_bytes()))
     edit(host / "artifacts.json", change)
 
+# Added to a fake build whose renders are to take longer, in CPU time.
+BURN = """if command == "render":
+    import time
+    until = time.process_time() + 0.3
+    while time.process_time() < until:
+        pass
+"""
+
 
 @unittest.skipIf(os.name == "nt", "the fake builds are scripts with a shebang line")
 class ReleaseGateTest(unittest.TestCase):
@@ -356,12 +364,6 @@ class ReleaseGateTest(unittest.TestCase):
         for name in ["release_check.py", "compare_artifacts.py", "bench.py"]:
             shutil.copy(SCRIPT.with_name(name), cls.repo / "scripts" / name)
         (cls.repo / "scripts" / "check_provenance.py").write_text(PROVENANCE)
-        # The fake builds take a few milliseconds, so their CPU ratio is noise. A P03 that
-        # failed on it would fail COMP01. The gate itself never reads this limit.
-        script = cls.repo / "scripts" / "release_check.py"
-        limit = "CPU_RATIO_LIMIT = 1.10"
-        assert limit in script.read_text()
-        script.write_text(script.read_text().replace(limit, "CPU_RATIO_LIMIT = 1000.0"))
         (cls.repo / "Cargo.toml").write_text(
             f'[package]\nname = "symplect3d"\nversion = "{CANDIDATE}"\n'
             'rust-version = "1.85"\n\n[features]\nwgpu = []\n\n[dependencies]\n')
@@ -391,28 +393,35 @@ class ReleaseGateTest(unittest.TestCase):
                               capture_output=True, text=True).stdout.strip()
 
     @classmethod
-    def local_record(cls):
-        tools = cls.base / "tools"
+    def local_record(cls, slower):
+        """Run the local mode. The renders of one build, "build" or "old", take much more
+        CPU time, which decides the P03 ratio however busy the machine is."""
+        tools = cls.base / f"tools-{slower}"
         tools.mkdir()
+        out = cls.base / f"local-{slower}"
         scripts = {"cargo": CARGO.format(python=sys.executable, extra="")}
         for name, version in [("build", CANDIDATE), ("old", BASELINE)]:
             scripts[name] = FAKE.format(python=sys.executable, fault="", version=version,
                                         home="", user="", host="")
+        marker = "args = dict(zip(rest[::2], rest[1::2]))\n"
+        assert marker in scripts[slower]
+        scripts[slower] = scripts[slower].replace(marker, marker + BURN)
         for name, text in scripts.items():
             (tools / name).write_text(text)
             (tools / name).chmod(0o755)
         done = subprocess.run(
             [sys.executable, str(cls.repo / "scripts" / "release_check.py"),
              "--binary", str(tools / "build"), "--baseline", str(tools / "old"),
-             "--out", str(cls.base / "local")], capture_output=True, text=True,
+             "--out", str(out)], capture_output=True, text=True,
             env={**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"})
         if done.returncode:
             raise AssertionError(done.stdout + done.stderr)
-        return json.loads((cls.base / "local" / "record.json").read_text())
+        return json.loads((out / "record.json").read_text())
 
     @classmethod
     def build_evidence(cls):
-        record = cls.local_record()
+        record = cls.local_record("old")
+        cls.slow_p03 = next(c for c in cls.local_record("build")["checks"] if c["id"] == "P03")
         identity = {"schema_version": 1, "commit": cls.commit, "cargo_lock_sha256": cls.lock}
         cls.template.mkdir()
         inputs = {"settings": {"width": 640, "height": 360, "spp": 1},
@@ -779,6 +788,106 @@ class ReleaseGateTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn({"host": "linux-msrv", "id": "P02", "verdict": "fail"}, data["budgets"])
 
+    def slow_record(self, change=lambda line: line, **changes):
+        """Give one host the P03 of a build that is over the CPU budget, on a fresh copy."""
+        self.fresh()
+        line = change(self.slow_p03["measured"][0])
+        self.change_check("P03", **{**self.slow_p03, "measured": [line], **changes})
+
+    def test_a_cpu_time_over_the_budget_does_not_block(self):
+        # check_baseline() itself wrote this: the ratio and every other line in one.
+        self.assertEqual((self.slow_p03["verdict"], len(self.slow_p03["measured"])), ("fail", 1))
+        self.assertRegex(self.slow_p03["measured"][0],
+                         r"^worst CPU ratio [0-9.]+ is above 1\.1; output: identical")
+        self.slow_record()
+        done, data = self.gate()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue(data["release_ready"])
+        self.assertIn({"host": "linux-msrv", "id": "P03", "verdict": "fail"}, data["budgets"])
+        self.assertIn("linux-msrv P03: fail", (self.dir / "out" / "gate.md").read_text())
+
+    def test_the_output_of_a_cpu_time_over_the_budget_is_still_compared(self):
+        line = self.slow_p03["measured"][0]
+        found = re.findall(r"reference \S+ \S+: [0-9a-f]{64}", line)
+        self.assertEqual(len(found), 6, line)
+        for reference in found:
+            name, value = reference.rsplit(": ", 1)
+            with self.subTest(name):
+                flipped = f"{name}: {int(value, 16) ^ 1:064x}"
+                self.slow_record(lambda text: text.replace(reference, flipped))
+                self.rejected("COMP01", "are not those of R04 for " + name.split(" ", 1)[1])
+        with self.subTest("a reference missing"):
+            self.slow_record(lambda text: text.replace("; " + found[-1], ""))
+            self.rejected("COMP01", "are not those of R04")
+        with self.subTest("changed output"):
+            self.slow_record(lambda text: text.replace(
+                "output: identical to the baseline",
+                "output: CHANGED from the baseline in snow_shore_macro qa.json."))
+            self.rejected("COMP01", "output changed")
+        with self.subTest("no comparison"):
+            self.slow_record(lambda text: text.replace("output: identical to the baseline; ", ""))
+            self.rejected("COMP01", "no baseline comparison", "not run")
+        with self.subTest("R04 did not pass"):
+            self.slow_record()
+            self.change_check("R04", verdict="fail")
+            self.rejected("COMP01", "R04 did not pass")
+
+    def test_any_other_failure_of_p03_blocks(self):
+        line = self.slow_p03["measured"][0]
+        identical = line.split("; ", 1)[1]
+        for label, measured in [
+            ("output varies", ["snow_shore_macro qa.json: the current build does not repeat "
+                               "its own output"]),
+            ("bench.py stopped", [f"bench.py exit code 1: {line}"]),
+            ("unmarked lines", [identical]),
+            ("a second line", [line, "snow_shore_macro: the baseline used no CPU time"]),
+        ]:
+            with self.subTest(label):
+                self.slow_record()
+                self.change_check("P03", measured=measured)
+                self.rejected("COMP01", "P03 did not pass")
+
+    def test_an_output_that_is_a_symlink(self):
+        script = str(self.repo / "scripts" / "release_check.py")
+
+        def external():
+            out = self.earlier_pass()  # A fresh copy, and a summary that is not ours.
+            return out.rename(self.dir / "external")
+
+        def untouched(target):
+            self.assertEqual(sorted(p.name for p in target.iterdir()),
+                             ["gate.json", "gate.md"])
+            self.assertEqual((target / "gate.json").read_text(), '{"release_ready": true}')
+
+        report = "evidence/report"
+        for label, link, out in [
+            ("in the evidence", report, report),
+            ("through one in the evidence", report, report + "/new"),
+            ("before ..", report, report + "/../external"),
+            ("outside the evidence", "linked", "linked"),
+        ]:
+            for extra in [[], ["--unknown"], ["--release-gate=true"]]:
+                with self.subTest(label, extra=extra):
+                    target = external()
+                    (self.dir / link).symlink_to(target)
+                    # pathlib keeps "..", so the gate gets it as written.
+                    done, _ = self.gate("--out", self.dir / out, *extra)
+                    self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                    untouched(target)
+        with self.subTest("no --evidence-dir"):
+            target = external()
+            (self.evidence / "report").symlink_to(target)
+            done = subprocess.run([sys.executable, script, "--release-gate", "--out",
+                                   str(self.evidence / "report")], capture_output=True)
+            self.assertEqual(done.returncode, 2, done.stderr)
+            untouched(target)
+        with self.subTest("a link above both"):
+            self.fresh()
+            alias = self.dir / "alias"
+            alias.symlink_to(self.dir, target_is_directory=True)
+            done, _ = self.gate("--evidence-dir", alias / "evidence", "--out", alias / "out")
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
     def test_metrics_of_a_check_that_did_not_pass(self):
         # The measured lines stay as they were, as if a new verdict sat beside old numbers.
         for check, gate in [("R04", "R04/R06"), ("R05", "R04/R06"), ("R04", "COMP01"),
@@ -921,6 +1030,14 @@ class ReleaseGateTest(unittest.TestCase):
                   lambda d: d["environment"].update({"baseline tag": 5})),
                  ("hosts/linux-msrv/artifacts.json", lambda d: d.update(arch=5)),
                  ("hosts/linux-msrv/artifacts.json", lambda d: d.update(os=[])),
+                 ("hosts/linux-msrv/artifacts.json", lambda d: d["rustc"].update(host=5)),
+                 ("hosts/linux-msrv/artifacts.json",
+                  lambda d: d.update(arch="riscv64", features=5)),
+                 ("hosts/linux-msrv/artifacts.json",
+                  lambda d: (d.update(target="other"), d["artifacts"][0].update(size="1"))),
+                 ("hosts/linux-msrv/artifacts.json",
+                  lambda d: d["artifacts"].extend([d["artifacts"][0],
+                                                   {**d["artifacts"][0], "tick": "0"}])),
                  ("hosts/linux-msrv/build.json", lambda d: d.update(rustflags=5))]
         # Each of these would end a gate with 1 before it reached the field.
         first = {"rev01.json": lambda: edit(
@@ -968,11 +1085,23 @@ class ReleaseGateTest(unittest.TestCase):
     def test_a_rejected_run_leaves_no_earlier_summary(self):
         script = str(self.repo / "scripts" / "release_check.py")
         for extra in [["--full"], ["--binary", script], ["--baseline", script],
-                      ["--unknown"], ["--binary"]]:
+                      ["--unknown"], ["--binary"], ["--release-gate=true"],
+                      ["--release-gate="], ["--=x"], ["--out"]]:
             with self.subTest(extra):
                 out = self.earlier_pass()
                 done, data = self.gate(*extra)
                 self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                self.assertEqual(list(out.iterdir()), [])
+        # The other spellings argparse takes, each without the ones self.gate() passes.
+        for names in [["--release-gate", "--evidence-dir=", "--out="],
+                      ["--rel", "--evi=", "--ou="], ["--rel", "--evi", "--ou"]]:
+            with self.subTest(names):
+                out = self.earlier_pass()
+                command = [sys.executable, script, names[0], "--unknown"]
+                for name, path in zip(names[1:], [self.evidence, out]):
+                    command += [name + str(path)] if name.endswith("=") else [name, str(path)]
+                done = subprocess.run(command, capture_output=True, text=True)
+                self.assertEqual(done.returncode, 2, done.stderr)
                 self.assertEqual(list(out.iterdir()), [])
         with self.subTest("no --evidence-dir"):
             out = self.earlier_pass()

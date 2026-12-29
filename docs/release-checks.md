@@ -96,9 +96,9 @@ The gate judges the collected evidence of one release candidate. It builds and r
 python3 scripts/release_check.py --release-gate --evidence-dir out/evidence --out out/gate
 ```
 
-It writes `gate.json` and `gate.md` to `--out`, or to the evidence directory without it. Exit code 0 means that every gate passed, 1 that one failed, has missing or stale evidence or lists an item as `not run`, and 2 that the arguments or an evidence file break their schema, or that a summary cannot be replaced. A run removes the earlier summary first, so that a rejected run leaves none. Every gate is required.
+It writes `gate.json` and `gate.md` to `--out`, or to the evidence directory without it. Exit code 0 means that every gate passed, 1 that one failed, has missing or stale evidence or lists an item as `not run`, and 2 that the arguments or an evidence file break their schema, or that `--out` cannot take the summary. A run removes the earlier summary first, so that a rejected run leaves none. The exception is an `--out` that is a symlink, or leads through a symlink inside the evidence directory: such a run exits 2 and removes and writes nothing there. Every gate is required.
 
-COMP01 takes the output comparison from P03 and accepts it only from a P03 that passed, so a CPU time over the limit fails the release gate. A failed P02 is listed and does not change the exit code. The gate likewise reads R04 and R05 only if they passed.
+A failed budget, P02 or the CPU ratio of P03, is listed and does not change the exit code. Explain it in the release notes. COMP01 takes the output comparison from P03, also from a P03 that failed only on the CPU ratio. It fails if the six reference digests differ from those of R04, or if P03 failed for another reason, and is `not run` if P03 is. The gate reads R04 and R05 only if they passed.
 
 The baseline is the previous release tag that the candidate contains. Resolving it needs the history and all release tags in the checkout: run `git fetch --tags` first, and add `--unshallow` to the fetch in a shallow clone.
 
