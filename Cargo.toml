@@ -38,6 +38,10 @@ name = "gpu_particles"
 required-features = ["wgpu"]
 
 [[example]]
+name = "saved_states"
+test = true
+
+[[example]]
 name = "shishi_odoshi"
 test = true
 
