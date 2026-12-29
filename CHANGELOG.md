@@ -7,6 +7,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 ### Added
 
 - A prompt recipe in three languages for a 15-second close-up of a slug on a rainy wooden deck (`prompts/recipes*.md`).
+- Whitewater at rocks. `shore::Whitewater` follows a bounded number of bubbles, foam and spray where water runs against a rock, and how wet the rock is, with the same bits at any thread count. The water comes from the caller, for example from `sea::Sea`. The tracers are for the picture and measure no volume. No built-in scene uses it yet.
 
 ## [0.3.0] - 2026-12-29
 

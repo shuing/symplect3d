@@ -1157,6 +1157,7 @@ $`\mathbf p`$：像素中心。$`\mathbf X_{t'}`$：该像素当前显示的点�
 | `src/refraction.rs` | `ClearMedium`，水等透明介质中的折射、菲涅耳反射和吸收 |
 | `src/caustics.rs` | 起伏水面下汇聚到水底的光 |
 | `src/sea.rs` | 用 FFT 生成的多种波长的波浪 `Sea` |
+| `src/shore.rs` | `Whitewater`，用数量有上限的示踪粒子表示水撞击岩石处的气泡、泡沫和飞沫，并计算岩石的湿润程度 |
 | `src/medium.rs` | `DensityGrid` 与 `Medium`：带单次散射和阴影的烟、尘与云 |
 | `src/fluid.rs` | `FluidGrid`，盒中保持体积、携带颗粒的空气 |
 | `src/rigid.rs` | `RigidWorld`，带接触、摩擦和反弹的凸刚体 |
