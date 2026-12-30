@@ -43,6 +43,13 @@ const MAX_BYTES: u64 = 64 << 20;
 /// renders without `--max-work`: about 500 frames of 1920x1080 at 16 samples. A proof is
 /// only a small text file, so it must not be able to keep a machine busy for days.
 pub(crate) const MAX_WORK: u64 = 1 << 34;
+/// With a shutter, every sample also prepares its own frame of the scene. On the shore that
+/// takes about 10 microseconds, so a sample counts this many pixels more.
+const SHUTTER_SETUP: u64 = 256;
+/// Those frames stay in memory until the picture is done, about 5.5 kB each on the shore,
+/// however few pixels there are. So each sample counts at least this much work, which holds
+/// [MAX_WORK] to 65,536 samples per pixel.
+const SHUTTER_HELD: u64 = 1 << 18;
 /// The files are results of the renderer, not measurements and not edited by hand.
 const DATA_ORIGIN: &str = "computed";
 /// Motion files with `--motion-background`, which estimates the motion of sky and water.
@@ -226,14 +233,25 @@ impl Parameters {
         })
     }
 
-    /// The pixel samples of the render, which its time grows with.
+    /// The pixel samples of the render, which its time grows with, and what a shutter adds.
     fn work(&self) -> u64 {
         let [width, height] = self
             .region
             .map_or([self.width, self.height], |r| [r[2], r[3]]);
-        [height, self.samples, self.frames]
-            .into_iter()
-            .fold(width.into(), |work: u64, n| work.saturating_mul(n.into()))
+        let mut pixels = u64::from(width).saturating_mul(height.into());
+        let shutter = self.shutter_degrees.is_some();
+        if shutter {
+            pixels = pixels.saturating_add(SHUTTER_SETUP);
+        }
+        let samples = u64::from(self.samples);
+        let work = pixels
+            .saturating_mul(samples)
+            .saturating_mul(self.frames.into());
+        if shutter {
+            work.max(samples.saturating_mul(SHUTTER_HELD))
+        } else {
+            work
+        }
     }
 
     fn approximations(&self) -> Vec<String> {
@@ -1182,6 +1200,8 @@ pub(crate) fn verify(path: &Path, threads: Option<usize>, max_work: u64) -> io::
     for artifact in &proof.artifacts {
         if !names.insert(&artifact.path) {
             problems.add(&artifact.path, "the proof lists it twice")?;
+            // Reading it for every entry would let a small proof cost any amount of time.
+            continue;
         }
         check_file(&base, artifact, &mut problems)?;
     }
@@ -1193,9 +1213,13 @@ pub(crate) fn verify(path: &Path, threads: Option<usize>, max_work: u64) -> io::
     }
     let work = proof.parameters.work();
     if work > max_work {
+        let shutter = match proof.parameters.shutter_degrees {
+            Some(_) => " (a shutter makes each sample count for more)",
+            None => "",
+        };
         return Err(invalid(format!(
-            "the proof asks for {work} pixel samples, more than the limit of {max_work}; to \
-             render it, pass --max-work {work}"
+            "the proof asks for {work} pixel samples{shutter}, more than the limit of \
+             {max_work}; to render it, pass --max-work {work}"
         )));
     }
 
@@ -1460,7 +1484,7 @@ mod tests {
     fn work_counts_the_pixel_samples_of_the_region() {
         let mut p = sample().parameters;
         (p.width, p.height, p.samples, p.frames) = (100, 10, 3, 2);
-        p.region = None;
+        (p.region, p.shutter_degrees) = (None, None);
         assert_eq!(p.work(), 6000);
         p.region = Some([1, 2, 5, 4]);
         assert_eq!(p.work(), 120);
@@ -1468,6 +1492,22 @@ mod tests {
         p.region = None;
         (p.width, p.height, p.samples, p.frames) = (u32::MAX, u32::MAX, u32::MAX, u32::MAX);
         assert_eq!(p.work(), u64::MAX);
+    }
+
+    #[test]
+    fn work_counts_what_a_shutter_adds_to_each_sample() {
+        let mut p = sample().parameters;
+        (p.width, p.height, p.samples, p.frames) = (1920, 1080, 16, 2);
+        p.region = None;
+        assert_eq!(p.work(), (1920 * 1080 + 256) * 16 * 2);
+        // A region of one pixel does not shrink the frames of the scene that are held.
+        p.region = Some([0, 0, 1, 1]);
+        (p.samples, p.frames) = (65_536, 1);
+        assert_eq!(p.work(), MAX_WORK);
+        p.samples = 65_537;
+        assert!(p.work() > MAX_WORK);
+        p.shutter_degrees = None;
+        assert_eq!(p.work(), 65_537);
     }
 
     #[test]

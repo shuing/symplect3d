@@ -108,7 +108,8 @@ VERIFY:
   the recorded number of threads. A proof is not signed: it does not show who made it.
   Nothing is rendered if the files already differ from the proof, or if it asks for more
   pixel samples (width x height x samples x frames, of the region if any) than --max-work,
-  which is 2^34 by default
+  which is 2^34 by default. With --shutter, a sample counts for more, and the default allows
+  at most 65536 samples
 
 AUDIO OPTIONS:
   --scene <name>       Same presets and default as render

@@ -806,6 +806,38 @@ fn more_work_than_the_limit_is_not_rendered() {
 }
 
 #[test]
+fn a_shutter_counts_toward_the_work_limit() {
+    let dir = Scratch::new();
+    dir.render(
+        &["--region", "0,0,1,1", "--samples", "2", "--shutter", "180"],
+        0,
+    );
+    // One pixel, but a frame of the scene for every sample. The files still match, so only
+    // the limit keeps it from being rendered.
+    dir.forge("\"samples\": 2", "\"samples\": 131072");
+    let output = dir.run_bounded(&["verify", PROOF], 2);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--max-work 34359738368"), "{stderr}");
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("rendering"));
+}
+
+#[test]
+fn a_file_listed_twice_is_not_read_again() {
+    let dir = Scratch::proven();
+    // The second entry has the size and digest of the clay, which the beauty file has not.
+    dir.forge(
+        "\"path\": \"clay_0000.png\"",
+        "\"path\": \"beauty_0000.png\"",
+    );
+    let (stdout, _) = dir.verify(PROOF, 1);
+    assert_eq!(
+        failures(&stdout),
+        ["FAIL  beauty_0000.png: the proof lists it twice"],
+        "{stdout}"
+    );
+}
+
+#[test]
 fn a_proof_is_not_made_of_a_gpu_render() {
     let dir = Scratch::new();
     for more in [&["--gpu"][..], &["--gpu", "--gpu-allow-software"]] {
