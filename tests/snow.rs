@@ -1,11 +1,11 @@
 //! Falling snow, the cover it leaves and its shading through the public interface.
-#![allow(clippy::disallowed_methods)]
 
 use rayon::ThreadPoolBuilder;
 use symplect3d::backend::CpuRayonBackend;
 use symplect3d::camera::Camera;
 use symplect3d::glam::{Vec2, Vec3};
 use symplect3d::material::LightingRig;
+use symplect3d::math::portable::{cos, sin};
 use symplect3d::math::{Aabb, Ray};
 use symplect3d::qa::QaReport;
 use symplect3d::render::{render_dual, RenderConfig, Scene};
@@ -44,13 +44,14 @@ fn spread(i: u32) -> Vec3 {
     )
 }
 
-/// Unit vectors spread evenly over the sphere.
+/// Unit vectors spread evenly over the sphere, with the same bits on every platform because
+/// a fixed checksum depends on them.
 fn direction(i: u32) -> Vec3 {
     let p = spread(i);
     let y = 2.0 * p.x - 1.0;
-    let (s, c) = (p.y * std::f32::consts::TAU).sin_cos();
+    let angle = p.y * std::f32::consts::TAU;
     let r = (1.0 - y * y).max(0.0).sqrt();
-    Vec3::new(r * c, y, r * s)
+    Vec3::new(r * cos(angle), y, r * sin(angle))
 }
 
 /// Rays from around the unit box through points inside it.
@@ -138,7 +139,7 @@ fn the_flakes_have_the_same_bits_at_any_thread_count_and_everywhere() {
         });
         assert_eq!(
             crc32fast::hash(&bytes),
-            0x4839_b7c4,
+            0xfcab_8e15,
             "{threads} threads: {:#010x}",
             crc32fast::hash(&bytes)
         );
@@ -221,6 +222,7 @@ fn the_near_layer_has_few_large_flakes_and_the_far_one_many_small_ones() {
 }
 
 /// Distance to the nearest ball by trying them all, in f64.
+#[allow(clippy::disallowed_methods)]
 fn nearest(frame: &SnowFrame, ray: &Ray) -> Option<(f64, usize)> {
     let mut best: Option<(f64, usize)> = None;
     for (i, flake) in frame.flakes().iter().enumerate() {
@@ -353,6 +355,7 @@ fn cover() -> SnowCover {
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)]
 fn snow_settles_on_what_faces_up() {
     let cover = SnowCover {
         toward_sky: Vec3::Y,
@@ -609,6 +612,7 @@ fn snow_is_white_and_coarse_grains_make_it_bluer() {
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)]
 fn glints_keep_the_mean_light_at_any_distance() {
     let sparkle = Sparkle::default();
     let half = Vec3::new(0.2, 0.9, -0.3).normalize();
