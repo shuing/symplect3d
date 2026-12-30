@@ -59,6 +59,31 @@ impl Scratch {
         output
     }
 
+    /// [Scratch::run] for a command that would not end without the guard it is there to
+    /// test. It is not waited for longer than a minute.
+    fn run_bounded(&self, args: &[&str], code: i32) -> Output {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_symplect3d"))
+            .current_dir(&self.0)
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            if start.elapsed() > Duration::from_secs(60) {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("{args:?} does not end");
+            }
+            sleep(Duration::from_millis(5));
+        }
+        let output = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(code), "{args:?}: {stderr}");
+        output
+    }
+
     fn render(&self, more: &[&str], code: i32) -> Output {
         self.run(&[&SMALL[..], &["--proof"], more].concat(), code)
     }
@@ -777,27 +802,7 @@ fn more_work_than_the_limit_is_not_rendered() {
     dir.forge("\"width\": 32", "\"width\": 8192");
     dir.forge("\"height\": 18", "\"height\": 8192");
     dir.forge("\"samples\": 1", "\"samples\": 16777216");
-    // Without the limit this would not end, so it is not waited for without one.
-    let mut child = Command::new(env!("CARGO_BIN_EXE_symplect3d"))
-        .current_dir(&dir.0)
-        .args(["verify", PROOF])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let start = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        if start.elapsed() > Duration::from_secs(60) {
-            child.kill().unwrap();
-            child.wait().unwrap();
-            panic!("it renders the forged settings");
-        }
-        sleep(Duration::from_millis(5));
-    };
-    assert_eq!(status.code(), Some(2));
+    dir.run_bounded(&["verify", PROOF], 2);
 }
 
 #[test]
@@ -858,7 +863,9 @@ fn a_fifo_does_not_hold_anything_up() {
         .status()
         .unwrap()
         .success());
-    let (stdout, _) = dir.verify(PROOF, 1);
+    // Reading or writing a FIFO waits for its other end, which never comes.
+    let output = dir.run_bounded(&["verify", PROOF], 1);
+    let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("not a regular file"), "{stdout}");
-    dir.render(&[], 2);
+    dir.run_bounded(&[&SMALL[..], &["--proof"]].concat(), 2);
 }
