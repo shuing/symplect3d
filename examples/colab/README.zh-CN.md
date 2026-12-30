@@ -10,6 +10,7 @@
 
 - Google Colab 在 Google 的服务器上运行笔记本，您通过浏览器操作，无需在自己的电脑上安装任何软件。需要 Google 账号。
 - 本笔记本通过无头 Vulkan（不需要显示器的 Vulkan）使用 NVIDIA GPU，不使用 CUDA。
+- 由于无头 NVIDIA 580+ 的 `libEGL_nvidia.so.0` 在多线程并发创建 Vulkan 实例/设备时可能触发 `SIGSEGV`，Cell 3 中的 `cargo test` 使用 `--test-threads=1` 串行运行。
 - 请先使用 T4 GPU。它是免费版中常见的选项，消耗的算力单元（付费套餐的额度）也比高端 GPU 少。免费 GPU 并非随时可用。
 - 在 2 vCPU 的 T4 运行时上，完整运行（安装 Rust、以 `--features wgpu` 进行 release 构建、测试和 `parity`）可能需要大约 15–25 分钟。此为尚未实测的估计值，实际时间取决于分配到的运行时。
 
