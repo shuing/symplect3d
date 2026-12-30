@@ -1213,6 +1213,7 @@ Rows use columns. Read a row to see what a module depends on. The figure shows t
 | `src/sea.rs` | `Sea` waves of many lengths, built with an FFT |
 | `src/shore.rs` | `Whitewater`, bounded tracers of bubbles, foam and spray where water hits rock, and the wetness of the rock |
 | `src/soft_tissue.rs`, `src/soft_tissue/` | Feature `adult-motion`: `SwayModel`, secondary motion for adult avatars only |
+| `src/gait.rs` | `Gait`, synthetic motion of a walking or jogging thorax and pelvis with foot strikes |
 | `src/medium.rs` | `DensityGrid` and `Medium`: smoke, dust and cloud, with single scattering and shadows |
 | `src/fluid.rs` | `FluidGrid`, air that keeps its volume and carries grains in a box |
 | `src/rigid.rs` | `RigidWorld`, convex rigid bodies with contact, friction and bounce |
@@ -1231,6 +1232,7 @@ Rows use columns. Read a row to see what a module depends on. The figure shows t
 | `src/foliage.rs` | Outlines, veins and translucency of leaves |
 | `src/mesh.rs` | `TriangleMesh` with smooth normals, thin shells and choppy water surfaces |
 | `src/material/bsdf.rs` | `Bsdf`, layered clearcoat, sheen, conductor, dielectric and glass |
+| `src/surface.rs` | Ready-made procedural surfaces: colour, relief, normal and BSDF from a point in space, with JSON export |
 | `src/path.rs` | Deterministic path tracer with next-event estimation and multiple importance sampling |
 | `src/envmap.rs` | `EnvMap`: equirectangular HDRI light from `.hdr` and part of OpenEXR |
 | `src/sampling.rs` | Sample points within a pixel and when to stop sampling it |

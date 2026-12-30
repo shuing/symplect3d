@@ -359,6 +359,75 @@ fn yarns_cross_as_woven() {
     assert_eq!(twill_warps, 96);
 }
 
+/// Height differences are taken along the surface, so they check the direction of the relief
+/// without knowing how the surface is projected.
+#[test]
+fn woven_normals_follow_the_height_on_every_side() {
+    const PITCH: f32 = 0.0012;
+    const STEP: f32 = 1e-5;
+    let normals = [
+        Vec3::X,
+        Vec3::NEG_X,
+        Vec3::Y,
+        Vec3::NEG_Y,
+        Vec3::Z,
+        Vec3::NEG_Z,
+        Vec3::new(1.0, 2.0, 3.0),
+        Vec3::new(-3.0, 1.0, -2.0),
+        Vec3::new(0.2, -1.0, 0.4),
+        Vec3::new(-1.0, -0.3, 0.5),
+        Vec3::new(0.4, 0.5, -1.0),
+        Vec3::new(-0.6, -0.7, -0.8),
+    ];
+    for kind in WOVEN {
+        let surface = Surface::preset(kind);
+        for normal in normals {
+            let n = normal.normalize();
+            let (a, b) = n.any_orthonormal_pair();
+            for i in 0..64 {
+                // A quarter into a yarn in every axis, away from the steps between yarns.
+                let cell = Vec3::new((i % 4) as f32, (i / 4 % 4) as f32, (i / 16) as f32);
+                let p = (cell + Vec3::new(0.25, 0.75, 0.25)) * PITCH;
+                let slope = |t: Vec3| {
+                    let height = |p: Vec3| surface.sample(p, normal).height;
+                    (height(p + t * STEP) - height(p - t * STEP)) / (2.0 * STEP)
+                };
+                let want = (n - a * slope(a) - b * slope(b)).normalize();
+                let sample = surface.sample(p, normal);
+                let context = format!("{} {normal} {p}: {}", kind.name(), sample.normal);
+                assert!(sample.normal.dot(want) > 0.99999, "{context} not {want}");
+                assert!(sample.normal.dot(n) < 0.99, "flat: {context}");
+                // The yarn on top runs along the tangent, at one height.
+                let tangent = sample.bsdf.tangent;
+                assert!((tangent.length() - 1.0).abs() < 1e-5, "{context}");
+                assert!(tangent.dot(n).abs() < 1e-5, "{context}");
+                assert!(slope(tangent).abs() < 1e-3, "{context}");
+            }
+        }
+    }
+}
+
+#[test]
+fn any_length_of_warp_gives_the_same_yarns() {
+    let uv = Vec2::splat(0.25 * 0.0012);
+    for kind in WOVEN {
+        let surface = Surface::preset(kind);
+        let along = |warp: Vec3| surface.sample_weave(uv, Vec3::Z, warp, 0.0).unwrap();
+        for direction in [Vec3::X, Vec3::new(1.0, 1.0, 0.0)] {
+            let want = along(direction);
+            for length in [1e-30, 1e20, f32::MAX] {
+                let got = along(direction * length);
+                assert!(
+                    got.normal.dot(want.normal) > 0.99999
+                        && got.bsdf.tangent.dot(want.bsdf.tangent) > 0.99999,
+                    "{} {direction} {length}: {got:?}",
+                    kind.name()
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn far_fabric_is_the_mix_of_its_yarns() {
     for (kind, share) in WOVEN.into_iter().zip([0.5, 2.0 / 3.0]) {
@@ -460,8 +529,8 @@ fn samples_keep_their_bits() {
             "basalt 0xe580780ac338b60f",
             "snow 0xbadf4e40edb2b3ca",
             "plaster 0x2f7902860d2f17b4",
-            "plain_weave 0xc00c5bd24c28f682",
-            "twill_weave 0xa88022d93eb1c933",
+            "plain_weave 0xa86fd147a1cd3871",
+            "twill_weave 0xd5c709fc32ff3d47",
         ]
     );
 }

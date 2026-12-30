@@ -35,6 +35,15 @@
 //! as pits and lichen disappear with distance instead of keeping their average colour. The
 //! filter does not replace several samples.
 //!
+//! # Precision
+//!
+//! The normal of the surfaces that are not woven comes from height differences over about
+//! half a millimetre times the scale, more with a footprint. f32 coordinates are 0.06 mm
+//! apart 1 km from the origin, so far away or at a small scale those differences are coarse
+//! and the normal turns noisy, though it stays finite and deterministic. Keep `p` within
+//! about 100 m times the scale, for example by subtracting a local origin. A seed other than
+//! 0 shifts the noise by up to 256 m times the scale and costs some of this precision.
+//!
 //! # Determinism
 //!
 //! A sample depends only on the arguments, and it is computed only from operations that give
@@ -185,7 +194,8 @@ impl SurfaceSample {
 }
 
 /// [Bsdf] as plain numbers under snake-case names common in physically based shaders, for
-/// tools and agents to read and change.
+/// tools and agents. The fields can be changed and turned back into a [Bsdf] with
+/// [Self::to_bsdf]. [Self::to_json] only writes: there is no JSON parser here.
 ///
 /// This is an export of the model of this crate. It is not a MaterialX or OpenPBR document,
 /// and another renderer may give the same numbers another look.
@@ -400,14 +410,16 @@ impl Surface {
         let n = unit_normal(normal);
         if let Some(float) = self.weave() {
             let a = n.abs();
-            let (uv, warp) = if a.y >= a.x && a.y >= a.z {
-                (Vec2::new(p.x, p.z), Vec3::Z)
+            // The coordinates on the cloth and the directions in space in which they grow.
+            // Both sides of an axis share them.
+            let (uv, du, dv) = if a.y >= a.x && a.y >= a.z {
+                (Vec2::new(p.x, p.z), Vec3::X, Vec3::Z)
             } else if a.x >= a.z {
-                (Vec2::new(p.z, p.y), Vec3::Y)
+                (Vec2::new(p.z, p.y), Vec3::Z, Vec3::Y)
             } else {
-                (Vec2::new(p.x, p.y), Vec3::Y)
+                (Vec2::new(p.x, p.y), Vec3::X, Vec3::Y)
             };
-            return self.woven(float, uv, n, warp, footprint);
+            return self.woven(float, uv, n, du, dv, footprint);
         }
 
         let height = self.relief_at(p, footprint);
@@ -430,6 +442,10 @@ impl Surface {
     /// size of the sheet, with the normal and the direction of the warp yarns. Returns
     /// `None` for a surface that is not woven.
     ///
+    /// `u` grows towards `normal.cross(warp)`, as in [ClothWeave](crate::cloth::ClothWeave),
+    /// so give the normal of the side on which that holds. To shade the back of a sheet, turn
+    /// the returned normal around rather than the given one.
+    ///
     /// [ClothWeave::uvs]: crate::cloth::ClothWeave::uvs
     pub fn sample_weave(
         &self,
@@ -441,7 +457,9 @@ impl Surface {
         let float = self.weave()?;
         let uv = finite_point(uv.extend(0.0)).truncate();
         let n = unit_normal(normal);
-        Some(self.woven(float, uv, n, warp, finite_footprint(footprint)))
+        let dv = warp_tangent(n, warp);
+        let du = n.cross(dv);
+        Some(self.woven(float, uv, n, du, dv, finite_footprint(footprint)))
     }
 
     /// Weft yarns that a warp yarn passes over before it dips under one.
@@ -658,21 +676,31 @@ impl Surface {
         }
     }
 
-    fn woven(&self, float: i64, uv: Vec2, n: Vec3, warp: Vec3, footprint: f32) -> SurfaceSample {
+    /// The fabric at `uv`. The warp runs along v and the weft along u, and `du` and `dv` are
+    /// the gradients of those coordinates in space.
+    fn woven(
+        &self,
+        float: i64,
+        uv: Vec2,
+        n: Vec3,
+        du: Vec3,
+        dv: Vec3,
+        footprint: f32,
+    ) -> SurfaceSample {
         let yarn = self.weave_at(float, uv, footprint);
-        // The warp runs along v and the weft along u.
-        let flat = warp - n * n.dot(warp);
-        let spare = if n.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
-        let along_v = if flat.is_finite() && flat.length_squared() > 1e-12 {
-            flat.normalize_or_zero()
-        } else {
-            (spare - n * n.dot(spare)).normalize_or_zero()
-        };
-        let along_u = n.cross(along_v);
         // The yarn on top is bent across its own direction.
-        let across = if yarn.warp_on_top { along_u } else { along_v };
-        let normal = (n - across * yarn.slope).normalize_or(n);
-        let tangent = if yarn.warp_on_top { along_v } else { along_u };
+        let (across, along) = if yarn.warp_on_top { (du, dv) } else { (dv, du) };
+        let gradient = across * yarn.slope;
+        let normal = (n - (gradient - n * n.dot(gradient))).normalize_or(n);
+        // The yarn follows the surface where the coordinate across it stays the same.
+        let tangent = n.cross(across);
+        let tangent = if tangent.dot(along) < 0.0 {
+            -tangent
+        } else {
+            tangent
+        };
+        // Adding zero turns -0 into 0.
+        let tangent = tangent.normalize_or_zero() + Vec3::ZERO;
 
         let (warp_color, weft_color) = if float == 1 {
             (Vec3::new(0.60, 0.54, 0.43), Vec3::new(0.52, 0.47, 0.38))
@@ -754,6 +782,25 @@ fn finite_footprint(f: f32) -> f32 {
 
 fn unit_normal(n: Vec3) -> Vec3 {
     n.normalize_or(Vec3::Y)
+}
+
+/// The unit tangent along `warp` at the unit normal `n`. A warp that is zero, not finite or
+/// along the normal is replaced by some tangent.
+fn warp_tangent(n: Vec3, warp: Vec3) -> Vec3 {
+    // Scaled by the largest component first, so that no length overflows or vanishes.
+    let largest = warp.abs().max_element();
+    let warp = if warp.is_finite() && largest > 0.0 {
+        warp / largest
+    } else {
+        Vec3::ZERO
+    };
+    let flat = warp - n * n.dot(warp);
+    if flat.length_squared() > 1e-12 {
+        flat.normalize_or_zero()
+    } else {
+        let spare = if n.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
+        (spare - n * n.dot(spare)).normalize_or_zero()
+    }
 }
 
 /// Noise around 0 in `-0.5..=0.5` with `frequency` cells per metre. It fades to 0, its mean,

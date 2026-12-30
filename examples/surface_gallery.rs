@@ -201,7 +201,6 @@ fn main() -> io::Result<()> {
     };
     let (width, height, samples) = (number(0, 1280)?, number(1, 720)?, number(2, 4)?);
     let dir = PathBuf::from(args.get(3).map_or("out/surface_gallery", String::as_str));
-    std::fs::create_dir_all(&dir)?;
 
     for view in [View::Balls, View::Swatches] {
         let gallery = Gallery::new(view, height)?;
@@ -215,6 +214,8 @@ fn main() -> io::Result<()> {
         let out = try_render_dual(&gallery, &CpuRayonBackend::new(), cfg)?;
         let report = QaReport::evaluate(gallery.name(), 0, &out);
         let name = gallery.name();
+        // Only now, so that a refused size leaves no directory behind.
+        std::fs::create_dir_all(&dir)?;
         out.beauty
             .save_png(dir.join(format!("{name}_beauty.png")))?;
         out.clay.save_png(dir.join(format!("{name}_clay.png")))?;

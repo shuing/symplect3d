@@ -301,6 +301,37 @@ fn fnv(hash: &mut u64, word: u32) {
     }
 }
 
+/// A time computed as a strike time can fall just short of it in f64 and round up in f32.
+#[test]
+fn a_strike_that_rounds_keeps_its_step() {
+    for cadence in [108.0_f32, 100.0, 125.0, 160.0] {
+        let gait = Gait::new(GaitConfig {
+            cadence_spm: cadence,
+            ..GaitConfig::walk()
+        })
+        .unwrap();
+        for k in 0..=2000_i64 {
+            let t = k as f64 * 60.0 / f64::from(cadence);
+            let s = sample(&gait, t);
+            let steps = s.step_index as f64 + f64::from(s.step_phase);
+            assert!((steps - k as f64).abs() < 1e-6, "{cadence} {k}: {steps}");
+            assert!((0.0..1.0).contains(&s.step_phase), "{cadence} {k}");
+            assert!((0.0..1.0).contains(&s.stride_phase), "{cadence} {k}");
+            assert_eq!(
+                s.stride_phase >= 0.5,
+                s.foot == Foot::Right,
+                "{cadence} {k}: {} {}",
+                s.stride_phase,
+                s.step_index
+            );
+        }
+    }
+    // Just before time zero the walker is still in the step before the first strike.
+    let s = sample(&Gait::new(GaitConfig::walk()).unwrap(), -1e-20);
+    assert_eq!((s.step_index, s.foot), (-1, Foot::Right));
+    assert!(s.step_phase > 0.999 && s.stride_phase > 0.999);
+}
+
 #[test]
 fn samples_keep_their_bits() {
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;

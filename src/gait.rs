@@ -253,6 +253,10 @@ pub struct GaitSample {
     pub foot: Foot,
 }
 
+/// The largest f32 below 1 and below 0.5.
+const BELOW_ONE: f32 = 1.0 - f32::EPSILON / 2.0;
+const BELOW_HALF: f32 = 0.5 - f32::EPSILON / 4.0;
+
 /// A validated gait. See the [module documentation](self).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Gait {
@@ -280,17 +284,17 @@ impl Gait {
         // The phase is reduced in f64, so it stays sharp after hours.
         let stride_hz = f64::from(c.cadence_spm) / 120.0;
         let strides = time_s * stride_hz;
-        let mut phase = (strides - strides.floor()) as f32;
-        // A tiny negative time can round up to a whole stride.
-        if phase >= 1.0 {
-            phase = 0.0;
-        }
         let steps = strides * 2.0;
         let step_index = steps.floor() as i64;
-        let mut step_phase = (steps - steps.floor()) as f32;
-        if step_phase >= 1.0 {
-            step_phase = 0.0;
-        }
+        // Rounding to f32 can reach the next strike, for example at a time computed as a
+        // strike time. Both phases stay before it, so that they agree with the step.
+        let step_phase = ((steps - steps.floor()) as f32).min(BELOW_ONE);
+        let (first, last) = if step_index.rem_euclid(2) == 0 {
+            (0.0, BELOW_HALF)
+        } else {
+            (0.5, BELOW_ONE)
+        };
+        let phase = ((strides - strides.floor()) as f32).clamp(first, last);
 
         // Rates per stride (w) and per step (w2), and their sines and cosines.
         let w = TAU * (c.cadence_spm / 120.0);

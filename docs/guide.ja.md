@@ -1213,6 +1213,7 @@ $`\mathbf p`$: 画素の中心。$`\mathbf X_{t'}`$: その画素に今写って
 | `src/sea.rs` | FFT で作る、さまざまな長さの波 `Sea` |
 | `src/shore.rs` | 水が岩に当たる場所の気泡、泡、しぶきを上限付きのトレーサーで追い、岩の濡れも計算する `Whitewater` |
 | `src/soft_tissue.rs`、`src/soft_tissue/` | feature `adult-motion`：成人アバター専用の二次的な揺れ `SwayModel` |
+| `src/gait.rs` | `Gait`。歩行とジョギングの胸郭・骨盤の動きと着地を合成する |
 | `src/medium.rs` | `DensityGrid` と `Medium`。単一散乱と影をもつ煙、粉じん、雲 |
 | `src/fluid.rs` | `FluidGrid`。箱の中で体積を保ち、粒を運ぶ空気 |
 | `src/rigid.rs` | `RigidWorld`。接触、摩擦、反発をもつ凸形の剛体 |
@@ -1231,6 +1232,7 @@ $`\mathbf p`$: 画素の中心。$`\mathbf X_{t'}`$: その画素に今写って
 | `src/foliage.rs` | 葉の輪郭、葉脈、透け方 |
 | `src/mesh.rs` | 滑らかな法線を持つ `TriangleMesh`、薄い殻、尖った波の水面 |
 | `src/material/bsdf.rs` | クリアコート、シーン、導体、誘電体、ガラスを重ねる `Bsdf` |
+| `src/surface.rs` | 手続き的な質感プリセット。空間の点から色・起伏・法線・BSDF を返し、JSON に書き出せる |
 | `src/path.rs` | NEE と MIS を使う決定的なパストレーサー |
 | `src/envmap.rs` | `EnvMap`: `.hdr` と OpenEXR の一部を読む正距円筒図法の HDRI 環境光 |
 | `src/sampling.rs` | 画素内のサンプル点と、サンプリングを打ち切る条件 |
