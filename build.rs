@@ -1,6 +1,6 @@
 //! Records the Git commit of the sources for render proofs. Without a checkout of this
-//! package or without Git, both values are left out and the proof says `null`. No path of
-//! this machine goes into the binary.
+//! package or without Git, both values are left out and the proof says `null`. This script
+//! puts no path of this machine into the binary.
 
 use std::env;
 use std::path::{Path, PathBuf};

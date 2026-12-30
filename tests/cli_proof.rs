@@ -2,9 +2,10 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread::sleep;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The proof's own digest, to write proofs whose seal is right and whose content is not.
 #[allow(dead_code)]
@@ -234,7 +235,7 @@ fn a_changed_bit_in_a_png_fails() {
             failed[0].starts_with("FAIL  beauty_0000.png: the file differs"),
             "{stdout}"
         );
-        assert!(stdout.contains("ok    clay_0000.png"), "{stdout}");
+        assert!(stdout.contains("nothing was rendered"), "{stdout}");
         assert!(
             stderr.contains("verification failed with 1 problem"),
             "{stderr}"
@@ -681,20 +682,24 @@ fn a_broken_seal_is_said_before_anything_else_fails() {
 
 #[test]
 fn a_render_that_fails_midway_leaves_no_proof() {
-    let dir = Scratch::proven();
-    let text = dir.text(PROOF);
-    // Frame 0 can be written again, frame 1 cannot, because a directory has its name.
-    let first = field(&text, "\"artifacts\"", "path");
-    let second = first.replace("0000", "0001");
-    assert_ne!(first, second);
-    fs::remove_file(dir.path(PROOF)).unwrap();
-    fs::remove_file(dir.path("out").join(first)).unwrap();
-    fs::create_dir(dir.path("out").join(&second)).unwrap();
-    dir.render(&["--frames", "2"], 1);
-    assert!(
-        dir.path("out").join(first).is_file(),
-        "nothing was rendered"
-    );
+    let dir = Scratch::new();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_symplect3d"))
+        .current_dir(&dir.0)
+        .args(["render", "--width", "8", "--height", "8", "--out", "out"])
+        .args(["--frames", "1000", "--proof"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    // The outputs have passed their checks once the first frame is there. Then a directory
+    // takes the name of the last one.
+    while !dir.path("out/clay_0000.png").is_file() {
+        assert!(child.try_wait().unwrap().is_none(), "the render has ended");
+        sleep(Duration::from_millis(1));
+    }
+    fs::create_dir(dir.path("out/beauty_0999.png")).unwrap();
+    assert_eq!(child.wait().unwrap().code(), Some(1));
+    assert!(dir.path("out/beauty_0998.png").is_file());
     assert!(!dir.path(PROOF).exists());
 }
 
@@ -719,10 +724,8 @@ fn verify_removes_its_temporary_directory() {
     fs::create_dir(dir.path("tmp")).unwrap();
     verify("tmp", 0);
     assert_eq!(left(), 0);
-    // After a file that differs, and after settings that cannot be rendered.
-    let text = dir.text(PROOF);
-    let name = format!("out/{}", field(&text, "\"artifacts\"", "path"));
-    dir.flip_bit(&name, 40);
+    // After a new render that differs, and after settings that cannot be rendered.
+    dir.forge("\"samples\": 1", "\"samples\": 2");
     verify("tmp", 1);
     assert_eq!(left(), 0);
     dir.forge("\"sunset_pole_clouds\"", "\"no_such_scene\"");
@@ -747,4 +750,115 @@ fn a_directory_without_access_is_not_an_invalid_proof() {
         assert!(stderr.contains("cannot check"), "{stderr}");
     }
     allow(0o755);
+}
+
+#[test]
+fn files_are_compared_before_anything_is_rendered() {
+    let dir = Scratch::proven();
+    assert!(dir.verify(PROOF, 0).0.contains("note  rendering 1 frames"));
+    dir.flip_bit("out/clay_0000.png", 40);
+    let (stdout, _) = dir.verify(PROOF, 1);
+    assert!(!stdout.contains("note  rendering"), "{stdout}");
+    assert!(stdout.contains("nothing was rendered"), "{stdout}");
+}
+
+#[test]
+fn more_work_than_the_limit_is_not_rendered() {
+    let dir = Scratch::proven();
+    let limit = |max: &str, code| dir.run(&["verify", PROOF, "--max-work", max], code);
+    // 32 x 18 pixels, one sample, one frame.
+    limit("576", 0);
+    let output = limit("575", 2);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("pass --max-work 576"), "{stderr}");
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("rendering"));
+    limit("-1", 2);
+    // Without the option, a small proof cannot ask for years of work.
+    dir.forge("\"width\": 32", "\"width\": 8192");
+    dir.forge("\"height\": 18", "\"height\": 8192");
+    dir.forge("\"samples\": 1", "\"samples\": 16777216");
+    // Without the limit this would not end, so it is not waited for without one.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_symplect3d"))
+        .current_dir(&dir.0)
+        .args(["verify", PROOF])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if start.elapsed() > Duration::from_secs(60) {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("it renders the forged settings");
+        }
+        sleep(Duration::from_millis(5));
+    };
+    assert_eq!(status.code(), Some(2));
+}
+
+#[test]
+fn verify_keeps_one_frame_in_its_temporary_directory() {
+    let dir = Scratch::new();
+    dir.run(
+        &[
+            "render", "--width", "8", "--height", "8", "--frames", "300", "--out", "out", "--proof",
+        ],
+        0,
+    );
+    let temp = dir.path("tmp");
+    fs::create_dir(&temp).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_symplect3d"))
+        .current_dir(&dir.0)
+        .envs(["TMPDIR", "TMP", "TEMP"].map(|name| (name, &temp)))
+        .args(["verify", PROOF])
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut most = 0;
+    let status = loop {
+        let inside = fs::read_dir(&temp).unwrap().flatten();
+        let files = inside
+            .map(|dir| fs::read_dir(dir.path()).map_or(0, Iterator::count))
+            .sum();
+        most = most.max(files);
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        sleep(Duration::from_millis(1));
+    };
+    assert!(status.success());
+    // All frames together are 600 files.
+    assert!((1..=20).contains(&most), "{most} files at once");
+}
+
+#[test]
+fn outputs_that_cannot_be_read_back_are_refused_before_rendering() {
+    let dir = Scratch::new();
+    fs::create_dir_all(dir.path("out/clay_0000.png")).unwrap();
+    let output = dir.render(&[], 2);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("regular files"), "{stderr}");
+    assert!(!dir.path("out/beauty_0000.png").exists());
+    // A name that would reorder the text of a terminal.
+    dir.render(&["--qa-json", "out/x\u{202e}gnp.json"], 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fifo_does_not_hold_anything_up() {
+    let dir = Scratch::proven();
+    let fifo = dir.path("out/clay_0000.png");
+    fs::remove_file(&fifo).unwrap();
+    assert!(Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap()
+        .success());
+    let (stdout, _) = dir.verify(PROOF, 1);
+    assert!(stdout.contains("not a regular file"), "{stdout}");
+    dir.render(&[], 2);
 }

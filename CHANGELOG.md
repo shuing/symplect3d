@@ -9,7 +9,7 @@ The output of `render` without `--proof` has the same bytes as in v0.4.0.
 ### Added
 
 - `render --proof` writes a schema-versioned `proof.json` with the settings, the build, the QA of each frame and the SHA-256 of every output.
-- `verify <proof.json>` renders those settings again in a temporary directory and succeeds only if the files, the new render and the proof agree bit for bit. It rejects paths that leave the directory of the proof or pass through symbolic links. A proof is not signed.
+- `verify <proof.json>` renders those settings again in a temporary directory and succeeds only if the files, the new render and the proof agree bit for bit. It rejects paths that leave the directory of the proof or pass through symbolic links. It renders nothing if the files already differ from the proof, or if the proof asks for more than 2^34 pixel samples and `--max-work` does not allow that. A proof is not signed.
 
 ## [0.4.0] - 2026-12-30
 

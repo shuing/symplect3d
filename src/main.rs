@@ -57,7 +57,7 @@ USAGE:
   symplect3d info [--json]
   symplect3d list-scenes
   symplect3d render [OPTIONS]
-  symplect3d verify <proof.json> [--threads <n>]
+  symplect3d verify <proof.json> [--threads <n>] [--max-work <n>]
   symplect3d audio [OPTIONS]
   symplect3d benchmark [OPTIONS]  Time small frames, and estimate the time of a planned one
   symplect3d autotune [OPTIONS]   Find a good number of threads. This changes no setting
@@ -98,7 +98,10 @@ RENDER OPTIONS:
 VERIFY:
   Renders the settings of a proof again in a temporary directory, and succeeds only if the
   files beside the proof, the new render and the proof agree bit for bit. --threads replaces
-  the recorded number of threads. A proof is not signed: it does not show who made it
+  the recorded number of threads. A proof is not signed: it does not show who made it.
+  Nothing is rendered if the files already differ from the proof, or if it asks for more
+  pixel samples (width x height x samples x frames, of the region if any) than --max-work,
+  which is 2^34 by default
 
 AUDIO OPTIONS:
   --scene <name>       Same presets and default as render
@@ -875,15 +878,21 @@ fn cmd_render(args: &[&str], switches: &[&str], proof: Option<Option<&str>>) -> 
 
 fn cmd_verify(path: Option<&str>, args: &[&str]) -> io::Result<()> {
     let mut threads = None;
+    let mut max_work = proof::MAX_WORK;
     for pair in option_values(args) {
         let (flag, val) = pair?;
         match flag {
             "--threads" => threads = Some(parse_threads(flag, val)?),
+            "--max-work" => {
+                max_work = val.parse().map_err(|_| {
+                    invalid(format!("{flag} expects an unsigned integer, got {val:?}"))
+                })?;
+            }
             _ => return Err(invalid(format!("unknown verify option {flag:?}"))),
         }
     }
     let path = path.ok_or_else(|| invalid("verify needs the path of a proof.json"))?;
-    proof::verify(Path::new(path), threads)
+    proof::verify(Path::new(path), threads, max_work)
 }
 
 /// Assumes that the other frames take as long as the finished ones on average.

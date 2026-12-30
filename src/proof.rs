@@ -8,7 +8,7 @@
 //! A proof is not signed. It shows whether files and settings still match each other, not who
 //! made them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::error::Error;
 use std::fmt;
@@ -35,9 +35,14 @@ mod sha256;
 
 const SCHEMA: &str = "symplect3d.proof";
 const SCHEMA_VERSION: u32 = 1;
-/// Limits the size of a proof, and the work that reading one can ask for.
+/// The most frames and bytes of a proof. They limit its size, not the work of rendering it,
+/// which [MAX_WORK] does.
 const MAX_FRAMES: u32 = 10_000;
 const MAX_BYTES: u64 = 64 << 20;
+/// The most pixel samples (pixels of the region, times samples, times frames) that `verify`
+/// renders without `--max-work`: about 500 frames of 1920x1080 at 16 samples. A proof is
+/// only a small text file, so it must not be able to keep a machine busy for days.
+pub(crate) const MAX_WORK: u64 = 1 << 34;
 /// The files are results of the renderer, not measurements and not edited by hand.
 const DATA_ORIGIN: &str = "computed";
 /// Motion files with `--motion-background`, which estimates the motion of sky and water.
@@ -216,6 +221,16 @@ impl Parameters {
             motion_options: motion_options.unwrap_or_default(),
             options,
         })
+    }
+
+    /// The pixel samples of the render, which its time grows with.
+    fn work(&self) -> u64 {
+        let [width, height] = self
+            .region
+            .map_or([self.width, self.height], |r| [r[2], r[3]]);
+        [height, self.samples, self.frames]
+            .into_iter()
+            .fold(width.into(), |work: u64, n| work.saturating_mul(n.into()))
     }
 
     fn approximations(&self) -> Vec<String> {
@@ -632,13 +647,21 @@ fn base_of(proof: &Path) -> io::Result<PathBuf> {
     std::path::absolute(parent.unwrap_or(Path::new(".")))
 }
 
+/// Characters that change the order in which a terminal shows the text around them.
+fn is_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
 /// Rejects names that could mean another file here or on another system.
 fn check_name(name: &str) -> Result<(), &'static str> {
     if name.is_empty() || name == "." || name == ".." {
         Err("it has an empty, \".\" or \"..\" part")
     } else if name.contains(['\\', ':']) {
         Err("it has a backslash or a colon")
-    } else if name.chars().any(char::is_control) {
+    } else if name.chars().any(|c| c.is_control() || is_bidi_control(c)) {
         Err("it has a control character")
     } else if name.ends_with(['.', ' ']) {
         // Windows drops these, so that ".. " would mean "..".
@@ -769,10 +792,17 @@ impl Recorder {
         for frame in job.cfg.frame..=last {
             for (_, output) in job.outputs(frame) {
                 let name = relative(&base, &output)?;
-                resolve(&base, &name).map_err(|e| match e {
+                let full = resolve(&base, &name).map_err(|e| match e {
                     PathError::Unsafe(why) => invalid(format!("{}: {why}", output.display())),
                     PathError::Io(e) => name_file(e, "check", &output),
                 })?;
+                // A FIFO or a device could not be read back for its digest.
+                if fs::symlink_metadata(full).is_ok_and(|found| !found.is_file()) {
+                    return Err(invalid(format!(
+                        "{}: --proof requires outputs that are regular files",
+                        output.display()
+                    )));
+                }
             }
         }
         Ok(Self {
@@ -807,6 +837,12 @@ impl Recorder {
     pub(crate) fn publish(mut self, threads: usize) -> io::Result<()> {
         self.proof.threads = u32::try_from(threads).map_err(io::Error::other)?;
         let text = self.proof.to_text();
+        if text.len() as u64 > MAX_BYTES {
+            return Err(io::Error::other(
+                "the proof would be larger than verify reads; render fewer frames or use \
+                 shorter paths",
+            ));
+        }
         output::replace_file(&self.path, |file| file.write_all(text.as_bytes()))
             .map_err(|e| name_file(e, "write", &self.path))?;
         print_line(format_args!(
@@ -918,6 +954,33 @@ fn short(digest: &str) -> String {
         .collect()
 }
 
+/// How the size and digest of `what` differ from the entry of the proof.
+fn differs(listed: &Artifact, what: &str, bytes: u64, digest: &str) -> String {
+    format!(
+        "{what} differs from the proof: {bytes} bytes with SHA-256 {}…, the proof has {} \
+         bytes with {}…",
+        short(digest),
+        listed.bytes,
+        short(&listed.sha256)
+    )
+}
+
+/// What keeps the file on disk from matching its entry. Its path must have passed [resolve].
+fn check_file(base: &Path, listed: &Artifact, problems: &mut Problems) -> io::Result<()> {
+    let name = &listed.path;
+    match resolve(base, name)
+        .map_err(io::Error::from)
+        .and_then(|path| measure(&path))
+    {
+        Ok((bytes, digest)) if (bytes, &digest) != (listed.bytes, &listed.sha256) => {
+            problems.add(name, differs(listed, "the file", bytes, &digest))
+        }
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => problems.add(name, "the file is missing"),
+        Err(e) => problems.add(name, format_args!("cannot read the file: {e}")),
+    }
+}
+
 /// What keeps a file of the proof from matching its entry.
 fn compare(
     base: &Path,
@@ -944,31 +1007,12 @@ fn compare(
             ),
         )?;
     }
-    let expected = (listed.bytes, &listed.sha256);
-    let differs = |what: &str, bytes: u64, digest: &str| {
-        format!(
-            "{what} differs from the proof: {bytes} bytes with SHA-256 {}…, the proof has {} \
-             bytes with {}…",
-            short(digest),
-            listed.bytes,
-            short(&listed.sha256)
-        )
-    };
-    match resolve(base, name)
-        .map_err(io::Error::from)
-        .and_then(|path| measure(&path))
-    {
-        Ok((bytes, digest)) if (bytes, &digest) != expected => {
-            problems.add(name, differs("the file", bytes, &digest))?;
-        }
-        Ok(_) => {}
-        Err(e) if e.kind() == ErrorKind::NotFound => problems.add(name, "the file is missing")?,
-        Err(e) => problems.add(name, format_args!("cannot read the file: {e}"))?,
-    }
-    if (rendered.bytes, &rendered.sha256) != expected {
+    // Again, because it may have changed while the frames were rendered.
+    check_file(base, listed, problems)?;
+    if (rendered.bytes, &rendered.sha256) != (listed.bytes, &listed.sha256) {
         problems.add(
             name,
-            differs("a new render", rendered.bytes, &rendered.sha256),
+            differs(listed, "a new render", rendered.bytes, &rendered.sha256),
         )?;
     }
     if problems.0 == before {
@@ -1003,12 +1047,12 @@ fn check(base: &Path, proof: &Proof, rendered: &Proof, problems: &mut Problems) 
         )?;
     }
 
-    let mut listed = HashMap::new();
-    for artifact in &proof.artifacts {
-        if listed.insert(artifact.path.as_str(), artifact).is_some() {
-            problems.add(&artifact.path, "the proof lists it twice")?;
-        }
-    }
+    // [verify] has refused a path that is listed twice.
+    let mut listed: HashMap<_, _> = proof
+        .artifacts
+        .iter()
+        .map(|artifact| (artifact.path.as_str(), artifact))
+        .collect();
     for artifact in &rendered.artifacts {
         match listed.remove(artifact.path.as_str()) {
             Some(listed) => compare(base, listed, artifact, problems)?,
@@ -1069,14 +1113,28 @@ fn render_again(proof: &Proof, threads: Option<usize>) -> io::Result<Proof> {
     let refused = |e| outside_temp(e, &temp.0);
     let (last, _) = job.check().map_err(refused)?;
     let mut recorder = Recorder::new(&job, last, &temp.0.join("proof.json")).map_err(refused)?;
-    job.render(Some(threads), None, |qa, _, _| recorder.record(&job, qa))
-        .map_err(refused)?;
+    let p = &proof.parameters;
+    print_line(format_args!(
+        "note  rendering {} frames of {} at {}x{}, {} spp on {threads} threads",
+        p.frames, p.scene, p.width, p.height, p.samples
+    ))?;
+    job.render(Some(threads), None, |qa, _, _| {
+        recorder.record(&job, qa)?;
+        // The frame has its digests, so that only one frame at a time takes up space, also
+        // if the run is interrupted and leaves the directory behind.
+        for (_, output) in job.outputs(qa.frame) {
+            let _ = fs::remove_file(output);
+        }
+        Ok(())
+    })
+    .map_err(refused)?;
     Ok(recorder.proof)
 }
 
 /// Passes only if the proof, the files beside it and a new render agree bit for bit. Each
-/// file gets a line, `ok` or `FAIL`.
-pub(crate) fn verify(path: &Path, threads: Option<usize>) -> io::Result<()> {
+/// file gets a line, `ok` or `FAIL`. Nothing is rendered if the files already differ from
+/// the proof, or if it asks for more than `max_work` pixel samples.
+pub(crate) fn verify(path: &Path, threads: Option<usize>, max_work: u64) -> io::Result<()> {
     let start = Instant::now();
     let text = read_text(path)?;
     let sealed = is_sealed(&text);
@@ -1114,6 +1172,28 @@ pub(crate) fn verify(path: &Path, threads: Option<usize>) -> io::Result<()> {
         print_line(format_args!(
             "note  a build had uncommitted source changes, so its commit does not describe it"
         ))?;
+    }
+
+    let before = problems.0;
+    let mut names = HashSet::new();
+    for artifact in &proof.artifacts {
+        if !names.insert(&artifact.path) {
+            problems.add(&artifact.path, "the proof lists it twice")?;
+        }
+        check_file(&base, artifact, &mut problems)?;
+    }
+    if problems.0 > before {
+        print_line(format_args!(
+            "note  nothing was rendered, because files differ from the proof"
+        ))?;
+        return Err(io::Error::other(VerifyFailure(problems.0)));
+    }
+    let work = proof.parameters.work();
+    if work > max_work {
+        return Err(invalid(format!(
+            "the proof asks for {work} pixel samples, more than the limit of {max_work}; to \
+             render it, pass --max-work {work}"
+        )));
     }
 
     let rendered = render_again(&proof, threads)?;
@@ -1319,6 +1399,8 @@ mod tests {
             base.join("a").join("b.png")
         );
         for path in [
+            "x\u{202e}gnp",
+            "a/\u{2067}",
             "",
             "/etc/passwd",
             "..",
@@ -1369,5 +1451,43 @@ mod tests {
         let qa = outside_temp(io::Error::other(QaFailure(message.into())), temp);
         assert!(qa.get_ref().is_some_and(|inner| inner.is::<QaFailure>()));
         assert_eq!(qa.to_string(), "cannot write <temp>/a.png");
+    }
+
+    #[test]
+    fn work_counts_the_pixel_samples_of_the_region() {
+        let mut p = sample().parameters;
+        (p.width, p.height, p.samples, p.frames) = (100, 10, 3, 2);
+        p.region = None;
+        assert_eq!(p.work(), 6000);
+        p.region = Some([1, 2, 5, 4]);
+        assert_eq!(p.work(), 120);
+        // What a forged proof can hold must not wrap around to little work.
+        p.region = None;
+        (p.width, p.height, p.samples, p.frames) = (u32::MAX, u32::MAX, u32::MAX, u32::MAX);
+        assert_eq!(p.work(), u64::MAX);
+    }
+
+    #[test]
+    fn a_proof_that_verify_could_not_read_is_not_written() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.0.join("proof.json");
+        let mut proof = sample();
+        proof.qa.clear();
+        proof.artifacts = vec![Artifact {
+            path: "a".repeat(MAX_BYTES as usize),
+            role: "beauty".into(),
+            frame: 0,
+            bytes: 0,
+            sha256: String::new(),
+            data_origin: DATA_ORIGIN.into(),
+        }];
+        let recorder = Recorder {
+            path: path.clone(),
+            base: dir.0.clone(),
+            proof,
+        };
+        let e = recorder.publish(1).unwrap_err();
+        assert!(e.to_string().contains("larger than verify reads"), "{e}");
+        assert!(!path.exists());
     }
 }
