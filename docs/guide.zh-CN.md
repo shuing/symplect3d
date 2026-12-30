@@ -1257,6 +1257,7 @@ $`\mathbf p`$：像素中心。$`\mathbf X_{t'}`$：该像素当前显示的点�
 | `src/sea.rs` | 用 FFT 生成的多种波长的波浪 `Sea` |
 | `src/shore.rs` | `Whitewater`，用数量有上限的示踪粒子表示水撞击岩石处的气泡、泡沫和飞沫，并计算岩石的湿润程度 |
 | `src/soft_tissue.rs`、`src/soft_tissue/` | 特性 `adult-motion`：仅用于成人虚拟形象的次级运动 `SwayModel` |
+| `src/gait.rs` | `Gait`，合成步行与慢跑时胸廓和骨盆的运动以及落脚时刻 |
 | `src/medium.rs` | `DensityGrid` 与 `Medium`：带单次散射和阴影的烟、尘与云 |
 | `src/fluid.rs` | `FluidGrid`，盒中保持体积、携带颗粒的空气 |
 | `src/rigid.rs` | `RigidWorld`，带接触、摩擦和反弹的凸刚体 |
@@ -1277,6 +1278,7 @@ $`\mathbf p`$：像素中心。$`\mathbf X_{t'}`$：该像素当前显示的点�
 | `src/foliage.rs` | 叶子的轮廓、叶脉与透光 |
 | `src/mesh.rs` | 带平滑法线的 `TriangleMesh`、薄壳和尖浪水面 |
 | `src/material/bsdf.rs` | 分层的清漆、绒光、导体、电介质与玻璃 `Bsdf` |
+| `src/surface.rs` | 现成的程序化表面：由空间中的点得到颜色、起伏、法线和 BSDF，可导出 JSON |
 | `src/path.rs` | 使用 NEE 与 MIS 的确定性路径追踪器 |
 | `src/envmap.rs` | `EnvMap`：读取 `.hdr` 和部分 OpenEXR 的等距柱状 HDRI 环境光 |
 | `src/sampling.rs` | 像素内的采样点以及停止采样的条件 |
@@ -1314,6 +1316,7 @@ $`\mathbf p`$：像素中心。$`\mathbf X_{t'}`$：该像素当前显示的点�
 | `examples/twisted_rope.rs` | 搭在棒上的 19 股捻绳，或测量接触的开销 |
 | `examples/autumn_leaves.rs` | 叶子堆积并在低垂的太阳前飘落 |
 | `examples/lens_and_light.rs` | 薄透镜、色调曲线、泛光和超过 8 位的文件 |
+| `examples/surface_gallery.rs` | 用球体和样板绘制 `surface` 的程序化表面预设 |
 | `examples/saved_states.rs` | 按帧保存模拟状态并从文件渲染 |
 | `examples/impact_take.rs` | 把两个方块的碰撞按步保存到文件，并以任意顺序绘制 |
 | `examples/kernel_bench.rs` | 对每种模拟的一步计时并对结果取哈希 |

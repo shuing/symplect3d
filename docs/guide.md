@@ -1257,6 +1257,7 @@ Rows use columns. Read a row to see what a module depends on. The figure shows t
 | `src/sea.rs` | `Sea` waves of many lengths, built with an FFT |
 | `src/shore.rs` | `Whitewater`, bounded tracers of bubbles, foam and spray where water hits rock, and the wetness of the rock |
 | `src/soft_tissue.rs`, `src/soft_tissue/` | Feature `adult-motion`: `SwayModel`, secondary motion for adult avatars only |
+| `src/gait.rs` | `Gait`, synthetic motion of a walking or jogging thorax and pelvis with foot strikes |
 | `src/medium.rs` | `DensityGrid` and `Medium`: smoke, dust and cloud, with single scattering and shadows |
 | `src/fluid.rs` | `FluidGrid`, air that keeps its volume and carries grains in a box |
 | `src/rigid.rs` | `RigidWorld`, convex rigid bodies with contact, friction and bounce |
@@ -1277,6 +1278,7 @@ Rows use columns. Read a row to see what a module depends on. The figure shows t
 | `src/foliage.rs` | Outlines, veins and translucency of leaves |
 | `src/mesh.rs` | `TriangleMesh` with smooth normals, thin shells and choppy water surfaces |
 | `src/material/bsdf.rs` | `Bsdf`, layered clearcoat, sheen, conductor, dielectric and glass |
+| `src/surface.rs` | Ready-made procedural surfaces: colour, relief, normal and BSDF from a point in space, with JSON export |
 | `src/path.rs` | Deterministic path tracer with next-event estimation and multiple importance sampling |
 | `src/envmap.rs` | `EnvMap`: equirectangular HDRI light from `.hdr` and part of OpenEXR |
 | `src/sampling.rs` | Sample points within a pixel and when to stop sampling it |
@@ -1314,6 +1316,7 @@ Rows use columns. Read a row to see what a module depends on. The figure shows t
 | `examples/twisted_rope.rs` | A laid rope of 19 fibers over a rod, or the cost of contacts |
 | `examples/autumn_leaves.rs` | Leaves pile up and fall against a low sun |
 | `examples/lens_and_light.rs` | A thin lens, tone curves, bloom and files with more than 8 bits |
+| `examples/surface_gallery.rs` | The procedural surface presets of `surface` as balls and swatches |
 | `examples/saved_states.rs` | Saves a simulation per frame and renders from the files |
 | `examples/impact_take.rs` | Bakes the collision of two blocks into one file per step and draws the steps in any order |
 | `examples/kernel_bench.rs` | Times one step of each simulation and hashes the result |
