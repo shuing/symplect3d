@@ -4,6 +4,11 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+Both additions are library APIs. They add no dependency, and no built-in scene or command uses them.
+
+- Procedural gait. `gait::Gait` gives the position, velocity and acceleration of a walking or jogging thorax, its specific force, angular velocity and angular acceleration, the sway of the pelvis, the arm swing and the foot strikes at any time, with presets for a walk, a brisk walk and a jog. With the feature `adult-motion`, a sample converts into the `ThoraxDrive` of `soft_tissue::SwayModel`. The curves are synthetic artistic kinematics, not measurements of people.
+- Procedural surfaces. `surface::Surface` gives colour, relief, normal and BSDF of weathered pole concrete, limestone, wet basalt, powder snow, brushed plaster and plain and twill fabric from a point in metres, with settings for scale, wetness, weathering, relief, tint and seed. `BsdfParameters` writes the numbers of a `Bsdf` as JSON and reads them back into one. The recipes are artistic and were not measured from the materials, and the export is not a MaterialX document. `examples/surface_gallery.rs`.
+
 ## [0.4.0] - 2026-12-30
 
 The default output of `render`, `render --motion` and `audio` has the same bytes as in v0.3.0. New behavior comes from new options, library APIs, examples and a cargo feature. The motion and audio options follow findings that @kininarunote34 (きになるノート LAB) reported from a verification on Linux.

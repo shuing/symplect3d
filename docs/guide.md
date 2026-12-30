@@ -1268,6 +1268,7 @@ Rows use columns. Read a row to see what a module depends on. The figure shows t
 | `examples/twisted_rope.rs` | A laid rope of 19 fibers over a rod, or the cost of contacts |
 | `examples/autumn_leaves.rs` | Leaves pile up and fall against a low sun |
 | `examples/lens_and_light.rs` | A thin lens, tone curves, bloom and files with more than 8 bits |
+| `examples/surface_gallery.rs` | The procedural surface presets of `surface` as balls and swatches |
 | `examples/saved_states.rs` | Saves a simulation per frame and renders from the files |
 | `examples/impact_take.rs` | Bakes the collision of two blocks into one file per step and draws the steps in any order |
 | `examples/kernel_bench.rs` | Times one step of each simulation and hashes the result |

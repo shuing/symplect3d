@@ -18,13 +18,13 @@
 //! - [`camera`], [`render`], [`motion`], [`color`]
 //!
 //! **2. Appearance and light transport**: what light does at surfaces and between them.
-//! - [`material`], [`subsurface`], [`refraction`], [`caustics`], [`medium`]
+//! - [`material`], [`surface`], [`subsurface`], [`refraction`], [`caustics`], [`medium`]
 //! - [`envmap`], [`path`], [`sampling`], [`denoise`], [`hdr`], [`post`]
 //!
 //! **3. Physics simulation**: things that move, independent of the built-in scenes.
 //! - [`field`], [`sea`], [`shore`], [`fluid`], [`film`], [`drip`], [`foam`]
 //! - [`cloth`] (including [`cloth::LayeredClothWorld`]), [`strand`], [`rope`], [`leaf`], [`foliage`]
-//! - [`rigid`], [`balloon`], [`slug`], [`shishi_odoshi`]
+//! - [`rigid`], [`balloon`], [`slug`], [`shishi_odoshi`], [`gait`]
 //! - `soft_tissue` (feature `adult-motion`, adult avatars only)
 //!
 //! **4. Built-in scenes and verification**
@@ -62,6 +62,7 @@ pub mod film;
 pub mod fluid;
 pub mod foam;
 pub mod foliage;
+pub mod gait;
 #[cfg(feature = "wgpu")]
 pub mod gpu;
 pub mod hdr;
@@ -91,6 +92,7 @@ pub mod slug;
 pub mod soft_tissue;
 pub mod strand;
 pub mod subsurface;
+pub mod surface;
 mod yarn;
 
 /// Compiles the Rust examples in every README and guide, so the documentation cannot go stale.
