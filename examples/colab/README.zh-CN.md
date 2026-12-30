@@ -50,13 +50,14 @@
 | `PARITY_SAMPLES` | `4` |
 | `PARITY_RUNS` | `3` |
 | `RUN_GPU_RENDER_TESTS` | 已勾选（`True`） |
+| `RUN_FULL_TEST_SUITE` | 未勾选（`False`） |
 
 ## 第 3 步：在 Cell 4 中启用保存
 
 向下滚动到标题 **Cell 4**（**Report Export Options**），并在**运行之前**完成以下设置：
 
 - 勾选 `DOWNLOAD_FILES`，运行结束时浏览器会下载 `symplect3d_gpu_report.json` 和 `symplect3d_gpu_report.md`。
-- 如果还想在 Google Drive 中保存一份（或以此代替下载），请勾选 `SAVE_TO_DRIVE`。运行过程中 Colab 会请求访问您的 Drive。
+- 如果还想在 Google Drive 中保存一份（或以此代替下载），请勾选 `SAVE_TO_DRIVE`。Colab 会在运行接近结束、执行 Cell 4 时请求访问您的 Drive，请留意提示。副本保存在 `MyDrive/symplect3d_gpu_reports/`，文件名为 `symplect3d_<gpu>_<commit>_<time>.json` 和 `.md`。
 
 断开连接后，运行时上的文件会被删除，请务必先保存报告。
 
@@ -73,22 +74,24 @@
 
 | 单元格 | 应看到的内容 |
 | --- | --- |
-| 1 | 列出您的 NVIDIA GPU 的表格，以及 `Detected GPU(s):` |
+| 1 | 列出分配到的 NVIDIA GPU 的表格，以及 `Detected GPU(s):` |
 | 2 | `PASS: Verified real NVIDIA hardware Vulkan device(s):` |
 | 3 | `scripts/check_gpu_env.py: PASS`；`test result: ok.` 行中分别为 13 passed（`tests/gpu.rs`）、6 passed（`tests/gpu_render.rs`）和 4 passed（`gpu::tests`）；`parity` 输出中，两个场景的 `Hits` 行均以 `pass=true` 结尾；最后是 `Cell 3 complete.` |
 | 4 | 报告正文，以及 `Saved JSON report to:` 和 `Saved Markdown report to:` |
 
 上述测试数量对应当前的 `main`，其他版本可能不同。报告的 **Pending / Unverified Items** 会注明仅运行了 GPU 测试。在默认设置下这是正常现象，并非失败。
 
-如果只找到 `llvmpipe` 等软件渲染器，Cell 2 会有意报错停止。此时请检查第 1 步后重新运行。
+如果 Cell 1 失败，说明没有分配到 GPU，请检查第 1 步。如果 Colab 提议在没有 GPU 的情况下连接，请拒绝并稍后重试。如果只找到 `llvmpipe` 等软件渲染器，Cell 2 会有意报错停止，此时请检查第 1 步后重新运行。
 
 **分享结果时**（交给 AI 代理，或发布到 [GitHub Issue](https://github.com/tuzuminami/symplect3d/issues)），请附上或粘贴 `symplect3d_gpu_report.json` 和 `symplect3d_gpu_report.md` 两个文件。
 
-**如果某个单元格失败**，运行会在该处停止，并显示红色错误信息。请将该单元格的输出从第一行到最后一行**完整**复制后分享。
+**如果某个单元格失败**，运行会在该处停止，并显示红色错误信息。请将该单元格的输出从第一行到最后一行**完整**复制后分享。如果失败的是 **Cell 4**，请先不要断开连接：取消勾选 `SAVE_TO_DRIVE`，勾选 `DOWNLOAD_FILES`，然后只点击 Cell 4 的 ▶。
 
 ## 第 6 步：断开运行时（重要）
 
-报告保存后，请立即执行 **代码执行程序 → 断开连接并删除运行时**（`Runtime → Disconnect and delete runtime`）。GPU 运行时即使空闲，也会持续消耗算力单元或免费配额。关闭浏览器标签页不一定能停止它。
+`Saved JSON report to:` 和 `Saved Markdown report to:` 表示报告**仅保存在运行时上**，断开连接后运行时上的文件会被删除。请先确认下载文件夹或 Google Drive 中已有这些文件。如果没有，请在 Cell 4 中勾选 `DOWNLOAD_FILES`，然后只点击 Cell 4 的 ▶，无需全部重新运行。
+
+拿到副本后，请立即执行 **代码执行程序 → 断开连接并删除运行时**（`Runtime → Disconnect and delete runtime`）。GPU 运行时即使空闲，也会持续消耗算力单元或免费配额。关闭浏览器标签页不一定能停止它。
 
 运行失败时，也请在复制错误信息后执行同样的操作。
 

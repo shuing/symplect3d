@@ -50,13 +50,14 @@ Google Colab をはじめて使う方向けの手引きです。ノートブッ�
 | `PARITY_SAMPLES` | `4` |
 | `PARITY_RUNS` | `3` |
 | `RUN_GPU_RENDER_TESTS` | チェックあり（`True`） |
+| `RUN_FULL_TEST_SUITE` | チェックなし（`False`） |
 
 ## 手順 3：Cell 4 で保存を有効にする
 
 見出し **Cell 4**（**Report Export Options**）まで下へスクロールし、**実行する前に**次を設定してください。
 
 - `DOWNLOAD_FILES` にチェックを入れると、実行の終了時に `symplect3d_gpu_report.json` と `symplect3d_gpu_report.md` がブラウザにダウンロードされます。
-- Google ドライブにも保存したい場合（またはダウンロードの代わりにする場合）は、`SAVE_TO_DRIVE` にチェックを入れます。この場合は、実行中にドライブへのアクセス許可を求められます。
+- Google ドライブにも保存したい場合（またはダウンロードの代わりにする場合）は、`SAVE_TO_DRIVE` にチェックを入れます。この場合は、実行の終わり近く（Cell 4）でドライブへのアクセス許可を求められるので、表示を見逃さないようにしてください。コピーは `MyDrive/symplect3d_gpu_reports/` に、`symplect3d_<gpu>_<commit>_<time>.json` と `.md` という名前で保存されます。
 
 ランタイム上のファイルは、接続を解除すると削除されます。先にレポートを保存してください。
 
@@ -73,22 +74,24 @@ Google Colab をはじめて使う方向けの手引きです。ノートブッ�
 
 | セル | 表示される内容 |
 | --- | --- |
-| 1 | お使いの NVIDIA GPU が載った表と、`Detected GPU(s):` |
+| 1 | 割り当てられた NVIDIA GPU が載った表と、`Detected GPU(s):` |
 | 2 | `PASS: Verified real NVIDIA hardware Vulkan device(s):` |
 | 3 | `scripts/check_gpu_env.py: PASS`。`test result: ok.` の行で 13 passed（`tests/gpu.rs`）、6 passed（`tests/gpu_render.rs`）、4 passed（`gpu::tests`）。`parity` の出力で、2 つのシーンそれぞれの `Hits` の行の末尾が `pass=true`。最後に `Cell 3 complete.` |
 | 4 | レポートの本文と、`Saved JSON report to:`、`Saved Markdown report to:` |
 
 テスト件数は現在の `main` のものです。別のバージョンでは異なる場合があります。レポートの **Pending / Unverified Items** には、GPU のテストのみを実行した旨が記載されます。既定の設定ではこれが正常で、失敗ではありません。
 
-`llvmpipe` などのソフトウェア描画しか見つからない場合、Cell 2 は意図的にエラーで停止します。その場合は、手順 1 を確認してから実行し直してください。
+Cell 1 が失敗する場合は、GPU が割り当てられていません。手順 1 を確認してください。GPU なしでの接続を提案されたら断り、時間をおいて試してください。`llvmpipe` などのソフトウェア描画しか見つからない場合、Cell 2 は意図的にエラーで停止します。その場合も、手順 1 を確認してから実行し直してください。
 
 **結果を共有する場合**（AI エージェントに渡す、または [GitHub Issue](https://github.com/tuzuminami/symplect3d/issues) に投稿する）は、`symplect3d_gpu_report.json` と `symplect3d_gpu_report.md` の両方を添付するか、内容を貼り付けてください。
 
-**セルが失敗した場合**は、そこで実行が止まり、赤いエラーが表示されます。そのセルの出力を、最初の行から最後の行まで**すべて**コピーして共有してください。
+**セルが失敗した場合**は、そこで実行が止まり、赤いエラーが表示されます。そのセルの出力を、最初の行から最後の行まで**すべて**コピーして共有してください。失敗したのが **Cell 4** の場合は、まだ接続を解除しないでください。`SAVE_TO_DRIVE` のチェックを外し、`DOWNLOAD_FILES` にチェックを入れて、Cell 4 の ▶ だけを押してください。
 
 ## 手順 6：ランタイムの接続を解除する（重要）
 
-レポートを保存したら、すぐに **ランタイム → ランタイムを接続解除して削除**（`Runtime → Disconnect and delete runtime`）を実行してください。GPU ランタイムは、何もしていなくてもコンピューティングユニットや無料枠を消費し続けます。ブラウザのタブを閉じても、停止するとは限りません。
+`Saved JSON report to:` と `Saved Markdown report to:` は、レポートが**ランタイム上にだけ**保存されたことを示します。ランタイム上のファイルは、接続を解除すると削除されます。まず、ダウンロードフォルダか Google ドライブにファイルがあることを確認してください。ない場合は、Cell 4 の `DOWNLOAD_FILES` にチェックを入れて、Cell 4 の ▶ だけを押します。全体を実行し直す必要はありません。
+
+手元にコピーができたら、すぐに **ランタイム → ランタイムを接続解除して削除**（`Runtime → Disconnect and delete runtime`）を実行してください。GPU ランタイムは、何もしていなくてもコンピューティングユニットや無料枠を消費し続けます。ブラウザのタブを閉じても、停止するとは限りません。
 
 実行が失敗した場合も、エラーをコピーした後で同じ操作をしてください。
 
