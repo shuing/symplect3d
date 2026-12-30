@@ -554,7 +554,7 @@ impl SunsetPoleCloudsScene {
         }
     }
 
-    fn wire_sway(&self, time_sec: f32) -> f32 {
+    pub(crate) fn wire_sway(&self, time_sec: f32) -> f32 {
         sin(time_sec * 2.1) * 0.09 * self.wind.gust_envelope(time_sec)
     }
 }

@@ -1,5 +1,6 @@
 //! QA for the shared geometry buffer, neutral Clay and encoded RGB8 exposure.
 //! Geometry parity comes from the renderer. A pair of PNGs alone cannot prove it.
+//! [ParityReport] compares two renders of one frame, such as one from the CPU and one from a GPU.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -10,6 +11,10 @@ use crate::hdr::HdrImage;
 use crate::output::replace_file;
 use crate::post::ExposureSettings;
 use crate::render::{hash_geometry, DualRenderOutput};
+
+mod parity;
+
+pub use parity::{ImageDiff, ParityReport};
 
 /// A Beauty pixel is clipped white when all its channels reach this code value.
 /// Before dithering, `tonemap_agx` never lifts the darkest channel above 252.35 of 255,

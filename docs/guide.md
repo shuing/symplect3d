@@ -472,7 +472,7 @@ cargo run --release --features wgpu -- info
 RAYON_NUM_THREADS=2 cargo run --release --features wgpu --example gpu_particles -- 100000 30
 ```
 
-The cargo feature `wgpu` adds GPU compute through Vulkan, Metal, DirectX 12 or OpenGL ES. It is off by default, so a normal build stays small and needs no graphics driver. The example advances snow in a gusty wind on the CPU and then twice on the GPU, with native `f32` and with integer arithmetic only. It prints the time per step and a hash of the raw state for each run, and fails if a single bit differs. The arguments are particles and steps. Images are still rendered on the CPU.
+The cargo feature `wgpu` adds GPU compute through Vulkan, Metal, DirectX 12 or OpenGL ES. It is off by default, so a normal build stays small and needs no graphics driver. The example advances snow in a gusty wind on the CPU and then twice on the GPU, with native `f32` and with integer arithmetic only. It prints the time per step and a hash of the raw state for each run, and fails if a single bit differs. The arguments are particles and steps. The next section draws pictures on the GPU.
 
 To test the kernels without a GPU, install a software driver such as `mesa-vulkan-drivers` on Debian or Ubuntu and add `any` as the third argument. This command reproduces the single-thread Vulkan check.
 
@@ -499,6 +499,29 @@ Both drivers use the CPU, and neither fuses or reorders operations on its own. T
 GPUs from other vendors remain untested.
 
 `ParticleField::step` computes the time-dependent gust once per step and shares it across particles. For 20,000 particles over 40 steps, median CPU time fell 7.5–8.9% at 1, 2 and 4 threads compared with computing the gust per particle (7 alternating runs per build and thread count). Elapsed times varied with host load.
+
+### Preview the built-in scenes on the GPU
+
+```bash
+cargo build --release --features wgpu
+./target/release/symplect3d render --gpu --scene shore --width 1920 --height 1080 --samples 4 --out ./out/preview
+./target/release/symplect3d parity --json ./out/parity.json
+```
+
+`render --gpu` draws both built-in scenes on a hardware GPU, without a window. The CPU stays the reference: a picture of the GPU is close to it but does not have its bytes, and it can differ between GPUs and drivers. Use it to try out light, camera and time, and render the final frames without `--gpu`. If no hardware GPU is found, the command fails and does not switch to the CPU. `--gpu-allow-software` also accepts drivers that run on the CPU, such as lavapipe. They are for tests and not for speed. The GPU takes at most 4096 samples per pixel. More are refused before anything is rendered or written.
+
+`parity` renders the same frame on both, prints the times and compares the pictures, surface IDs and depths. It compares the picture of every run, also of the timed ones, and exits with `1` if one has less than 50 dB PSNR or 0.99 SSIM, if more than 0.1% of its pixels differ by over 2 code values, or if more than 0.1% show another surface or are over 1% nearer or farther. Pixels of these last two kinds share one limit. The printed values are those of the first run that fails, or else of the first run. The largest difference of a channel is printed without a limit, because a ray that grazes an edge can hit on one side and miss on the other, which changes single pixels a lot.
+
+On an Apple M3 Pro through Metal, frame 0 took this long (CPU with 11 threads / GPU, median in ms; 10 runs, 5 at 4K; Beauty and Clay together, without writing files):
+
+| Size, samples | `sunset_pole_clouds` | `snow_shore_macro` |
+| --- | --- | --- |
+| 640×360, 1 | 8.1 / 9.7 | 21.4 / 11.4 |
+| 1920×1080, 1 | 62.3 / 39.4 | 168.4 / 61.0 |
+| 1920×1080, 4 | 214.2 / 98.6 | 656.8 / 165.3 |
+| 3840×2160, 4 | 841.0 / 385.3 | 2651.8 / 638.3 |
+
+At 640×360 with 1 sample, the GPU is slower for the sunset scene. Other programs were running during the measurement. The first frame of a process also compiles the shader. In these eight comparisons, PSNR was at least 70.6 dB, SSIM at least 0.99998, at most 0.0005% of the pixels differed by over 2 code values and at most 2 pixels showed another surface. The largest difference of a channel was 165. Vulkan, DirectX 12, OpenGL ES and GPUs from other vendors remain untested for renders.
 
 ### Synthesize natural ambience and encode a preview
 
@@ -534,15 +557,17 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 | --- | --- | --- |
 | `info` | `--json` | Version, backend, worker count, CUDA status and, with the feature `wgpu`, GPU adapters. The JSON adds the build, CPU and memory |
 | `list-scenes` | — | Scene names and descriptions |
-| `render` | `--scene`, `--pass`, `--width`, `--height`, `--region`, `--frame`, `--frames`, `--fps`, `--samples`, `--shutter`, `--out`, `--qa-json`, `--motion`, `--motion-background`, `--motion-backward`, `--motion-masks`, `--threads`, `--progress` | PNG frames, optional reports and motion |
+| `render` | `--scene`, `--pass`, `--width`, `--height`, `--region`, `--frame`, `--frames`, `--fps`, `--samples`, `--shutter`, `--out`, `--qa-json`, `--motion`, `--motion-background`, `--motion-backward`, `--motion-masks`, `--threads`, `--progress`, `--gpu`, `--gpu-allow-software` | PNG frames, optional reports and motion |
 | `audio` | `--scene`, `--duration`, `--profile`, `--out` | 48 kHz / 24-bit / stereo WAV |
 | `benchmark` | `--width`, `--height`, `--runs`, `--threads`, `--estimate`, `--json` | Render times on this computer and an estimate for a planned frame |
 | `autotune` | `--width`, `--height`, `--runs`, `--json` | A recommended number of threads; no setting is changed |
+| `parity` | `--scene`, `--width`, `--height`, `--frame`, `--samples`, `--runs`, `--threads`, `--json`, `--gpu-allow-software` | Times of the CPU and the GPU for the same frame, and the distance between their pictures. Needs the feature `wgpu` |
 
 - `--scene` accepts `sunset_pole_clouds` (`pole`, default) and `snow_shore_macro` (`shore`). `--pass` accepts `beauty`, `clay`, `both` (default), `split` and `timeline`.
 - Dimensions, frame count, fps and samples must be positive integers. Limits are 32,768 per side, 67,108,864 pixels per frame and 16,777,216 samples per pixel. Frame indices start at 0 and must fit `u32`.
 - `--region X,Y,W,H` renders only that part of the frame. Its pixels have the bits that they have in the whole frame, and the report and `geometry_hash` describe the region.
 - `--shutter` takes degrees that divide 360, such as 180 for half a frame. Every sample of a pixel then sees its own moment. With 1 sample there is no blur. A moving shape appears as up to as many sharp copies as there are samples, the camera stands still, and all moments are prepared at once.
+- `--gpu` draws on the GPU and needs the feature `wgpu`. It works with every `--pass`, `--region`, `--shutter` and `--qa-json`, with up to 4,096 samples. Motion files still come from the CPU. Without the feature, `--gpu` and `parity` exit with `2` and name the build command.
 - `--motion <path.flo>` writes the motion of each pixel to the next frame as a Middlebury `.flo` file, with `_mask.png` (0 unknown, 64 outside, 128 hidden, 255 visible) and `_ids.png` (surface IDs). With several frames, each name gains its frame number. Water and sky have no motion unless `--motion-background` is given.
 - Three options add to `--motion` and leave its files as they are, except that `--motion-background` fills in pixels that were unknown. `--motion-background` gives motion to the sky, the clouds and the water. It is an approximation: a cloud moves as one point at its mean depth, and water drifts with its ripples while the waves lift it. `--motion-backward` adds `_back.flo` and `_back_mask.png`, the motion to the previous frame, all unknown for frame 0. `--motion-masks` adds `_validity.png`, and with the backward motion `_back_validity.png`: 255 safe to warp, 192 at an edge of an object in either frame, 128 occluded, 64 outside, 0 unknown. To compare a warped picture, keep only the pixels with 255.
 - `--profile` is `legacy` (default), the sound of v0.3.0, or `balanced`. The legacy sound has most of its energy below 200 Hz, which small speakers cannot play. `balanced` rolls the rumble off and adds a rush and a hiss that follow the gusts and the waves. In 30 s clips, the share of the energy below 200 Hz falls from 81% to 31% for the wind and from 88% to 16% for the surf.
@@ -1158,6 +1183,8 @@ To draw a film, add `Film::sample` to the height of the surface below it. It ret
 
 `gpu::Gpu` runs WGSL kernels and needs the cargo feature `wgpu`. `Gpu::open` picks a hardware GPU and compares its noise with the CPU at 1,024 points before any use. If there is no such GPU it returns an error, and the caller can use the CPU for the same bits. `Gpu::step_particles` matches `ParticleField::step` bit for bit and keeps the particles on the GPU between steps, so pass many time values at once. `Gpu::fbm3` evaluates noise at many points.
 
+`Gpu::render` draws a built-in scene, with any values in its public fields, and returns the same `DualRenderOutput` as the CPU. It uses plain `f32` and is only close to the CPU. `RenderOptions` other than the region, the shutter, the moving camera, the exposure and the tone mapper return an error. `qa::ParityReport::compare` measures how far two renders of one frame are apart.
+
 For large batches, call `Gpu::check_particle_batch(particles, steps)` before allocating the field and time array. It checks device size limits. If a step is rejected, check the input before retrying. The CPU wrapper `ParticleField::step` panics on invalid updates.
 
 Compile custom WGSL modules with `Gpu::kernel` and call `Gpu::launch` on the **same `Gpu` instance**. Supply at least one data word when both the item count and pass count are positive. Keep every access in bounds. An item may write only words that no other item reads or writes. If a kernel rejects items, the error names the lowest item of the first failing pass, and the input stays unchanged.
@@ -1206,7 +1233,8 @@ Rows use columns. Read a row to see what a module depends on. The figure shows t
 | `src/film.rs` | `Liquid` presets and the solver `Film` for thin layers that run, drain and level on walls, floors and ceilings |
 | `src/subsurface.rs` | `Skin` pigments, the layered diffusion solver `Subsurface` and shading of translucent bodies |
 | `src/gpu.rs` | Feature `wgpu`: `Gpu` device selection with a bit check, `Kernel` launches, batched noise and particle steps |
-| `src/gpu/*.wgsl` | Exact arithmetic on `u32` or native `f32`, noise, the particle step and the frame around every kernel |
+| `src/gpu/render.rs` | Feature `wgpu`: `Gpu::render`, which draws the built-in scenes for previews |
+| `src/gpu/*.wgsl` | Exact arithmetic on `u32` or native `f32`, noise, the particle step, the frame around every kernel, and the shaders of the built-in scenes |
 | `src/heightmap.rs` | `HeightMap`, ray intersection with a surface given as a height over the ground |
 | `src/refraction.rs` | `ClearMedium`: refraction, Fresnel reflection and absorption in water and other clear media |
 | `src/caustics.rs` | Light gathered on a floor below a wavy surface |
@@ -1224,6 +1252,7 @@ Rows use columns. Read a row to see what a module depends on. The figure shows t
 | `src/render.rs` | Lockstep `try_render_dual` / `render_dual`, `TimelineSchedule` (1-frame Beauty⇔Clay hard cuts), PNG & split output |
 | `src/audio.rs` | 48 kHz 24-bit stereo procedural natural ASMR synthesizer, impact sounds (`ring`) & WAV writer |
 | `src/qa.rs` | Rust-native parity/chroma/luminance verifier & JSON report exporter |
+| `src/qa/parity.rs` | `ParityReport`: PSNR, SSIM, largest difference, surfaces and depths of two renders of one frame |
 | `src/balloon.rs` | `Balloon`, a rubber membrane around water that keeps its volume, and bursting |
 | `src/drip.rs` | `Drip`: drops that neck and fall, and threads of liquid between two surfaces |
 | `src/slug.rs` | `Slug` crawling on its mucus and `TrailPatch` for the trail |
@@ -1237,7 +1266,7 @@ Rows use columns. Read a row to see what a module depends on. The figure shows t
 | `src/denoise.rs` | Edge-stopping À-Trous filter for renders with few samples |
 | `src/hdr.rs` | Linear images, buffers for compositing, 16-bit PNG, Radiance HDR and OpenEXR |
 | `src/post.rs` | Exposure and bloom before the tone curve, for Beauty only |
-| `src/machine.rs` | Private to the command line: `info`, `benchmark` and `autotune` |
+| `src/machine.rs` | Private to the command line: `info`, `benchmark`, `autotune` and `parity` |
 | `src/output.rs` | Private writer that renames each PNG, report and WAV into place when it is complete |
 | `src/scenes/` | Runnable example scenes (`sunset_pole_clouds`, `snow_shore_macro`) |
 | `examples/cloth_drape.rs` | Drops four fabrics onto a ball, prints timings and state hashes, and writes OBJ meshes |
@@ -1314,7 +1343,7 @@ Give a multimodal reviewer such as Claude Opus 5.6 the original pair, all three 
 - On shared hosts use `CARGO_BUILD_JOBS=2` and `RAYON_NUM_THREADS=2`. Give jobs separate output directories and serialize heavy renders with `flock` on Linux.
 - Compare `geometry_hash` under identical settings. It tracks only the first sample’s surface ID and depth rounded to 0.1 mm in these scenes. A match is a regression check with limited coverage.
 - Run `cargo test --test render serial_and_rayon` to compare renders and particle steps using 1, 2 and 4 Rayon workers against a serial reference. The tests check both RGB buffers, surface IDs and the raw bits of depth, particle position and velocity. `cargo test --test cloth`, `cargo test --test layered_cloth`, `cargo test --test strand`, `cargo test --test subsurface`, `cargo test --test leaf`, `cargo test --test film` and `cargo test --test shishi_odoshi` do the same for cloth, layered cloth, threads, skin, leaves, films and the shishi-odoshi.
-- Run `cargo test --features wgpu --test gpu` to compare the GPU kernels with the CPU bit for bit on every adapter of the machine. Without an adapter these tests are skipped, or fail if `SYMPLECT3D_REQUIRE_GPU=1` is set.
+- Run `cargo test --features wgpu --test gpu` to compare the GPU kernels with the CPU bit for bit on every adapter of the machine. Without an adapter these tests are skipped, or fail if `SYMPLECT3D_REQUIRE_GPU=1` is set. `--test gpu_render` compares the GPU renders with the CPU within the limits of `ParityReport` in the same way.
 - When a review returns `NEEDS_FIX`, isolate the affected frame, add a regression test and rerender. Check the report and a 1:1 crop before marking `PASS`.
 
 ### 6.4 Textures and external assets
