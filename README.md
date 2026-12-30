@@ -31,7 +31,7 @@ Decide what enters your project. The default is the engine alone.
 | Choice | What it adds | License |
 | --- | --- | --- |
 | [Engine only](#1-engine-only-the-default) (default) | The Rust engine | MIT; its Cargo dependencies have permissive licenses of their own |
-| [Engine with opt-in secondary motion](#2-engine-with-opt-in-secondary-motion) | `--features adult-motion` | MIT, with the NatuPy notice |
+| [Engine with opt-in features](#2-engine-with-opt-in-features) | `--features wgpu`, `--features adult-motion` | MIT; `wgpu` brings permissive Cargo dependencies, `adult-motion` needs the NatuPy notice |
 | [External CC0 assets](#3-external-cc0-assets-kept-outside-symplect3d) | Files you download yourself | CC0 1.0, from their authors |
 
 ### 1. Engine only (the default)
@@ -45,10 +45,10 @@ cargo build --release
 To use it as a library, run this in your own project. symplect3d is not published on crates.io, so Cargo takes it from the Git tag.
 
 ```bash
-cargo add symplect3d --git https://github.com/tuzuminami/symplect3d --tag v0.4.0
+cargo add symplect3d --git https://github.com/tuzuminami/symplect3d --tag v0.5.0
 ```
 
-The default build has four direct dependencies, `crc32fast`, `glam`, `png` and `rayon`, and leaves `adult-motion` off. symplect3d bundles no 3D mesh files, image textures or motion files. Its own code is MIT, and so are the parts ported from Arm Optimized Routines ([notice](LICENSES/Arm-MIT.txt)). The dependencies, direct and indirect, declare MIT, Apache-2.0, Zlib or 0BSD terms, listed in [LICENSES/dependencies.txt](LICENSES/dependencies.txt).
+The default build has four direct dependencies, `crc32fast`, `glam`, `png` and `rayon`, and leaves `wgpu` and `adult-motion` off. symplect3d bundles no 3D mesh files, image textures or motion files. Its own code is MIT, and so are the parts ported from Arm Optimized Routines ([notice](LICENSES/Arm-MIT.txt)). The dependencies, direct and indirect, declare MIT, Apache-2.0, Zlib or 0BSD terms, listed in [LICENSES/dependencies.txt](LICENSES/dependencies.txt).
 
 Check this on your own machine, in the clone, with Python 3.10 or newer:
 
@@ -58,16 +58,21 @@ python3 scripts/check_provenance.py --check-deps   # declared licenses of the Ca
 cargo tree --depth 1 --edges normal                # direct dependencies of the default build
 ```
 
-### 2. Engine with opt-in secondary motion
+### 2. Engine with opt-in features
+
+Both features are off by default, and you choose each one separately:
 
 ```bash
-cargo build --release --features adult-motion
+cargo build --release --features wgpu           # GPU preview and parity
+cargo build --release --features adult-motion   # secondary motion
 ```
 
-In your own project:
+`wgpu` adds the `wgpu` and `pollster` crates and their dependencies, and needs a GPU with Metal, Vulkan or DirectX 12 to run. Their permissive terms are listed in [LICENSES/dependencies.txt](LICENSES/dependencies.txt); they include Apache-2.0, ISC, Unicode-3.0 and, for one crate, CC0-1.0. See the [GPU verification guide](docs/gpu-verification.md).
+
+Secondary motion in your own project:
 
 ```bash
-cargo add symplect3d --git https://github.com/tuzuminami/symplect3d --tag v0.4.0 --features adult-motion
+cargo add symplect3d --git https://github.com/tuzuminami/symplect3d --tag v0.5.0 --features adult-motion
 ```
 
 This adds `symplect3d::soft_tissue`, for explicitly confirmed adult avatars only. It is adapted from the `400_bra` case of [NatuPy](https://github.com/mino-minomushi/NatuPy) by `mino-minomushi`, MIT, Copyright (c) 2026 るー (`@ru__ru__ru__ru`); the full notice is in [LICENSES/NatuPy-MIT.txt](LICENSES/NatuPy-MIT.txt). No third-party validation CSV is bundled. The coefficient file `src/soft_tissue/400_bra.bin` is part of the source you download either way, but only this feature compiles it in.
@@ -342,16 +347,16 @@ cargo run --release -- render --scene pole --samples 4 --out out/pole
 
 `out/pole/` now holds a Beauty and a Clay image. Use `--scene shore` for a snowy beach. The [guide](docs/guide.md#3-installation--quick-start) continues from here with films, sound and checks.
 
-### New in version 0.4.0
+### New in version 0.5.0
 
-- **Water on rocks.** `shore::Whitewater` adds spray, foam, bubbles and wet rock where water runs against a rock, and the `rock_pool` example shows them as a wave breaks into a carved pool.
-- **Layers of cloth.** `cloth::LayeredClothWorld` dresses a moving body in several sheets without letting them cross.
-- **Motion and sound for editing.** `render --motion` can also cover the sky and the water (`--motion-background`, an approximation), point to the previous frame (`--motion-backward`) and write masks for warping (`--motion-masks`). `audio --profile balanced` is a sound that small speakers can play.
-- **Compute once, draw later.** The `impact_take` example computes a collision once and then draws any step from its own file, in any order.
-- **For coding agents.** An [agent skill](skills/symplect3d/SKILL.md) leads to a first checked pair: `npx skills add tuzuminami/symplect3d`.
-- **Adult avatars only.** The cargo feature `adult-motion`, off by default, adds secondary motion for one case, ported from [NatuPy](https://github.com/mino-minomushi/NatuPy).
+- **GPU preview.** A build with the cargo feature `wgpu` can draw the two built-in scenes on a GPU (`render --gpu`) and compare them with the CPU (`parity`). The CPU stays the reference; see the [GPU verification guide](docs/gpu-verification.md).
+- **Render proofs.** `render --proof` records the settings, the build and the SHA-256 of every output, and `verify` renders them again and compares bit for bit.
+- **Snow, sea water and wet stone.** `snow::Snowfall` and `SnowCover`, two colors of clear sea water, wet materials and dry limestone, for your own scenes.
+- **Close sounds.** `audio --profile asmr-snow` and `asmr-surf` synthesize quiet ambiences of falling snow and a rocky shore.
+- **Gait and surfaces.** `gait::Gait` gives synthetic walking and jogging motion, and `surface::Surface` gives procedural concrete, stone, snow, plaster and fabric.
+- **Guides.** [Craft tips](docs/craft-tips.md) and [production tips for dressed soft-body shots](prompts/dressed-softbody-tips.md).
 
-The default images and sound have the same bytes as those of 0.3.0. On the Mac used for this release, 954 Rust tests pass in the default build (11 ignored) and 228 Python tests pass ([measurements](docs/guide.md#measured-on-macos--2026-12-30-jst)). The [changelog](CHANGELOG.md) lists every change with its limits.
+The default images and sound of the CPU have the same bytes as those of 0.4.0. On the Mac used for this release, 1078 Rust tests pass in the default build (11 ignored) and 242 Python tests pass ([measurements](docs/guide.md#measured-on-macos--2026-12-31-jst)). The [changelog](CHANGELOG.md) lists every change with its limits.
 
 ## Works by the owner
 
@@ -388,7 +393,7 @@ Refraction in water, the sea, clouds and smoke, air flow, rocks, meshes of trian
 - **Ported code and data.** The `adult-motion` model is a Rust translation of [NatuPy](https://github.com/mino-minomushi/NatuPy) by mino-minomushi (るー, `@ru__ru__ru__ru`, MIT). Sines, cosines, exponentials and powers follow [Arm Optimized Routines](https://github.com/ARM-software/optimized-routines) (MIT).
 - **Design inspiration, without code, data or assets.** [Intertidal](https://github.com/jeantimex/Intertidal) by Yong Su (MIT) for whitewater, [Physika](https://github.com/voyager-so/physika) by voyager-so (Nullframe, Inc., MIT or Apache-2.0) for baking and replay, and [NeDO](https://github.com/zhojyu/nedo) by Jingyu Zhou and co-authors (Apache-2.0) for layered cloth.
 - **Community verification.** `@kininarunote34` (きになるノート LAB) verified symplect3d on Linux with a Ryzen 9 5950X (32 threads) and reported on `--motion` and `audio`. `@proxyhikaru` verified it on Windows 11 with a Core i7-13620H, CPU only, and a custom scene. JukaStudio verified v0.3.0 with Rust 1.85.1 on the CPU, on Linux with 4 threads and on Windows with a Ryzen 7 9700X (16 threads), and compared it with Blender 4.5.9 LTS Cycles on the CPU ([#132](https://github.com/tuzuminami/symplect3d/issues/132)).
-- **AI workflow.** Version 0.4.0 was developed under the owner's direction with Codex Astra, Claude Opus 5.6, Claude Sonnet 5.6 and Gemini 4 Neon.
+- **AI workflow.** Version 0.5.0 was developed under the owner's direction with Codex Astra, Claude Opus 5.6, Claude Sonnet 5.6 and Gemini 4 Neon.
 
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) has the copyright lines, licenses and pinned revisions.
 

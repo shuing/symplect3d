@@ -1,6 +1,6 @@
 English | [日本語](guide.ja.md) | [简体中文](guide.zh-CN.md) | [Back to the introduction](../README.md)
 
-# symplect3d guide (v0.4.0)
+# symplect3d guide (v0.5.0)
 
 > **symplect3d** is a CUDA-independent Rust library and CLI for procedural 3D scenes, paired Beauty and Clay renders, and synthesized natural ambience.
 
@@ -10,7 +10,7 @@ The details behind the [introduction](../README.md): measured environments, ever
 
 - [1. Overview & Philosophy](#1-overview--philosophy)
 - [2. Prerequisites & Verified Environments](#2-prerequisites--verified-environments)
-  <br>[Measured on macOS · 2026-12-30 JST](#measured-on-macos--2026-12-30-jst) · [Linux and Windows](#linux-and-windows) · [Smoke renders · 640×360](#smoke-renders--640360)
+  <br>[Measured on macOS · 2026-12-31 JST](#measured-on-macos--2026-12-31-jst) · [Linux and Windows](#linux-and-windows) · [Smoke renders · 640×360](#smoke-renders--640360)
 - [3. Installation & Quick Start](#3-installation--quick-start)
   <br>[Build and inspect the scenes](#build-and-inspect-the-scenes) · [Draw one picture in seven stages](#draw-one-picture-in-seven-stages) · [Render both scenes and export QA JSON](#render-both-scenes-and-export-qa-json) · [Check both pairs with OpenCV](#check-both-pairs-with-opencv) · [Benchmark and check reproducibility](#benchmark-and-check-reproducibility) · [Preview a one-frame cut](#preview-a-one-frame-cut) · [Simulate cloth](#simulate-cloth) · [Bake a collision and draw any step](#bake-a-collision-and-draw-any-step) · [Swing threads in the wind](#swing-threads-in-the-wind) · [Shade skin](#shade-skin) · [Add secondary motion to adult avatars](#add-secondary-motion-to-adult-avatars) · [Pour liquids down skin](#pour-liquids-down-skin) · [Blow leaves through a typhoon](#blow-leaves-through-a-typhoon) · [Simulate a shishi-odoshi and hear the knocks](#simulate-a-shishi-odoshi-and-hear-the-knocks) · [Draw water to the horizon](#draw-water-to-the-horizon) · [Look into clear water](#look-into-clear-water) · [Break a wave into a rock pool](#break-a-wave-into-a-rock-pool) · [Lay a cloud on the ground](#lay-a-cloud-on-the-ground) · [Send a powder cloud down a slope](#send-a-powder-cloud-down-a-slope) · [Roll rocks down a slope](#roll-rocks-down-a-slope) · [Blur what moves](#blur-what-moves) · [Haze the horizon](#haze-the-horizon) · [Place tens of thousands of rocks](#place-tens-of-thousands-of-rocks) · [Draw a draped sheet smoothly](#draw-a-draped-sheet-smoothly) · [Slide lather down a wall](#slide-lather-down-a-wall) · [Follow the motion between two frames](#follow-the-motion-between-two-frames) · [Simulate water balloons](#simulate-water-balloons) · [Let a slug crawl](#let-a-slug-crawl) · [Let liquid drip and pull threads](#let-liquid-drip-and-pull-threads) · [Twist a rope](#twist-a-rope) · [Let autumn leaves fall](#let-autumn-leaves-fall) · [Look through a lens](#look-through-a-lens) · [Render from saved states](#render-from-saved-states) · [Run a kernel on the GPU](#run-a-kernel-on-the-gpu) · [Synthesize natural ambience and encode a preview](#synthesize-natural-ambience-and-encode-a-preview) · [CLI reference](#cli-reference) · [Rust library usage](#rust-library-usage) · [Regions, layers and saved states](#regions-layers-and-saved-states)
 - [4. The Math and Where It Lives in the Code](#4-the-math-and-where-it-lives-in-the-code)
@@ -43,19 +43,19 @@ The whole path of a frame:
 
 Rust and Cargo **1.85+** (Edition 2021) build the library and CLI. Optional tools include Python **3.10+** with OpenCV and NumPy for diagnostics, plus FFmpeg with libx265 and FFprobe for video.
 
-### Measured on macOS · 2026-12-30 JST
+### Measured on macOS · 2026-12-31 JST
 
-All numbers in this chapter come from the code of v0.4.0 on one Mac, except the smoke-render timings, which were measured for v0.3.0 and v0.2.0, and the test counts, which include the unreleased changes and were measured with Rust `1.99.1` and `1.85.1`. The load average was about 4 when the audio was timed.
+All numbers in this chapter come from one Mac. The test counts and tool versions are those of v0.5.0. The audio timings were measured with the code of v0.4.0 and the smoke-render timings for v0.3.0 and v0.2.0, and neither was measured again. The load average was about 4 when the audio was timed.
 
 | Item | Measured on this Mac |
 | --- | --- |
 | OS / Kernel | macOS 27.2.1 · `Darwin 27.2.0 arm64` |
 | CPU / GPU / RAM | Apple M3 Pro · 5 performance + 6 efficiency cores · 14-core GPU · 18 GB RAM |
 | Rust / Cargo | `1.101.0` · Clippy and the tests also pass on `1.85.1` |
-| Python / OpenCV / NumPy | `Python 3.10.13` / `OpenCV 5.1.0` / `NumPy 2.2.6` |
-| `cargo test --locked` | **1005 passed, 0 failed**, 11 ignored · 335 library + 26 command line + 572 integration + 7 examples + 65 documentation · 0 compiler warnings |
-| `cargo test --locked --features adult-motion` | **1012 passed, 0 failed**, 11 ignored |
-| `SYMPLECT3D_REQUIRE_GPU=1 cargo test --locked --features wgpu` | **1045 passed, 0 failed**, 11 ignored · includes the 13 tests of `tests/gpu.rs` and the 6 of `tests/gpu_render.rs` on the Apple M3 Pro through Metal |
+| Python / OpenCV / NumPy | `Python 3.10.11` / `OpenCV 5.1.0` / `NumPy 2.2.6` |
+| `cargo test --locked` | **1078 passed, 0 failed**, 11 ignored · 335 library + 38 command line + 631 integration + 7 examples + 67 documentation · 0 compiler warnings |
+| `cargo test --locked --features adult-motion` | **1086 passed, 0 failed**, 11 ignored |
+| `SYMPLECT3D_REQUIRE_GPU=1 cargo test --locked --features wgpu` | **1118 passed, 0 failed**, 11 ignored · includes the 13 tests of `tests/gpu.rs` and the 6 of `tests/gpu_render.rs` on the Apple M3 Pro through Metal |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` · Clippy also with `--features wgpu`, `--features adult-motion` and `--all-features`; rustdoc also with `--features wgpu` and `--all-features` |
 | `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_release_check.py scripts/test_pgo.py scripts/test_farm.py scripts/test_review_sheet.py scripts/test_provenance.py scripts/test_compare_artifacts.py scripts/test_check_gpu_env.py` | **242 passed, 0 failed** |
 | `python3 scripts/check_provenance.py --check` | **PASS** · also `--check-deps` |
@@ -103,7 +103,7 @@ v0.4.0 writes the same reference pictures and QA reports as v0.3.0, byte for byt
 
 ## 3. Installation & Quick Start
 
-To choose between the engine alone, the opt-in `adult-motion` feature and external CC0 assets, and to check the licenses on your machine, see [Engine-Only vs. With Opt-in Models / External CC0 Assets](../README.md#engine-only-vs-with-opt-in-models--external-cc0-assets) in the README.
+To choose between the engine alone, the opt-in `wgpu` and `adult-motion` features and external CC0 assets, and to check the licenses on your machine, see [Engine-Only vs. With Opt-in Models / External CC0 Assets](../README.md#engine-only-vs-with-opt-in-models--external-cc0-assets) in the README.
 
 Several sections below quote timings and load averages from the shared Linux virtual machine that was used for v0.1.2 (Debian 13, Linux 6.12, x86-64, Intel Xeon, 8 vCPUs, 15 GiB RAM, no hardware GPU). They say so where they do, and they were not measured again since. Section 2 and the numbers that name the Apple M3 Pro come from the Mac.
 
@@ -267,7 +267,7 @@ On the v0.1.2 Linux VM, solving the tables took about 5 ms per skin. A 640×360 
 cargo test --locked --features adult-motion --lib soft_tissue
 ```
 
-The cargo feature `adult-motion`, off by default, adds `soft_tissue::SwayModel`, a Rust translation of one case, `400_bra`, of [NatuPy](https://github.com/mino-minomushi/NatuPy). It is for **adult avatars only**, and the caller has to confirm adulthood. It claims no medical accuracy and no garment performance. The command runs the tests of the model. To use it from your own crate, run `cargo add symplect3d --git https://github.com/tuzuminami/symplect3d --tag v0.4.0 --features adult-motion`.
+The cargo feature `adult-motion`, off by default, adds `soft_tissue::SwayModel`, a Rust translation of one case, `400_bra`, of [NatuPy](https://github.com/mino-minomushi/NatuPy). It is for **adult avatars only**, and the caller has to confirm adulthood. It claims no medical accuracy and no garment performance. The command runs the tests of the model. To use it from your own crate, run `cargo add symplect3d --git https://github.com/tuzuminami/symplect3d --tag v0.5.0 --features adult-motion`.
 
 ### Pour liquids down skin
 
@@ -508,7 +508,7 @@ cargo build --release --features wgpu
 ./target/release/symplect3d parity --json ./out/parity.json
 ```
 
-`render --gpu` draws both built-in scenes on a hardware GPU, without a window. The CPU stays the reference: a picture of the GPU is close to it but does not have its bytes, and it can differ between GPUs and drivers. Use it to try out light, camera and time, and render the final frames without `--gpu`. If no hardware GPU is found, the command fails and does not switch to the CPU. `--gpu-allow-software` also accepts drivers that run on the CPU, such as lavapipe. They are for tests and not for speed. The GPU takes at most 4096 samples per pixel. More are refused before anything is rendered or written.
+`render --gpu` draws both built-in scenes on a hardware GPU, without a window. The CPU stays the reference: a picture of the GPU is close to it but does not have its bytes, and it can differ between GPUs and drivers. Use it to try out light, camera and time, and render the final frames without `--gpu`. If no hardware GPU is found, the command fails and does not switch to the CPU. `--gpu-allow-software` also accepts drivers that run on the CPU, such as lavapipe. They are for tests and not for speed. The GPU takes at most 4096 samples per pixel. More are refused before anything is rendered or written. Setup on macOS and on Google Colab is described in the [GPU verification guide](gpu-verification.md).
 
 `parity` renders the same frame on both, prints the times and compares the pictures, surface IDs and depths. It compares the picture of every run, also of the timed ones, and exits with `1` if one has less than 50 dB PSNR or 0.99 SSIM, if more than 0.1% of its pixels differ by over 2 code values, or if more than 0.1% show another surface or are over 1% nearer or farther. Pixels of these last two kinds share one limit. The printed values are those of the first run that fails, or else of the first run. The largest difference of a channel is printed without a limit, because a ray that grazes an edge can hit on one side and miss on the other, which changes single pixels a lot.
 
@@ -591,7 +591,7 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 ### Rust library usage
 
 ```bash
-cargo add symplect3d --git https://github.com/tuzuminami/symplect3d --tag v0.4.0
+cargo add symplect3d --git https://github.com/tuzuminami/symplect3d --tag v0.5.0
 ```
 
 Cargo ignores the release profile of a dependency. For the timings above, set `codegen-units = 1` and `lto = "fat"` under `[profile.release]` in your own workspace. The output does not depend on them.
@@ -1378,7 +1378,7 @@ Where that page says "public-domain dedication", it means [CC0 1.0 Universal](ht
 - **v0.2.0** adds curved light in clear water, seas, smoke and clouds, air flow, rigid bodies, motion blur, meshes of triangles and many placed copies, lather and the motion on the screen to the library, with examples for each.
 - **v0.3.0** adds water balloons, a slug, drops and threads, ropes, leaves in contact, a path tracer with environment maps, layered materials, adaptive sampling, denoising, HDR output, a command line that machines can read and rendering on several machines. It also changes how Beauty is lit ([CHANGELOG](../CHANGELOG.md)).
 - **v0.4.0** adds whitewater at rocks (spray, foam, bubbles and wet rock), layered cloth that a moving body does not cross, motion to the previous frame and of the background with validity masks, a balanced audio profile, saved collisions, an agent skill and, behind `adult-motion`, secondary motion for adult avatars. The default pictures and sounds have the bytes of v0.3.0.
-- **Unreleased:** falling and lying snow, clear sea water, wet stone and two close ambiences.
+- **v0.5.0** adds GPU previews of the built-in scenes with a parity check behind `wgpu`, render proofs with `verify`, falling and lying snow, clear sea water, wet stone, two close ambiences, procedural gait and surfaces, and craft tips. The default output of the CPU has the bytes of v0.4.0.
 - **Under way:** speedups that change no bit ([#1](https://github.com/tuzuminami/symplect3d/issues/1)).
 - **Considered later:** breaking waves solved as a fluid. These are intentions, without a date.
 

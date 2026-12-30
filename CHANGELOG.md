@@ -4,24 +4,47 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
-The default output of the CPU has the same bytes as in v0.4.0. The procedural gait and surfaces are library APIs that add no dependency, and no built-in scene or command uses them. The new library blocks for a snowy street corner and a clear rocky cove are opt-in, and no built-in scene uses them yet.
+## [0.5.0] - 2026-12-31
 
-### Added
+The default output of the CPU has the same bytes as in v0.4.0. New behavior comes from new commands, options and library APIs. The GPU preview needs the cargo feature `wgpu`, which is off by default. The default build gains no dependency. No built-in scene uses the new snow, sea water, wet stone, gait or surface blocks.
 
-- `render --proof` writes a schema-versioned `proof.json` with the settings, the build, the QA of each frame and the SHA-256 of every output.
-- `verify <proof.json>` renders those settings again in a temporary directory and succeeds only if the files, the new render and the proof agree bit for bit. It rejects paths that leave the directory of the proof or pass through symbolic links. It renders nothing if the files already differ from the proof, or if the proof asks for more than 2^34 pixel samples and `--max-work` does not allow that. With a shutter, a sample counts for more, which limits it to 65,536 samples by default. A proof is not signed, and `--proof` cannot be used with `--gpu`.
-- `render --gpu` draws the built-in scenes on a hardware GPU, for previews, in builds with the cargo feature `wgpu`. The CPU stays the reference. The pictures are close to it but do not have its bytes. On an Apple M3 Pro through Metal, 1920×1080 with 4 samples took 99 ms instead of 214 ms for the sunset scene and 165 ms instead of 657 ms for the shore. At 640×360 with 1 sample, the sunset scene is slower than on the CPU. Other GPUs and APIs are untested. Without a hardware GPU the command fails, and `--gpu-allow-software` accepts software drivers for tests.
-- `parity` renders one frame on the CPU and the GPU, prints both times and compares the pictures of every run (PSNR, SSIM, largest difference), surfaces and depths. It fails beyond fixed limits.
-- Library: `gpu::Gpu::render` with `gpu::GpuScene`, `gpu::Gpu::check`, which refuses the same input without a GPU, and `scenes::BuiltinScene::build_gpu`. `qa::ParityReport` with `qa::ImageDiff` works in every build.
-- Falling and lying wet snow. `snow::Snowfall` gives the clustered flakes of *botan-yuki* (牡丹雪) at any time without the frames before it. They fall at the speed at which drag carries their weight, drift with the wind and swing in eddies, in `SnowLayer` boxes from near to far. `SnowCover` derives from the same flakes how much of an upward-facing surface they cover, as a share, a mask of clumps and a depth. `SnowSurface` shades a `Snowpack` with light from below its surface and with `Sparkle` glints that keep the mean light at any distance. The bits are the same at any thread count. Flakes do not collide or notice obstacles, and lying snow does not melt or slide.
-- Clear sea water and wet stone. `ClearMedium::mediterranean_turquoise` and `ClearMedium::mediterranean_emerald` add dissolved matter to the absorption of pure water, in plausible amounts that were not measured at a place. `Material::wetted` darkens a porous material by Ångström's formula and gives it a smooth film of water, for example for `shore::Whitewater::wetness`. `material::limestone_material` is dry pale limestone.
-- `audio --profile asmr-snow` and `audio --profile asmr-surf`, in the library `audio::synthesize_asmr` with `AsmrAmbience`: close, quiet ambiences of snow that lands on leaves and of gentle waves on a rocky shore with bubbles and pebbles. Less than 0.3% of their energy lies below 200 Hz. They are models, fitted to no recording.
-- Procedural gait. `gait::Gait` gives the position, velocity and acceleration of a walking or jogging thorax, its specific force, angular velocity and angular acceleration, the sway of the pelvis, the arm swing and the foot strikes at any time, with presets for a walk, a brisk walk and a jog. With the feature `adult-motion`, a sample converts into the `ThoraxDrive` of `soft_tissue::SwayModel`. The curves are synthetic artistic kinematics, not measurements of people.
-- Procedural surfaces. `surface::Surface` gives colour, relief, normal and BSDF of weathered pole concrete, limestone, wet basalt, powder snow, brushed plaster and plain and twill fabric from a point in metres, with settings for scale, wetness, weathering, relief, tint and seed. `BsdfParameters` holds the numbers of a `Bsdf`, converts back into one and writes them as JSON; it does not read JSON. The recipes are artistic and were not measured from the materials, and the export is not a MaterialX document. `examples/surface_gallery.rs`.
+### Added: GPU preview and verification
+
+- `render --gpu` draws the built-in scenes on a hardware GPU, for previews, in builds with the cargo feature `wgpu`. The CPU stays the reference. The pictures are close to it but do not have its bytes. On an Apple M3 Pro through Metal, 1920×1080 with 4 samples took 99 ms instead of 214 ms for the sunset scene and 165 ms instead of 657 ms for the shore. At 640×360 with 1 sample, the sunset scene is slower than on the CPU. These times were measured before the review fixes of the pull request and were not measured again. Renders on other GPUs and APIs are untested. Without a hardware GPU the command fails, and `--gpu-allow-software` accepts software drivers for tests. (#152)
+- `parity` renders one frame on the CPU and the GPU, prints both times and compares the pictures of every run (PSNR, SSIM, largest difference), surfaces and depths. It fails beyond fixed limits. (#152)
+- Library: `gpu::Gpu::render` with `gpu::GpuScene`, `gpu::Gpu::check`, which refuses the same input without a GPU, and `scenes::BuiltinScene::build_gpu`. `qa::ParityReport` with `qa::ImageDiff` works in every build. (#152)
+- `scripts/check_gpu_env.py` reports the operating system, the GPUs and the graphics APIs of a machine with the Python standard library, and with `--require-hardware` fails if it finds only software or virtual adapters. (#151)
+- A Google Colab notebook for headless Vulkan on NVIDIA GPUs (`examples/colab/symplect3d_gpu_verify.ipynb`) and a guide to GPU verification on macOS and Colab in three languages (`docs/gpu-verification*.md`). No live Colab run is recorded for this release. (#151, #156)
+
+### Added: render proofs
+
+- `render --proof` writes a schema-versioned `proof.json` with the settings, the build, the QA of each frame and the SHA-256 of every output. The library records the Git commit of its sources at build time for the proof (`build.rs`), and no path of the building machine. (#153)
+- `verify <proof.json>` renders those settings again in a temporary directory and succeeds only if the files, the new render and the proof agree bit for bit. It rejects paths that leave the directory of the proof or pass through symbolic links. It renders nothing if the files already differ from the proof, or if the proof asks for more than 2^34 pixel samples and `--max-work` does not allow that. With a shutter, a sample counts for more, which limits it to 65,536 samples by default. A proof is not signed, and `--proof` cannot be used with `--gpu`. (#153)
+
+### Added: snow, sea water, wet stone and sound
+
+- Falling and lying wet snow. `snow::Snowfall` gives the clustered flakes of *botan-yuki* (牡丹雪) at any time without the frames before it. They fall at the speed at which drag carries their weight, drift with the wind and swing in eddies, in `SnowLayer` boxes from near to far. `SnowCover` derives from the same flakes how much of an upward-facing surface they cover, as a share, a mask of clumps and a depth. `SnowSurface` shades a `Snowpack` with light from below its surface and with `Sparkle` glints that keep the mean light at any distance. The bits are the same at any thread count. Flakes do not collide or notice obstacles, and lying snow does not melt or slide. (#154)
+- Clear sea water and wet stone. `ClearMedium::mediterranean_turquoise` and `ClearMedium::mediterranean_emerald` add dissolved matter to the absorption of pure water, in plausible amounts that were not measured at a place. `Material::wetted` darkens a porous material by Ångström's formula and gives it a smooth film of water, for example for `shore::Whitewater::wetness`. `material::limestone_material` is dry pale limestone. (#154)
+- `audio --profile asmr-snow` and `audio --profile asmr-surf`, in the library `audio::synthesize_asmr` with `AsmrAmbience`: close, quiet ambiences of snow that lands on leaves and of gentle waves on a rocky shore with bubbles and pebbles. Less than 0.3% of their energy lies below 200 Hz. They are models, fitted to no recording, and no person has judged them by ear for this release. (#154)
+
+### Added: gait and surfaces
+
+- Procedural gait. `gait::Gait` gives the position, velocity and acceleration of a walking or jogging thorax, its specific force, angular velocity and angular acceleration, the sway of the pelvis, the arm swing and the foot strikes at any time, with presets for a walk, a brisk walk and a jog. With the feature `adult-motion`, a sample converts into the `ThoraxDrive` of `soft_tissue::SwayModel`. The curves are synthetic artistic kinematics, not measurements of people. (#155)
+- Procedural surfaces. `surface::Surface` gives colour, relief, normal and BSDF of weathered pole concrete, limestone, wet basalt, powder snow, brushed plaster and plain and twill fabric from a point in metres, with settings for scale, wetness, weathering, relief, tint and seed. `BsdfParameters` holds the numbers of a `Bsdf`, converts back into one and writes them as JSON; it does not read JSON. The recipes are artistic and were not measured from the materials, and the export is not a MaterialX document. `examples/surface_gallery.rs`. (#155)
+
+### Added: guides and prompts
+
+- Craft tips in three languages on shaping before surfacing, procedural surfaces, image-generated textures, work with a coding agent, finding and safely using external assets and checking geometry before physics (`docs/craft-tips*.md`). The guide names sources of assets that are dedicated to the public domain; none of their files is in this repository. (#150)
+- Production tips and prompt templates in three languages for dressed soft-body shots, from a study built on v0.4.0 (`prompts/dressed-softbody-tips*.md`). (#149)
 
 ### Changed
 
-- `gpu::GpuInfo::software` also recognizes software drivers by their names, such as llvmpipe, lavapipe and SwiftShader, and not only by the device type that they report.
+- `gpu::GpuInfo::software` also recognizes software drivers by their names, such as llvmpipe, lavapipe and SwiftShader, and not only by the device type that they report. (#152)
+
+### Verification, provenance and release process
+
+- The provenance check also reads Jupyter notebooks, requires them to hold no cell outputs and rejects home directory paths in them. (#151)
+- CI also runs the tests of `scripts/check_gpu_env.py`. (#151)
 
 ## [0.4.0] - 2026-12-30
 
