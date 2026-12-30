@@ -379,7 +379,7 @@ Waves on rocks, one frame in Beauty and Clay. A work by the owner, made with Gro
 - **Flowing water.** The fluid simulation covers air moving in a box and the grains it carries. It does not solve water that flows and splashes. The `liquid_threads` example covers only drops and thin threads.
 - **Breaking rock.** The rigid bodies roll and collide. Rocks do not crack or crumble, and holding a stack perfectly still is not a goal.
 - **Other people's models.** It does not load 3D model or scene files such as glTF, OBJ or USD, or photo textures. Shapes are written in Rust. Light can come from outside: in your own scenes, `envmap::EnvMap` reads an HDRI environment map from a Radiance `.hdr` or OpenEXR file.
-- **Drawing on a GPU.** Pictures are drawn by the processor. The optional GPU part only moves particles and computes noise.
+- **Final pictures from a GPU.** The processor draws the final pictures, with the same bytes everywhere. An optional build can draw quick previews of the two built-in scenes on a GPU. They are close to the final pictures but not the same bytes, and this has been tested on one Mac only. Your own scenes are drawn by the processor.
 
 Refraction in water, the sea, clouds and smoke, air flow, rocks, meshes of triangles, cloth, threads and ropes, leaves, skin, soap films, lather, drops, water balloons, whitewater on rocks, a slug and the bamboo fountain are parts for your own scenes, and each has an example program. A path tracer, environment maps, a new material model, adaptive sampling, a denoiser and layered cloth are parts of the library without an example of their own. The two built-in scenes use none of these.
 

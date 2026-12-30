@@ -806,6 +806,20 @@ fn more_work_than_the_limit_is_not_rendered() {
 }
 
 #[test]
+fn a_proof_is_not_made_of_a_gpu_render() {
+    let dir = Scratch::new();
+    for more in [&["--gpu"][..], &["--gpu", "--gpu-allow-software"]] {
+        let output = dir.render(more, 2);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("--proof cannot be used with --gpu"),
+            "{stderr}"
+        );
+        assert!(dir.files().is_empty());
+    }
+}
+
+#[test]
 fn verify_keeps_one_frame_in_its_temporary_directory() {
     let dir = Scratch::new();
     dir.run(

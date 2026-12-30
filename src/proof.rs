@@ -156,7 +156,7 @@ impl Parameters {
             frames: job.frames,
             fps: job.cfg.fps,
             samples: job.cfg.samples,
-            shutter_degrees: job.options.shutter.map(|part| 360 / part.get()),
+            shutter_degrees: job.options.shutter.map(|part| 360 / part),
             region: job.options.region.map(|r| [r.x, r.y, r.width, r.height]),
             out_dir: relative(base, &job.out_dir)?,
             qa_json: qa_json.transpose()?,
@@ -205,6 +205,9 @@ impl Parameters {
             validity: motion.masks,
         });
         Ok(RenderJob {
+            // `verify` renders on the CPU, which wrote the bytes.
+            #[cfg(feature = "wgpu")]
+            gpu: None,
             scene,
             pass,
             cfg: RenderConfig {
