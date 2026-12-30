@@ -18,7 +18,7 @@
 - [5. 架构与核心不变量（AI 智能体契约）](#5-架构与核心不变量ai-智能体契约)
   <br>[水流、运动与声音的耦合](#水流运动与声音的耦合) · [模块地图](#模块地图) · [核心不变量](#核心不变量)
 - [6. AI 工作流与多智能体编排经验](#6-ai-工作流与多智能体编排经验)
-  <br>[6.1 分层多智能体编排](#61-分层多智能体编排) · [6.2 结合 OpenCV 进行视觉评审](#62-结合-opencv-进行视觉评审) · [6.3 分阶段质检与迭代](#63-分阶段质检与迭代)
+  <br>[6.1 分层多智能体编排](#61-分层多智能体编排) · [6.2 结合 OpenCV 进行视觉评审](#62-结合-opencv-进行视觉评审) · [6.3 分阶段质检与迭代](#63-分阶段质检与迭代) · [6.4 纹理与外部素材](#64-纹理与外部素材)
 - [7. 路线图](#7-路线图)
 - [致谢](#致谢)
 - [参与贡献](#参与贡献)
@@ -1316,6 +1316,12 @@ npx skills add tuzuminami/symplect3d
 - 运行 `cargo test --test render serial_and_rayon`，将 1、2、4 个 Rayon 线程的渲染和粒子更新结果与串行结果对比，检查两个通道的 RGB 缓冲区、表面 ID、取整前的深度以及粒子的位置和速度是否逐位一致。布料、多层布料、线绳、皮肤、叶子、液膜和惊鹿分别用 `cargo test --test cloth`、`cargo test --test layered_cloth`、`cargo test --test strand`、`cargo test --test subsurface`、`cargo test --test leaf`、`cargo test --test film` 和 `cargo test --test shishi_odoshi` 做同样的检查。
 - 运行 `cargo test --features wgpu --test gpu`，在本机的每个适配器上检查 GPU 内核与 CPU 的结果是否逐位一致。没有适配器时会跳过这些测试；设置 `SYMPLECT3D_REQUIRE_GPU=1` 后则会失败。
 - 收到 `NEEDS_FIX` 时，定位具体帧，补充回归测试并重新渲染。检查报告与原尺寸裁剪图后再标记 `PASS`。
+
+### 6.4 纹理与外部素材
+
+[画面制作技巧：先形体，后表面](craft-tips.zh-CN.md)介绍程序化纹理与图像生成纹理、外部素材的查找途径以及使用前的检查方法。形体、颜色、着色器和光照优先；没有纹理时形体是否成立，用 Clay 通道检查。
+
+该页面中的“公有领域贡献声明”指 [CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/)。它在法律允许的范围内放弃著作权及相关权利，但不放弃商标权和专利权，也不会替您取得第三方权利的许可。请逐一确认每个素材的许可证，将外部文件放在仓库之外，并记录来源。
 
 ## 7. 路线图
 
