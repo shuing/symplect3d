@@ -65,7 +65,7 @@ Apple Silicon 的 Metal 驱动会对普通 WGSL `f32` 表达式执行融合乘�
 
 在 Google Colab 中打开 [`examples/colab/symplect3d_gpu_verify.ipynb`](../examples/colab/symplect3d_gpu_verify.ipynb)，并切换到 GPU 运行时（**代码执行程序 → 更改运行时类型 → GPU**）。
 
-该笔记本同时面向 **Google AI Pro（200 CU：T4 / L4 / A100 / G4）** 与 **免费 T4** 用户设计：
+该笔记本同时支持 **免费 T4** 与 **付费 GPU 运行时（L4 / A100 / G4）**：
 
 1. **Cell 1 — GPU、系统与驱动检查**：运行 `nvidia-smi`，记录 GPU 型号、驱动版本、显存与系统信息，并提示节省算力单元（CU）的做法（优先用 T4 或 L4 验证，确认通过后再按需切换到 A100/G4）。
 2. **Cell 2 — 无头 Vulkan 加载器配置**：安装 `libvulkan1` 与 `vulkan-tools`，妥善处理 Ubuntu 与 NVIDIA 570/580+ 常见的 Vulkan 加载器/ICD 不匹配问题（通过 `VK_DRIVER_FILES` / `VK_ICD_FILENAMES` 锁定 `nvidia_icd.json`，或在必要时生成指向实际 `libGLX_nvidia.so.0` 的 ICD 文件），并 **明确断言 `vulkaninfo --summary` 识别到真实 NVIDIA 硬件 Vulkan 设备**（显式拒绝 `llvmpipe`、`lavapipe`、`SwiftShader` 软件回退）。

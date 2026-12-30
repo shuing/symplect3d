@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -240,6 +241,31 @@ class CheckGpuEnvTest(unittest.TestCase):
             report["warnings"],
         )
 
+    def test_macos_unsupported_metal_not_counted_as_hardware(self):
+        payload = json.dumps(
+            {
+                "SPDisplaysDataType": [
+                    {
+                        "_name": "Legacy GPU",
+                        "sppci_model": "Legacy GPU",
+                        "spdisplays_mtlgpufamilysupport": "spdisplays_not_supported",
+                    }
+                ]
+            }
+        )
+        runner = fake_runner(
+            {("system_profiler", "SPDisplaysDataType", "-json"): (0, payload, "")}
+        )
+        report = MOD.collect_environment(
+            system_override="Darwin",
+            release_override="24.0.0",
+            machine_override="x86_64",
+            run_cmd=runner,
+        )
+        self.assertFalse(report["has_hardware_gpu"])
+        self.assertFalse(report["apis"]["metal"])
+        self.assertTrue(report["warnings"])
+
     def test_windows_powershell_hardware_and_software(self):
         hw_runner = fake_runner({("powershell",): (0, WINDOWS_PS_SINGLE, "")})
         hw_report = MOD.collect_environment(
@@ -251,16 +277,46 @@ class CheckGpuEnvTest(unittest.TestCase):
         self.assertTrue(hw_report["has_hardware_gpu"])
         self.assertEqual(hw_report["preferred_wgpu_backend"], "dx12")
         self.assertEqual(hw_report["hardware_gpus"][0]["name"], "AMD Radeon RX 7800 XT")
-
-        sw_runner = fake_runner({("powershell",): (0, WINDOWS_PS_SOFTWARE, "")})
-        sw_report = MOD.collect_environment(
-            system_override="Windows",
-            release_override="11",
-            machine_override="AMD64",
-            run_cmd=sw_runner,
+        self.assertTrue(
+            all("--locked" in cmd for cmd in hw_report["recommended_commands"]),
+            hw_report["recommended_commands"],
         )
-        self.assertFalse(sw_report["has_hardware_gpu"])
-        self.assertTrue(sw_report["only_software_fallback"])
+        self.assertTrue(
+            any("$env:WGPU_BACKEND='dx12'" in cmd for cmd in hw_report["recommended_commands"]),
+            hw_report["recommended_commands"],
+        )
+
+        for adapter_name in (
+            "Microsoft Basic Render Driver",
+            "Microsoft Basic Display Adapter",
+            "Microsoft Hyper-V Video",
+            "Microsoft Remote Display Adapter",
+            "Microsoft Virtual Machine Bus Video",
+        ):
+            with self.subTest(adapter_name=adapter_name):
+                payload = json.dumps(
+                    {
+                        "Name": adapter_name,
+                        "DriverVersion": "10.0.26100.1",
+                        "AdapterCompatibility": "Microsoft",
+                        "Status": "OK",
+                    }
+                )
+                sw_runner = fake_runner({("powershell",): (0, payload, "")})
+                sw_report = MOD.collect_environment(
+                    system_override="Windows",
+                    release_override="11",
+                    machine_override="AMD64",
+                    run_cmd=sw_runner,
+                )
+                self.assertFalse(sw_report["has_hardware_gpu"])
+                self.assertTrue(sw_report["only_software_fallback"])
+                self.assertFalse(sw_report["apis"]["dx12"])
+                self.assertTrue(sw_report["warnings"])
+                with mock.patch.object(MOD, "collect_environment", return_value=sw_report):
+                    buf = io.StringIO()
+                    with mock.patch("sys.stdout", buf):
+                        self.assertEqual(MOD.main(["--require-hardware"]), 1)
 
     def test_windows_missing_tools_does_not_hard_fail(self):
         report = MOD.collect_environment(
@@ -281,16 +337,34 @@ class CheckGpuEnvTest(unittest.TestCase):
         self.assertFalse(gpus[0]["software"])
 
     def test_home_paths_are_redacted(self):
-        for raw in (
-            "/Users" + "/alice/vulkan/icd.json",
-            "/home" + "/bob/icd.json",
-            "C:\\Users" + "\\carol\\icd.json",
+        for raw, token in (
+            ("/Users" + "/alice/vulkan/icd.json", "alice"),
+            ("/Users" + "/Taro Yamada/vulkan/icd.json", "Yamada"),
+            ("/home" + "/bob/icd.json", "bob"),
+            ("C:\\Users" + "\\John Smith\\icd.json", "Smith"),
+            ("/root/.config/vulkan", "/root"),
         ):
-            redacted = MOD.redact_paths(raw)
-            self.assertNotIn("alice", redacted)
-            self.assertNotIn("bob", redacted)
-            self.assertNotIn("carol", redacted)
-            self.assertIn("<home>", redacted)
+            with self.subTest(raw=raw):
+                redacted = MOD.redact_paths(raw)
+                self.assertNotIn(token, redacted)
+                self.assertIn("<home>", redacted)
+
+    def test_binary_non_dict_json_does_not_crash(self):
+        runner = fake_runner({("fake-bin", "info", "--json"): (0, "[]", "")})
+        info = MOD.probe_symplect3d_binary("fake-bin", runner)
+        self.assertFalse(info["available"])
+        self.assertIn("JSON object", info["error"])
+
+    def test_non_utf8_subprocess_output_does_not_crash(self):
+        code, stdout, _ = MOD.default_run_command(
+            [
+                sys.executable,
+                "-c",
+                "import sys; sys.stdout.buffer.write(b'ok\\xff\\xfe')",
+            ]
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("ok", stdout)
 
     def test_cli_json_and_require_hardware_exit_codes(self):
         sw_report = MOD.collect_environment(

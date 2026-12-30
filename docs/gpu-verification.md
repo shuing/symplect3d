@@ -65,7 +65,7 @@ Apple Silicon Metal drivers fuse multiply-adds and reorder bare WGSL `f32` expre
 
 Open [`examples/colab/symplect3d_gpu_verify.ipynb`](../examples/colab/symplect3d_gpu_verify.ipynb) in Google Colab with a GPU runtime (**Runtime → Change runtime type → GPU**).
 
-It is designed for both **Google AI Pro (200 CU: T4 / L4 / A100 / G4)** and **free T4** sessions:
+It supports both **free T4** and **paid GPU tiers (L4 / A100 / G4)**:
 
 1. **Cell 1 — GPU, OS & Driver Check**: Runs `nvidia-smi`, logs GPU model/driver/VRAM and OS metadata, and displays Compute Unit (CU) tips (validate on T4 or L4 first before spending CU on A100/G4).
 2. **Cell 2 — Headless Vulkan Loader Setup**: Installs `libvulkan1` and `vulkan-tools`, handles Ubuntu vs. NVIDIA 570/580+ Vulkan loader/ICD mismatches cleanly (pinning `VK_DRIVER_FILES` / `VK_ICD_FILENAMES` to `nvidia_icd.json` or generating an ICD pointing to the resolved `libGLX_nvidia.so.0`), and **explicitly asserts a real NVIDIA hardware Vulkan device** (rejecting `llvmpipe`, `lavapipe`, and `SwiftShader`).

@@ -65,7 +65,7 @@ Apple Silicon の Metal ドライバは通常の WGSL `f32` 演算で積和融�
 
 [`examples/colab/symplect3d_gpu_verify.ipynb`](../examples/colab/symplect3d_gpu_verify.ipynb) を Google Colab で開き、GPU ランタイム（**ランタイム → ランタイムのタイプを変更 → GPU**）を選択して実行します。
 
-**Google AI Pro（200 CU: T4 / L4 / A100 / G4）** と **無料 T4** の両方に対応しています。
+**無料 T4** および **有料 GPU ランタイム（L4 / A100 / G4）** の両方に対応しています。
 
 1. **Cell 1 — GPU・OS・ドライバ確認**: `nvidia-smi` で GPU モデル・ドライバ・VRAM と OS 情報を取得し、CU 節約の指針（まず T4 / L4 で検証し、必要なときのみ A100 / G4 を使う）を表示します。
 2. **Cell 2 — ヘッドレス Vulkan ローダー設定**: `libvulkan1` と `vulkan-tools` を導入し、Ubuntu と NVIDIA 570/580+ ドライバ間で起きやすい Vulkan ローダー / ICD 不一致（`VK_DRIVER_FILES` / `VK_ICD_FILENAMES` による `nvidia_icd.json` 固定、または検出した `libGLX_nvidia.so.0` を指す ICD の生成）を吸収したうえで、`vulkaninfo --summary` が **実機 NVIDIA ハードウェア Vulkan デバイスを返すことを明示的に検証** します（`llvmpipe` / `lavapipe` / `SwiftShader` のみの場合はエラーで停止）。

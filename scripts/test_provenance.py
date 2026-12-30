@@ -261,9 +261,22 @@ class ProvenanceTest(unittest.TestCase):
         (self.root / "sample.rs").unlink()
         self.write("examples/colab/demo.ipynb", '{"cells": [], "nbformat": 4, "nbformat_minor": 5}\n')
         self.cli()
-        self.write("examples/colab/demo.ipynb", '{"cells": ["' + private + '"]}\n')
+        self.write("examples/colab/demo.ipynb",
+                   '{"cells": [{"cell_type": "code", "source": ["' + private + '"], "outputs": []}], '
+                   '"nbformat": 4, "nbformat_minor": 5}\n')
         result = self.cli("local home path")
         self.assertNotIn(private, result.stderr)
+        escaped = private.replace("/", "\\u002f")
+        self.write("examples/colab/demo.ipynb",
+                   '{"cells": [{"cell_type": "code", "source": ["' + escaped + '"], "outputs": []}], '
+                   '"nbformat": 4, "nbformat_minor": 5}\n')
+        result = self.cli("local home path")
+        self.assertNotIn(private, result.stderr)
+        self.write("examples/colab/demo.ipynb",
+                   '{"cells": [{"cell_type": "code", "source": ["print(1)"], '
+                   '"outputs": [{"output_type": "stream", "text": ["1\\n"]}]}], '
+                   '"nbformat": 4, "nbformat_minor": 5}\n')
+        self.cli("notebook cell outputs must be empty")
         (self.root / "examples/colab/demo.ipynb").unlink()
         self.sources["PHY"]["description"] = private
         self.save()

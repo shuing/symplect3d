@@ -36,12 +36,20 @@ SOFTWARE_TOKENS = (
     "swiftshader",
     "softpipe",
     "microsoft basic render driver",
+    "microsoft basic display",
+    "microsoft hyper-v video",
+    "microsoft remote display",
+    "microsoft virtual machine bus video",
+    "hyper-v video",
+    "remote display adapter",
     "software rasterizer",
     "warp",
 )
 
 HOME_PATH_RE = re.compile(
-    r"(?:[A-Za-z]:)?[\\/]+(?:Users|home)[\\/]+[^\\/\s'\"]+",
+    r"(?:[A-Za-z]:)?[\\/]+(?:Users|home)[\\/]+[^\\/\n'\"]+(?=[\\/])"
+    r"|(?:[A-Za-z]:)?[\\/]+(?:Users|home)[\\/]+[^\\/\s'\"]+"
+    r"|(?<![A-Za-z0-9_])/root(?=/|\b)",
     re.IGNORECASE,
 )
 
@@ -71,6 +79,8 @@ def default_run_command(cmd: list[str], timeout: float = 15.0) -> tuple[int | No
             cmd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             check=False,
         )
@@ -111,6 +121,8 @@ def normalize_macos_vendor(raw: str | None) -> str | None:
 def parse_system_profiler_json(raw_json: str) -> list[dict[str, Any]]:
     """Parse `system_profiler SPDisplaysDataType -json` output."""
     data = json.loads(raw_json)
+    if not isinstance(data, dict):
+        return []
     entries = data.get("SPDisplaysDataType")
     if not isinstance(entries, list):
         return []
@@ -372,6 +384,8 @@ def probe_symplect3d_binary(
         parsed = json.loads(stdout)
     except ValueError as exc:
         return {"available": False, "error": f"invalid JSON from binary: {exc}"}
+    if not isinstance(parsed, dict):
+        return {"available": False, "error": "expected JSON object from binary"}
     return {
         "available": True,
         "version": parsed.get("version"),
@@ -555,17 +569,27 @@ def collect_environment(
             tools["vulkaninfo"] = "not available"
             warnings.append(f"Unsupported OS {system!r} and vulkaninfo is unavailable.")
 
-    hardware_gpus = [gpu for gpu in adapters if not gpu.get("software")]
+    hardware_gpus = [
+        gpu for gpu in adapters if not gpu.get("software") and gpu.get("api") != "unknown"
+    ]
+    unsupported_gpus = [
+        gpu for gpu in adapters if not gpu.get("software") and gpu.get("api") == "unknown"
+    ]
     software_gpus = [gpu for gpu in adapters if gpu.get("software")]
     has_hardware_gpu = bool(hardware_gpus)
     only_software_fallback = (not has_hardware_gpu) and bool(software_gpus)
 
+    if unsupported_gpus and not has_hardware_gpu:
+        names = ", ".join(gpu["name"] for gpu in unsupported_gpus)
+        warnings.append(
+            f"Detected display adapter(s) without supported wgpu API ({names})."
+        )
     if only_software_fallback:
         names = ", ".join(gpu["name"] for gpu in software_gpus)
         warnings.append(
-            f"Only software fallback adapter(s) detected ({names}). "
-            "Software rasterizers (llvmpipe/lavapipe/SwiftShader/WARP) are valid for "
-            "driverless kernel tests with `any`, not for hardware GPU verification or speed."
+            f"Only software fallback or virtual display adapter(s) detected ({names}). "
+            "Software rasterizers and basic/virtual display drivers are not valid for "
+            "hardware GPU verification or speed."
         )
     elif not has_hardware_gpu and not warnings:
         warnings.append("No hardware GPU adapter was detected.")
@@ -587,25 +611,43 @@ def collect_environment(
         preferred_backend = "vulkan (software fallback)"
 
     recommended_commands = [
-        "cargo run --release --features wgpu -- info",
+        "cargo run --release --locked --features wgpu -- info",
     ]
     if preferred_backend in {"metal", "vulkan", "dx12"}:
-        recommended_commands.extend(
-            [
-                f"SYMPLECT3D_REQUIRE_GPU=1 WGPU_BACKEND={preferred_backend} "
-                "cargo test --locked --features wgpu --test gpu",
-                f"WGPU_BACKEND={preferred_backend} "
-                "cargo run --release --features wgpu --example gpu_particles -- 100000 30",
-            ]
-        )
+        if system == "Windows":
+            recommended_commands.extend(
+                [
+                    f"$env:SYMPLECT3D_REQUIRE_GPU='1'; $env:WGPU_BACKEND='{preferred_backend}'; "
+                    "cargo test --locked --features wgpu --test gpu",
+                    f"$env:WGPU_BACKEND='{preferred_backend}'; "
+                    "cargo run --release --locked --features wgpu --example gpu_particles -- 100000 30",
+                ]
+            )
+        else:
+            recommended_commands.extend(
+                [
+                    f"SYMPLECT3D_REQUIRE_GPU=1 WGPU_BACKEND={preferred_backend} "
+                    "cargo test --locked --features wgpu --test gpu",
+                    f"WGPU_BACKEND={preferred_backend} "
+                    "cargo run --release --locked --features wgpu --example gpu_particles -- 100000 30",
+                ]
+            )
     elif only_software_fallback:
-        recommended_commands.extend(
-            [
-                "SYMPLECT3D_REQUIRE_GPU=1 cargo test --locked --features wgpu --test gpu",
-                "WGPU_BACKEND=vulkan LP_NUM_THREADS=1 RAYON_NUM_THREADS=1 "
-                "cargo run --release --features wgpu --example gpu_particles -- 20000 20 any",
-            ]
-        )
+        if system == "Windows":
+            recommended_commands.extend(
+                [
+                    "$env:SYMPLECT3D_REQUIRE_GPU='1'; cargo test --locked --features wgpu --test gpu",
+                    "cargo run --release --locked --features wgpu --example gpu_particles -- 20000 20 any",
+                ]
+            )
+        else:
+            recommended_commands.extend(
+                [
+                    "SYMPLECT3D_REQUIRE_GPU=1 cargo test --locked --features wgpu --test gpu",
+                    "WGPU_BACKEND=vulkan LP_NUM_THREADS=1 RAYON_NUM_THREADS=1 "
+                    "cargo run --release --locked --features wgpu --example gpu_particles -- 20000 20 any",
+                ]
+            )
 
     report: dict[str, Any] = {
         "schema": SCHEMA_VERSION,

@@ -170,6 +170,15 @@ def check_tree(root, inventory, port):
             svg = re.match(r"\s*(?:<\?xml.*?\?>\s*)?<svg\b", text, re.I | re.S)
             require(bool(svg) == (suffix == ".svg"), f"{name}: unexpected SVG content")
             check_markers(name, text)
+            if suffix == ".ipynb":
+                notebook = json.loads(text, object_pairs_hook=unique_object)
+                require(isinstance(notebook, dict) and notebook.get("nbformat") == 4
+                        and isinstance(notebook.get("cells"), list),
+                        f"{name}: invalid nbformat 4 notebook")
+                check_markers(name, json.dumps(notebook, ensure_ascii=False).replace("\\/", "/"))
+                for cell in notebook["cells"]:
+                    require(isinstance(cell, dict) and not cell.get("outputs"),
+                            f"{name}: notebook cell outputs must be empty")
     require(not remaining, "missing inventory files: " + ", ".join(sorted(remaining)))
 
 
