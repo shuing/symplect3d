@@ -268,6 +268,13 @@ fn shape(key: u32) -> Shape {
     balls.map(|(center, radius)| ((center - middle) / size, radius / size))
 }
 
+/// Number of flakes after a layer of `count` more. `None` above [MAX_FLAKES], also where the
+/// sum does not fit in a `usize` of 32 bits.
+fn flakes_after(before: usize, count: u32) -> Option<usize> {
+    let sum = before.checked_add(count as usize)?;
+    (sum <= MAX_FLAKES).then_some(sum)
+}
+
 impl Snowfall {
     /// Checks the settings and prepares the flakes. The error names the setting that is
     /// outside its range. All layers together may hold up to 2^22 flakes.
@@ -285,11 +292,8 @@ impl Snowfall {
         }
         let mut first = vec![0];
         for layer in layers {
-            let next = first[first.len() - 1] + layer.count as usize;
-            if next > MAX_FLAKES {
-                return Err("snowfall allows at most 2^22 flakes");
-            }
-            first.push(next);
+            let next = flakes_after(first[first.len() - 1], layer.count);
+            first.push(next.ok_or("snowfall allows at most 2^22 flakes")?);
         }
         let seed = fold64(0x534e_4f57, config.seed);
         let mut snowfall = Self {
@@ -585,8 +589,9 @@ impl SnowCover {
         smoothstep(0.0, EDGE, covered * (1.0 + EDGE) - noise)
     }
 
-    /// Thickness of the snow in m, measured vertically. Use it in the distance field that
-    /// both passes share, not only in Beauty.
+    /// Thickness of the snow in m, measured along `normal`, as a distance field needs it. On
+    /// a slope the vertical thickness is larger, by `1 / normal.y`. Use it in the distance
+    /// field that both passes share, not only in Beauty.
     pub fn depth(&self, normal: Vec3, exposure: f32, seconds: f32) -> f32 {
         let rate = self.mass * self.catch(normal, exposure) / max(self.density, 1e-3);
         if rate > 0.0 && seconds > 0.0 {
@@ -614,7 +619,8 @@ pub struct Snowpack {
     /// Radius of the grains in m, from 1e-5 to 1e-2. Snow that melts and refreezes grows
     /// coarser, which lets light go deeper and makes it less bright.
     pub grain_radius: f64,
-    /// Share of the volume that is liquid water, from 0 to 0.2.
+    /// Share of the volume that is liquid water, from 0 to 0.2. Ice, `density / 917`, and
+    /// water together fill at most the whole volume.
     pub water: f64,
 }
 
@@ -653,6 +659,9 @@ impl Snowpack {
             return Err("snowpack values outside their documented range");
         }
         let ice = self.density / ICE;
+        if ice + self.water > 1.0 {
+            return Err("snowpack ice and water exceed the whole volume");
+        }
         let scattering = 1.5 * ice / self.grain_radius * (1.0 - 0.86);
         let water = ClearMedium::WATER.absorption.to_array();
         let stacks: [[[Layer; 1]; 1]; 3] = from_fn(|channel| {
@@ -848,5 +857,20 @@ impl SnowSurface {
         let glint = self.sparkle.glint(point.position, half, point.footprint);
         // `smooth` holds the mean highlight, so the sum stays positive but for rounding.
         (smooth + rig.sun_color * (highlight * (glint - 1.0))).max(Vec3::ZERO)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_number_of_flakes_never_wraps() {
+        assert_eq!(flakes_after(1, 2), Some(3));
+        assert_eq!(flakes_after(MAX_FLAKES - 1, 1), Some(MAX_FLAKES));
+        assert_eq!(flakes_after(MAX_FLAKES, 1), None);
+        assert_eq!(flakes_after(1, u32::MAX), None);
+        // A usize of 32 bits wraps here for the sizes that callers can give.
+        assert_eq!(flakes_after(usize::MAX, 2), None);
     }
 }

@@ -551,6 +551,43 @@ fn a_wet_surface_is_as_dark_as_the_bounces_under_its_film_make_it() {
 }
 
 #[test]
+fn an_albedo_outside_the_range_stays_bounded_when_wet() {
+    // The formula alone has a pole near 2.29, between these values.
+    let wide = [-1.0_f32, -1e-3, 1.001, 2.0, 2.288, 2.3, 3.0, 1e6];
+    for albedo in wide {
+        let dry = Material {
+            albedo: Vec3::new(albedo, 0.5, albedo),
+            roughness: 0.9,
+            metallic: 0.0,
+            specular: 0.04,
+        };
+        let end = albedo.clamp(0.0, 1.0);
+        for i in 0..=100 {
+            let wet = dry.wetted(i as f32 / 100.0).albedo;
+            let (low, high) = (albedo.min(end), albedo.max(end));
+            assert!(
+                (low..=high).contains(&wet.x) && wet.x == wet.z,
+                "{albedo}: {wet}"
+            );
+        }
+        let wet = dry.wetted(1.0).albedo;
+        assert!((wet.x - end).abs() < 1e-6, "{albedo}: {wet}");
+        // The other channel does not notice.
+        let inside = Material {
+            albedo: Vec3::splat(0.5),
+            ..dry
+        };
+        assert_eq!(wet.y, inside.wetted(1.0).albedo.y);
+        // Metal keeps even such a value.
+        let metal = Material {
+            metallic: 1.0,
+            ..dry
+        };
+        assert_eq!(metal.wetted(1.0).albedo, dry.albedo);
+    }
+}
+
+#[test]
 fn wetting_darkens_first_and_then_shines() {
     let dry = limestone_material(Vec3::new(1.0, 2.0, 3.0));
     let steps: Vec<_> = (0..=100).map(|i| dry.wetted(i as f32 / 100.0)).collect();

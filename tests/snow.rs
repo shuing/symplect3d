@@ -366,6 +366,13 @@ fn snow_settles_on_what_faces_up() {
         let depth = cover.depth(Vec3::Y, 1.0, seconds);
         assert!((depth / (cover.mass * seconds / cover.density) - 1.0).abs() < 1e-6);
     }
+    // Without wind, the snow on a slope that holds all of it is as thick as on level ground
+    // when measured vertically. The depth is measured along the normal, so it is less.
+    for normal in [Vec3::new(0.6, 0.8, 0.0), Vec3::new(0.0, 0.96, -0.28)] {
+        let level = cover.depth(Vec3::Y, 1.0, 600.0);
+        let slope = cover.depth(normal, 1.0, 600.0);
+        assert!((slope / normal.y / level - 1.0).abs() < 1e-6, "{normal}");
+    }
     // From a level leaf to a wall and to the underside.
     let tilted = |degrees: f32| {
         let (s, c) = degrees.to_radians().sin_cos();
@@ -560,6 +567,22 @@ fn settings_outside_their_range_are_rejected() {
         assert!(pack.subsurface().is_err(), "{pack:?}");
         assert!(SnowSurface::new(&pack, Sparkle::default()).is_err());
     }
+    // Each value alone is allowed, but ice and water share one volume.
+    let filled = |density: f64, water: f64| {
+        let pack = Snowpack {
+            density,
+            water,
+            ..Snowpack::WET
+        };
+        pack.subsurface().map(|_| ())
+    };
+    for (density, water) in [(900.0, 0.2), (900.0, 0.02), (735.0, 0.2)] {
+        let error = filled(density, water).unwrap_err();
+        assert!(error.contains("volume"), "{density} {water}: {error}");
+    }
+    for (density, water) in [(900.0, 0.0), (900.0, 0.018), (733.0, 0.2)] {
+        assert_eq!(filled(density, water), Ok(()), "{density} {water}");
+    }
 }
 
 #[test]
@@ -738,7 +761,7 @@ impl Garden {
         let layers = SnowLayer::depth_layers(EYE, Vec3::NEG_Z);
         let snowfall = Snowfall::new(SnowfallConfig::botan_yuki(5), &layers[..2]).unwrap();
         let soil = Snowpack {
-            density: 900.0,
+            density: 700.0,
             grain_radius: 1e-2,
             water: 0.2,
         };

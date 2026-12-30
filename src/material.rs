@@ -47,7 +47,8 @@ impl Material {
     /// stone thus loses its shine before it turns pale. The film has a roughness of 0.12, but
     /// never makes a surface rougher, and reflects 0.0204 at normal incidence.
     ///
-    /// Metal keeps its albedo and its reflectance, and only becomes smoother.
+    /// An albedo outside 0 to 1 counts as the nearest end in this formula. Metal keeps its
+    /// albedo and its reflectance, and only becomes smoother.
     ///
     /// ```
     /// use symplect3d::glam::Vec3;
@@ -68,10 +69,11 @@ impl Material {
         let porous = min(max(1.0 - self.metallic, 0.0), 1.0);
         let index = ClearMedium::WATER.ior;
         let escape = 1.0 / (index * index);
-        let a = self.albedo;
+        // Beyond 1 the formula has a pole, after which it turns negative.
+        let a = Vec3::from_array(self.albedo.to_array().map(|a| min(max(a, 0.0), 1.0)));
         let dark = a * escape / (Vec3::ONE - a * (1.0 - escape));
         Self {
-            albedo: a.lerp(dark, soaked * porous),
+            albedo: self.albedo.lerp(dark, soaked * porous),
             roughness: lerp(self.roughness, min(self.roughness, 0.12), film),
             metallic: self.metallic,
             specular: lerp(self.specular, 0.0204, film * porous),
