@@ -45,7 +45,7 @@
 
 ### macOS 实测 · 2026-12-30 JST
 
-除冒烟渲染的耗时（在 v0.3.0 和 v0.2.0 上测得）外，本章的数值都来自在一台 Mac 上运行 v0.4.0 代码的结果。音频计时期间的 load average 约为 4。
+除冒烟渲染的耗时（在 v0.3.0 和 v0.2.0 上测得）和测试数量（包含未发布的更改，使用 Rust `1.99.1` 和 `1.85.1` 测得）外，本章的数值都来自在一台 Mac 上运行 v0.4.0 代码的结果。音频计时期间的 load average 约为 4。
 
 | 项目 | 本机实测结果 |
 | --- | --- |
@@ -53,11 +53,11 @@
 | CPU / GPU / RAM | Apple M3 Pro · 5 个性能核心 + 6 个能效核心 · 14 核 GPU · 18 GB RAM |
 | Rust / Cargo | `1.101.0` · Clippy 和测试在 `1.85.1` 上同样通过 |
 | Python / OpenCV / NumPy | `Python 3.10.13` / `OpenCV 5.1.0` / `NumPy 2.2.6` |
-| `cargo test --locked` | **954 passed, 0 failed**，11 ignored · 库 322 + 命令行 26 + 集成 540 + 示例 7 + 文档 59 · 编译器警告 0 |
-| `cargo test --locked --features adult-motion` | **961 passed, 0 failed**，11 ignored |
-| `SYMPLECT3D_REQUIRE_GPU=1 cargo test --locked --features wgpu` | **972 passed, 0 failed**，11 ignored · 包含在 Apple M3 Pro 上通过 Metal 运行的 `tests/gpu.rs` 中 13 项测试 |
+| `cargo test --locked` | **1005 passed, 0 failed**，11 ignored · 库 335 + 命令行 26 + 集成 572 + 示例 7 + 文档 65 · 编译器警告 0 |
+| `cargo test --locked --features adult-motion` | **1012 passed, 0 failed**，11 ignored |
+| `SYMPLECT3D_REQUIRE_GPU=1 cargo test --locked --features wgpu` | **1045 passed, 0 failed**，11 ignored · 包含在 Apple M3 Pro 上通过 Metal 运行的 `tests/gpu.rs` 中 13 项和 `tests/gpu_render.rs` 中 6 项测试 |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` · Clippy 在 `--features wgpu`、`--features adult-motion`、`--all-features` 下同样通过，rustdoc 在 `--features wgpu` 和 `--all-features` 下同样通过 |
-| `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_release_check.py scripts/test_pgo.py scripts/test_farm.py scripts/test_review_sheet.py scripts/test_provenance.py scripts/test_compare_artifacts.py` | **228 passed, 0 failed** |
+| `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_release_check.py scripts/test_pgo.py scripts/test_farm.py scripts/test_review_sheet.py scripts/test_provenance.py scripts/test_compare_artifacts.py scripts/test_check_gpu_env.py` | **242 passed, 0 failed** |
 | `python3 scripts/check_provenance.py --check` | **PASS** · `--check-deps` 同样通过 |
 | 风声 · `sunset_pole_clouds` · 3.00 秒 | `9.7 ms`（9 次的中位数） · 48 kHz / 24-bit / stereo PCM WAV · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
 | 风声 · `snow_shore_macro` · 3.00 秒 | `7.9 ms`（9 次的中位数） · RMS `-17.27 dBFS` · Peak `-3.00 dBFS` |
@@ -539,6 +539,13 @@ cargo build --release --features wgpu
   --profile balanced --duration 3.0 --out ./out/pole_wind_balanced.wav
 ```
 
+另有两个配置是独立的场所，近距离聆听，不需要指定场景：落在树叶上的湿雪，以及岩石海岸边的轻柔波浪。
+
+```bash
+./target/release/symplect3d audio --profile asmr-snow --duration 30 --out ./out/snow.wav
+./target/release/symplect3d audio --profile asmr-surf --duration 30 --out ./out/surf.wav
+```
+
 ```bash
 RAYON_NUM_THREADS=2 ./target/release/symplect3d render \
   --scene pole --pass beauty --width 320 --height 180 \
@@ -571,7 +578,7 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 - `--gpu` 用 GPU 绘制，需要特性 `wgpu`。它支持所有 `--pass` 以及 `--region`、`--shutter` 和 `--qa-json`，采样数最多 4,096。运动文件仍由 CPU 计算。没有该特性的构建中，`--gpu` 和 `parity` 以退出码 `2` 结束，并给出构建命令。它不能与 `--proof` 同时使用，否则以退出码 `2` 结束，因为证明记录的是 CPU 输出的字节。
 - `--motion <path.flo>` 把每个像素到下一帧的运动写成 Middlebury 格式的 `.flo` 文件，并附带 `_mask.png`（0 未知，64 画面外，128 被遮挡，255 可见）和 `_ids.png`（表面 ID）。多帧时每个文件名都带帧号。除非指定 `--motion-background`，水面和天空没有运动数据。
 - 另有三个选项可与 `--motion` 搭配。单独使用 `--motion` 时写出的文件保持不变；只有 `--motion-background` 会填补原先未知的像素。`--motion-background` 为天空、云和水面提供运动。这是近似值：云按位于平均深度的一个点移动，水面随细波漂移，同时被波浪抬升。`--motion-backward` 增加到上一帧的运动 `_back.flo` 和 `_back_mask.png`，第 0 帧全部为未知。`--motion-masks` 增加 `_validity.png`（有反向运动时还有 `_back_validity.png`）：255 可安全扭曲对齐，192 在任一帧中位于物体边缘，128 被遮挡，64 画面外，0 未知。比较对齐后的画面时，只使用值为 255 的像素。
-- `--profile` 可选 `legacy`（默认，即 v0.3.0 的声音）或 `balanced`。legacy 声音的大部分能量低于 200 Hz，小型扬声器无法播放。`balanced` 削弱低频轰鸣，并加入随阵风和波浪变化的流动声与嘶声。在 30 秒的音频中，200 Hz 以下的能量占比，风声从 81% 降至 31%，浪声从 88% 降至 16%。
+- `--profile` 可选 `legacy`（默认，即 v0.3.0 的声音）或 `balanced`。legacy 声音的大部分能量低于 200 Hz，小型扬声器无法播放。`balanced` 削弱低频轰鸣，并加入随阵风和波浪变化的流动声与嘶声。在 30 秒的音频中，200 Hz 以下的能量占比，风声从 81% 降至 31%，浪声从 88% 降至 16%。`asmr-snow` 和 `asmr-surf` 是近距离的安静场所，不能与 `--scene` 同时使用。其 200 Hz 以下的能量占比低于 0.3%。它们由模型合成，并非录音。
 - `--duration` 必须为有限正数，四舍五入后至少有一个立体声采样帧，并符合 32 位 RIFF 的容量限制。用 `--help` 查看默认值，用 `--version` 查看版本。
 - `--threads` 设置 `render` 的工作线程数，输出文件与它无关。`--progress` 在每帧之后向标准错误输出一行 JSON。所有命令都可以在命令名之后加 `--errors json`，把错误以一行带固定代码的 JSON 输出到标准错误。
 - `render --proof`（或 `--proof <path.json>`）在最后一帧之后写出证明文件，默认为 `<out>/proof.json`，内容包括：模式版本、构建的版本号与 git 提交、设置、线程数、每帧的 QA，以及每个输出文件的大小和 SHA-256。所有输出都必须位于证明文件所在目录或其子目录中，且最多 10,000 帧，否则程序在写入任何内容之前以退出码 `2` 停止。证明文件中的路径是相对路径，因此整个目录可以移动或分享。证明文件与输出之间的目录名会出现在路径中，因此请把证明文件放在输出旁边，或在分享前检查这些名称。渲染器不接受随机种子，所以 `rng.user_seed` 为 null。每个文件的 `data_origin` 为 `computed`；由 `--motion-background` 填补的运动文件标记为 `computed_approximate`。只要有任何一个文件如此，整个证明的 `data_origin` 也为 `computed_approximate`。
@@ -1177,6 +1184,10 @@ $`\mathbf p`$：像素中心。$`\mathbf X_{t'}`$：该像素当前显示的点�
 
 `refraction::ClearMedium` 在水等透明介质的表面分开光线，`caustics::caustics` 计算水底的光斑花纹。`sea::Sea` 生成多种波长的波浪，`heightmap::HeightMap` 让光线在地平线范围内找到这样的水面。`medium::DensityGrid` 和 `medium::Medium` 保存烟、尘或云并进行光线步进。`fluid::FluidGrid` 在盒子中推动空气及其携带的颗粒，`rigid::RigidWorld` 让带接触、摩擦和反弹的凸刚体运动。各模块在自己的文档中说明其局限。
 
+`snow::Snowfall` 在由近及远的 `SnowLayer` 盒子中放置湿雪（牡丹雪）的成团雪片，可以直接求出任意时刻的雪片，无需计算之前的帧。`Snowfall::frame` 返回 `SnowFrame`，其 `hit` 用于 `Scene::trace_primary`。`Snowfall::cover` 根据同样的雪片得出 `SnowCover`：`mask` 用于在朝上的表面上混合积雪，`depth` 应加入两个通道共用的几何形状。`SnowSurface` 用 `Snowpack` 内部散射的光和 `Sparkle` 的闪光为雪着色，闪光在任何距离都不改变平均光量。雪片之间不会碰撞，也不会避开障碍物，积雪不会融化或滑落。
+
+对于清澈的海湾，`ClearMedium::mediterranean_turquoise` 和 `mediterranean_emerald` 在纯水中加入溶解物质的吸收。其含量是合理的取值，并非某地的测量值。`material::limestone_material` 是干燥的浅色石灰岩，`Material::wetted` 按湿润程度（例如 `shore::Whitewater::wetness`）使任意材质变暗、变光滑。
+
 `bvh::Bvh` 沿光线查找最近的包围盒、三角形或放置的副本，`bvh::ray_triangle` 在相邻三角形之间不留缝隙。`Cloth::refined_mesh` 返回供这类绘制使用的布料细网格。`foam::FilmReflectance` 给出肥皂膜的颜色，`foam::Lather` 计算墙面上气泡的运动。`motion::try_render_motion` 根据 `Scene::position_at` 计算每个像素到下一帧的运动。
 
 `film::Film` 用一种 `film::Liquid` 的薄层覆盖一块划分为正方形网格的平面。预设 `WATER`、`SALIVA`、`MUCUS` 和 `SHAMPOO` 使用有代表性的 SI 单位数值，`Liquid::simple` 用于创建黏度不随剪切变化的液体。这块平面有自己的坐标系，X 向右，Y 沿表面向上，Z 垂直表面向外，因此只需改变重力方向，它就可以是墙面、地面或天花板。`Film::set_relief` 添加平缓的起伏，`Film::pour` 一次性加入液体，传给 `Film::step_with` 的闭包返回每秒落下的液体厚度。边缘默认是挡墙，只有在 `Drains` 中打开的边才会排水。求解器对速度沿膜厚取平均，并计入重力、表面张力、惯性和壁面阻力。测试表明，与理论值相比，Nusselt 和 Ellis 降膜的误差在 0.1% 以内，Jeffreys 排液在 1% 以内，液体沿干壁下流的前沿（Huppert）在 3% 以内，波纹变平的速率在 1% 以内。子步数由求解器自动选择，体积在舍入误差范围内守恒。存在表面张力时，子步数与每米网格数的平方以及最大厚度的平方根成正比，因此较厚的液体请使用 1 mm 或更大的网格。求解器只使用精确舍入的运算，因此线程数不会改变任何一位结果。计算失败时保留原状态。在 `film` 中液体会润湿整个表面，因此不会聚成水珠。下落的液滴和两表面间的液丝由另外的 `drip::Drip` 模拟。
@@ -1236,11 +1247,12 @@ $`\mathbf p`$：像素中心。$`\mathbf X_{t'}`$：该像素当前显示的点�
 | `src/shishi_odoshi.rs` | 形状预设 `Tube` 与求解器 `ShishiOdoshi`，模拟竹筒蓄水、倾倒、排空并敲击石头的过程（水量平衡、绕支点的运动、碰撞与共振） |
 | `src/film.rs` | 液体预设 `Liquid` 与薄层求解器 `Film`，用于在墙面、地面和天花板上流动、排液和变平的液膜 |
 | `src/subsurface.rs` | 皮肤色素 `Skin`、多层扩散求解器 `Subsurface` 与半透明物体着色 |
+| `src/snow.rs` | 成团飘落的湿雪 `Snowfall`、覆盖朝上表面的积雪 `SnowCover`，以及表现雪内散射光和闪光的 `SnowSurface` |
 | `src/gpu.rs` | 特性 `wgpu`：带逐位核对的 GPU 选择 `Gpu`、内核 `Kernel` 的运行、批量噪声和粒子更新 |
 | `src/gpu/render.rs` | 特性 `wgpu`：用于预览的内置场景绘制 `Gpu::render` |
 | `src/gpu/*.wgsl` | 基于 `u32` 或原生 `f32` 的精确运算、噪声、粒子更新，每个内核共用的框架，以及内置场景的着色器 |
 | `src/heightmap.rs` | `HeightMap`，光线与以地面高度给出的表面求交 |
-| `src/refraction.rs` | `ClearMedium`，水等透明介质中的折射、菲涅耳反射和吸收 |
+| `src/refraction.rs` | `ClearMedium`，水等透明介质中的折射、菲涅耳反射和吸收，并提供清澈海水的预设 |
 | `src/caustics.rs` | 起伏水面下汇聚到水底的光 |
 | `src/sea.rs` | 用 FFT 生成的多种波长的波浪 `Sea` |
 | `src/shore.rs` | `Whitewater`，用数量有上限的示踪粒子表示水撞击岩石处的气泡、泡沫和飞沫，并计算岩石的湿润程度 |
@@ -1251,10 +1263,11 @@ $`\mathbf p`$：像素中心。$`\mathbf X_{t'}`$：该像素当前显示的点�
 | `src/bvh.rs` | 包围盒树 `Bvh` 与无缝隙的 `ray_triangle` |
 | `src/foam.rs` | 液膜颜色 `FilmReflectance` 与墙面泡沫 `Lather` |
 | `src/motion.rs` | 每个像素到下一帧的精确运动，含可见性和表面 ID |
-| `src/material.rs` | PBR 着色、程序化风化材质（混凝土、锈蚀钢、雪、湿沙）、`LightingRig` 与大气透视 |
+| `src/material.rs` | PBR 着色、程序化风化材质（混凝土、锈蚀钢、雪、湿沙、石灰岩）、任意材质的湿润效果、`LightingRig` 与大气透视 |
 | `src/color.rs` | 线性 Rec.709 → sRGB 色彩管线、类 AgX 电影色调映射、零色偏 Clay 量化与三角抖动 |
 | `src/render.rs` | 锁步双通道 `try_render_dual` / `render_dual`、`TimelineSchedule`（1 帧 Beauty⇔Clay 硬切）、PNG 与分屏输出 |
 | `src/audio.rs` | 自然环境音合成、敲击声模态合成与 48 kHz 24-bit 立体声 WAV 输出 |
+| `src/audio/asmr.rs` | `synthesize_asmr`：近距离聆听的降雪和岩石海岸环境音 |
 | `src/qa.rs` | Rust 原生对齐/色偏/亮度校验器与 JSON 报告导出 |
 | `src/qa/parity.rs` | `ParityReport`：同一帧两次渲染的 PSNR、SSIM、最大差值、表面和深度比较 |
 | `src/balloon.rs` | 包裹定体积水的橡胶膜 `Balloon` 及其破裂 |
@@ -1362,6 +1375,7 @@ npx skills add tuzuminami/symplect3d
 - **v0.2.0** 为库增加了清水中的折射光、海浪、烟和云、空气流动、刚体、运动模糊、三角网格与大量放置、泡沫和画面上的运动，并附带各自的示例。
 - **v0.3.0** 增加了水气球、蛞蝓、液滴与拉丝、绳索、相互接触的树叶、支持环境贴图的路径追踪器、分层材质、自适应采样、降噪、HDR 输出、机器可读的命令行和多机渲染。Beauty 的光照也有变化（[CHANGELOG](../CHANGELOG.md)）。
 - **v0.4.0** 增加了水冲击岩石处的飞沫、泡沫、气泡和湿润岩面、运动的身体无法穿透的多层布料、指向前一帧的运动和背景运动及有效性掩码、balanced 音频配置、碰撞过程的保存、智能体技能，以及启用 `adult-motion` 时的成人虚拟形象次级运动。默认的图像和声音与 v0.3.0 逐字节一致。
+- **未发布：** 飘落与堆积的雪、清澈的海水、湿润的岩石，以及两种近距离环境音。
 - **进行中：** 不改变任何比特的加速（[#1](https://github.com/tuzuminami/symplect3d/issues/1)）。
 - **后续考虑：** 以流体方式求解的破碎浪。以上仅为方向，没有时间表。
 

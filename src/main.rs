@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use symplect3d::audio::{audio_frame_count, synthesize_wav_with, AudioProfile};
+use symplect3d::audio::{
+    audio_frame_count, synthesize_asmr, synthesize_wav_with, AsmrAmbience, AudioProfile,
+};
 use symplect3d::backend::{ComputeBackend, CpuRayonBackend};
 use symplect3d::motion::{try_render_motion_with, MotionOptions, MotionOutput};
 use symplect3d::qa::QaReport;
@@ -115,7 +117,9 @@ AUDIO OPTIONS:
   --scene <name>       Same presets and default as render
   --duration <sec>     Positive finite duration in seconds (default 5.0)
   --profile <name>     legacy (default, the sound of v0.3.0) | balanced, which moves energy
-                       above 200 Hz, where small speakers can play it
+                       above 200 Hz, where small speakers can play it.
+                       asmr-snow (hushed snowfall on leaves) | asmr-surf (gentle waves on
+                       pebbles) are places of their own and take no --scene
   --out <path.wav>     48 kHz 24-bit stereo WAV (default ./out/ambience.wav)
 
 BENCHMARK AND AUTOTUNE OPTIONS:
@@ -1134,34 +1138,51 @@ fn qa_failure(qa: &QaReport, report: Option<&Path>) -> io::Error {
 }
 
 fn cmd_audio(args: &[&str]) -> io::Result<()> {
-    let mut scene = BuiltinScene::SunsetPoleClouds;
+    /// The sound of a scene, or a place of its own.
+    enum Sound {
+        Scene(AudioProfile),
+        Place(&'static str, AsmrAmbience),
+    }
+    let mut scene = None;
     let mut duration = 5.0;
-    let mut profile = AudioProfile::Legacy;
+    let mut sound = Sound::Scene(AudioProfile::Legacy);
     let mut path = Path::new("out/ambience.wav");
     for pair in option_values(args) {
         let (flag, val) = pair?;
         match flag {
-            "--scene" => scene = parse_scene(val)?,
+            "--scene" => scene = Some(parse_scene(val)?),
             "--duration" => duration = val.parse().map_err(|_| invalid("invalid --duration"))?,
             "--out" => path = Path::new(val),
             "--profile" => {
-                profile = match val {
-                    "legacy" => AudioProfile::Legacy,
-                    "balanced" => AudioProfile::Balanced,
+                sound = match val {
+                    "legacy" => Sound::Scene(AudioProfile::Legacy),
+                    "balanced" => Sound::Scene(AudioProfile::Balanced),
+                    "asmr-snow" => Sound::Place("winter_snow", AsmrAmbience::WinterSnow),
+                    "asmr-surf" => Sound::Place("rocky_shore", AsmrAmbience::RockyShore),
                     _ => return Err(invalid(format!("unknown --profile {val:?}"))),
                 }
             }
             _ => return Err(invalid(format!("unknown audio option {flag:?}"))),
         }
     }
+    if scene.is_some() && matches!(sound, Sound::Place(..)) {
+        return Err(invalid("--profile asmr-snow and asmr-surf take no --scene"));
+    }
+    let scene = scene.unwrap_or(BuiltinScene::SunsetPoleClouds);
     audio_frame_count(duration)?;
     create_parent(path)?;
     let t0 = Instant::now();
-    let metrics = synthesize_wav_with(scene.ambience(), profile, duration, path)
-        .map_err(|e| name_file(e, "write", path))?;
+    let (name, metrics) = match sound {
+        Sound::Scene(profile) => (
+            scene.name(),
+            synthesize_wav_with(scene.ambience(), profile, duration, path),
+        ),
+        Sound::Place(name, ambience) => (name, synthesize_asmr(ambience, duration, path)),
+    };
+    let metrics = metrics.map_err(|e| name_file(e, "write", path))?;
     print_line(format_args!(
         "Synthesized {} ({duration:.2}s, {} Hz, {}-bit {}ch) in {:.1} ms | RMS={:.2} dBFS | Peak={:.2} dBFS -> {}",
-        scene.name(), metrics.sample_rate, metrics.bit_depth, metrics.channels,
+        name, metrics.sample_rate, metrics.bit_depth, metrics.channels,
         t0.elapsed().as_secs_f64() * 1000.0, metrics.rms_dbfs, metrics.peak_dbfs, path.display()
     ))
 }

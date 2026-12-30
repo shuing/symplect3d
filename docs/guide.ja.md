@@ -45,7 +45,7 @@
 
 ### macOS での実測 · 2026-12-30 JST
 
-この章の数値は、スモークレンダリングの所要時間（v0.3.0 と v0.2.0 で測定）を除き、v0.4.0 のコードを 1 台の Mac で実行して得たものです。音声の時間を計測したときの load average は約 4 でした。
+この章の数値は、スモークレンダリングの所要時間（v0.3.0 と v0.2.0 で測定）とテスト件数（未リリースの変更を含み、Rust `1.99.1` と `1.85.1` で測定）を除き、v0.4.0 のコードを 1 台の Mac で実行して得たものです。音声の時間を計測したときの load average は約 4 でした。
 
 | 項目 | この Mac での実測値 |
 | --- | --- |
@@ -53,11 +53,11 @@
 | CPU / GPU / RAM | Apple M3 Pro · 高性能 5 コア + 高効率 6 コア · 14 コア GPU · 18 GB RAM |
 | Rust / Cargo | `1.101.0` · `1.85.1` でも Clippy とテストが成功 |
 | Python / OpenCV / NumPy | `Python 3.10.13` / `OpenCV 5.1.0` / `NumPy 2.2.6` |
-| `cargo test --locked` | **954 passed, 0 failed**、11 ignored · ライブラリ 322 + コマンドライン 26 + 統合 540 + サンプル 7 + ドキュメント 59 · コンパイラ警告 0 |
-| `cargo test --locked --features adult-motion` | **961 passed, 0 failed**、11 ignored |
-| `SYMPLECT3D_REQUIRE_GPU=1 cargo test --locked --features wgpu` | **972 passed, 0 failed**、11 ignored · Apple M3 Pro（Metal）で実行する `tests/gpu.rs` の 13 件を含む |
+| `cargo test --locked` | **1005 passed, 0 failed**、11 ignored · ライブラリ 335 + コマンドライン 26 + 統合 572 + サンプル 7 + ドキュメント 65 · コンパイラ警告 0 |
+| `cargo test --locked --features adult-motion` | **1012 passed, 0 failed**、11 ignored |
+| `SYMPLECT3D_REQUIRE_GPU=1 cargo test --locked --features wgpu` | **1045 passed, 0 failed**、11 ignored · Apple M3 Pro（Metal）で実行する `tests/gpu.rs` の 13 件と `tests/gpu_render.rs` の 6 件を含む |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` · Clippy は `--features wgpu`、`--features adult-motion`、`--all-features` でも、rustdoc は `--features wgpu` と `--all-features` でも同じ |
-| `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_release_check.py scripts/test_pgo.py scripts/test_farm.py scripts/test_review_sheet.py scripts/test_provenance.py scripts/test_compare_artifacts.py` | **228 passed, 0 failed** |
+| `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_release_check.py scripts/test_pgo.py scripts/test_farm.py scripts/test_review_sheet.py scripts/test_provenance.py scripts/test_compare_artifacts.py scripts/test_check_gpu_env.py` | **242 passed, 0 failed** |
 | `python3 scripts/check_provenance.py --check` | **PASS** · `--check-deps` も同じ |
 | 風の音 · `sunset_pole_clouds` · 3.00 秒 | `9.7 ms`（9 回の中央値） · 48 kHz / 24-bit / stereo PCM WAV · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
 | 風の音 · `snow_shore_macro` · 3.00 秒 | `7.9 ms`（9 回の中央値） · RMS `-17.27 dBFS` · Peak `-3.00 dBFS` |
@@ -539,6 +539,13 @@ Apple M3 Pro（Metal）でのフレーム 0 の所要時間です（CPU 11 ス�
   --profile balanced --duration 3.0 --out ./out/pole_wind_balanced.wav
 ```
 
+次の 2 つのプロファイルは、シーンを指定しない独立した場所の音です。葉に降りる湿った雪と、岩場に寄せる穏やかな波を近くで聞いた音を作ります。
+
+```bash
+./target/release/symplect3d audio --profile asmr-snow --duration 30 --out ./out/snow.wav
+./target/release/symplect3d audio --profile asmr-surf --duration 30 --out ./out/surf.wav
+```
+
 ```bash
 RAYON_NUM_THREADS=2 ./target/release/symplect3d render \
   --scene pole --pass beauty --width 320 --height 180 \
@@ -571,7 +578,7 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 - `--gpu` は GPU で描きます。feature `wgpu` が必要です。すべての `--pass` と、`--region`、`--shutter`、`--qa-json` に対応し、サンプル数は 4,096 までです。動きのファイルは引き続き CPU で計算します。この feature がないビルドでは、`--gpu` と `parity` は終了コード `2` で終わり、ビルド方法を表示します。`--proof` とは併用できず、指定すると終了コード `2` で終わります。証明は CPU が出力するバイト列を記録するためです。
 - `--motion <path.flo>` は、各画素の次フレームまでの動きを Middlebury 形式の `.flo` ファイルに書き出し、`_mask.png`（0 不明、64 画面外、128 隠れる、255 見える）と `_ids.png`（面 ID）を添えます。複数フレームでは各ファイル名にフレーム番号が付きます。水面と空には、`--motion-background` を指定しないかぎり動きがありません。
 - `--motion` に追加できるオプションは 3 つです。`--motion` だけで書き出すファイルは変わりません。ただし `--motion-background` は、不明だった画素を埋めます。`--motion-background` は空、雲、水面に動きを与えます。これは近似です。雲は平均の奥行きにある 1 点として動き、水面はさざ波とともに流れながら波で上下します。`--motion-backward` は前のフレームへの動きを `_back.flo` と `_back_mask.png` に追加します。フレーム 0 ではすべて不明です。`--motion-masks` は `_validity.png`（後ろ向きの動きがあれば `_back_validity.png` も）を追加します。255 は安全にワープできる、192 はいずれかのフレームで物体の縁にある、128 は隠れる、64 は画面外、0 は不明です。ワープした絵を比べるときは、255 の画素だけを使います。
-- `--profile` は `legacy`（既定、v0.3.0 の音）か `balanced` です。legacy の音はエネルギーの大半が 200 Hz 未満にあり、小さなスピーカーでは再生できません。`balanced` は低いうなりを弱め、風の強まりや波に合わせて変化する流れの音と高い擦過音を加えます。30 秒の音声で 200 Hz 未満のエネルギーの割合は、風が 81% から 31% に、波が 88% から 16% に下がります。
+- `--profile` は `legacy`（既定、v0.3.0 の音）か `balanced` です。legacy の音はエネルギーの大半が 200 Hz 未満にあり、小さなスピーカーでは再生できません。`balanced` は低いうなりを弱め、風の強まりや波に合わせて変化する流れの音と高い擦過音を加えます。30 秒の音声で 200 Hz 未満のエネルギーの割合は、風が 81% から 31% に、波が 88% から 16% に下がります。`asmr-snow` と `asmr-surf` は近くで聞く静かな場所の音で、`--scene` とは併用できません。200 Hz 未満のエネルギーの割合は 0.3% 未満です。録音ではなく、モデルによる合成音です。
 - `--duration` は正の有限値で、丸めた結果がステレオ 1 サンプルフレーム以上かつ 32 ビット RIFF の容量内である必要があります。既定値は `--help`、バージョンは `--version` で確認できます。
 - `--threads` は `render` の作業スレッド数です。出力ファイルはスレッド数に依存しません。`--progress` は 1 フレームごとに JSON 1 行を標準エラーに出します。どのコマンドも、コマンド名の後に `--errors json` を付けると、エラーを固定のコードを持つ JSON 1 行で標準エラーに出します。
 - `render --proof`（または `--proof <path.json>`）は、最後のフレームのあとに証明ファイル（既定は `<out>/proof.json`）を書き出します。内容は、スキーマの版、ビルドのバージョンと git コミット、設定、スレッド数、各フレームの QA、すべての出力ファイルのサイズと SHA-256 です。出力はすべて証明ファイルのディレクトリ以下に置き、フレーム数は 10,000 以内にします。満たさない場合は、何も書き込まずに終了コード `2` で停止します。証明ファイル内のパスは相対パスなので、ディレクトリごと移動や共有ができます。証明ファイルから出力までの間のディレクトリ名はパスに含まれるため、証明ファイルは出力の隣に置くか、共有する前に名前を確認してください。レンダラーはシードを受け付けないため、`rng.user_seed` は null です。ファイルごとの `data_origin` は `computed` で、`--motion-background` が埋める動きのファイルは `computed_approximate` です。該当するファイルが 1 つでもあれば、証明全体の `data_origin` も `computed_approximate` になります。
@@ -1177,6 +1184,10 @@ $`\mathbf p`$: 画素の中心。$`\mathbf X_{t'}`$: その画素に今写って
 
 `refraction::ClearMedium` は水などの透明な媒質の表面で光を分け、`caustics::caustics` は底に映る光の模様を計算します。`sea::Sea` はさまざまな長さの波を作り、`heightmap::HeightMap` はその水面を水平線までレイで捉えます。`medium::DensityGrid` と `medium::Medium` は煙、粉じん、雲を保持してレイを進めます。`fluid::FluidGrid` は箱の中の空気とそれが運ぶ粒を動かし、`rigid::RigidWorld` は凸形の剛体を接触、摩擦、反発とともに動かします。それぞれの限界は、各モジュールのドキュメントに記しています。
 
+`snow::Snowfall` は、湿った雪（牡丹雪）の塊になった雪片を、手前から奥までの `SnowLayer` の箱の中に配置します。前のフレームを計算せずに、任意の時刻の雪片を求められます。`Snowfall::frame` が返す `SnowFrame` の `hit` は `Scene::trace_primary` で使います。`Snowfall::cover` は同じ雪片から `SnowCover` を求めます。`mask` は上を向いた面に雪を重ねる割合で、`depth` は両パスが共有する形状に加えます。`SnowSurface` は、`Snowpack` の内部で散乱する光と `Sparkle` のきらめきで雪を描きます。きらめきは、どの距離でも光の平均を変えません。雪片は互いに衝突せず、障害物も避けません。積もった雪は解けず、滑り落ちもしません。
+
+澄んだ入り江には、純水に溶存物質の吸収を加えた `ClearMedium::mediterranean_turquoise` と `mediterranean_emerald` があります。量はもっともらしい値で、特定の場所の測定値ではありません。`material::limestone_material` は乾いた淡い色の石灰岩です。`Material::wetted` は、`shore::Whitewater::wetness` などの濡れ具合に応じて、任意の材質を暗く滑らかにします。
+
 `bvh::Bvh` は光線の先で最も近い箱、三角形、配置した複製を探し、`bvh::ray_triangle` は隣り合う三角形の間に隙間を作りません。`Cloth::refined_mesh` は、そうした描画に使う布の細かい網を返します。`foam::FilmReflectance` は石けん膜の色を、`foam::Lather` は壁の泡の動きを計算します。`motion::try_render_motion` は `Scene::position_at` から各画素の次フレームまでの動きを求めます。
 
 `film::Film` は、正方形の格子で区切った平らな面を、1 種類の `film::Liquid` の薄い層で覆います。プリセットの `WATER`、`SALIVA`、`MUCUS`、`SHAMPOO` は代表的な SI 単位の値で、`Liquid::simple` は粘度がせん断によって変わらない液体を作ります。面は独自の座標系を持ち、X が右、Y が面に沿って上、Z が面から外向きです。そのため、重力の向きを変えるだけで壁にも床にも天井にもなります。`Film::set_relief` は緩やかな凹凸を付け、`Film::pour` は液体を一度に加えます。`Film::step_with` には、1 秒間に降り注ぐ厚さを返すクロージャを渡します。縁は壁として扱われ、`Drains` で指定した辺からだけ流れ出ます。速度は膜の深さ方向に平均し、重力、表面張力、慣性、壁の抵抗を計算します。理論値との差は、Nusselt と Ellis の流下膜で 0.1% 以内、Jeffreys の排液で 1% 以内、乾いた壁を下る液の先端（Huppert）で 3% 以内、さざ波が平らになる速さで 1% 以内であることをテストで確認しています。サブステップ数は自動で決まり、体積は丸め誤差の範囲で保存されます。表面張力があると、サブステップ数は 1 m あたりのセル数の 2 乗と最大の厚さの平方根に比例して増えるため、厚い液体には 1 mm 以上のセルを使ってください。正確に丸められる演算だけを使うため、スレッド数を変えてもビット単位で同じ結果になります。計算に失敗した場合は元の状態を保持します。`film` では液体が面全体を濡らすものとして扱うため、玉になりません。落ちる滴と 2 面の間の糸は、別の `drip::Drip` で計算します。
@@ -1236,11 +1247,12 @@ $`\mathbf p`$: 画素の中心。$`\mathbf X_{t'}`$: その画素に今写って
 | `src/shishi_odoshi.rs` | 形状のプリセット `Tube` と、水がたまって傾き、空になって石を打つ竹筒のソルバー `ShishiOdoshi`（水の収支、支点まわりの運動、衝突と共鳴） |
 | `src/film.rs` | 液体のプリセット `Liquid` と、壁、床、天井を流れて平らになる薄い層のソルバー `Film` |
 | `src/subsurface.rs` | 皮膚の色素 `Skin`、多層の拡散ソルバー `Subsurface`、半透明の物体のシェーディング |
+| `src/snow.rs` | 塊になって降る湿った雪 `Snowfall`、上を向いた面を覆う雪 `SnowCover`、雪の内部の光ときらめきを描く `SnowSurface` |
 | `src/gpu.rs` | feature `wgpu`：ビット照合つきの GPU 選択 `Gpu`、カーネル `Kernel` の実行、ノイズの一括計算、粒子の更新 |
 | `src/gpu/render.rs` | feature `wgpu`：組み込みシーンをプレビュー用に描く `Gpu::render` |
 | `src/gpu/*.wgsl` | `u32` またはネイティブの `f32` による正確な演算、ノイズ、粒子の更新、各カーネルの共通の枠組み、組み込みシーンのシェーダー |
 | `src/heightmap.rs` | `HeightMap`。地面の上の高さで与えた面とレイの交差 |
-| `src/refraction.rs` | `ClearMedium`。水などの透明な媒質の屈折、フレネル反射、吸収 |
+| `src/refraction.rs` | `ClearMedium`。水などの透明な媒質の屈折、フレネル反射、吸収と、澄んだ海水のプリセット |
 | `src/caustics.rs` | 波立つ水面の下の底に集まる光 |
 | `src/sea.rs` | FFT で作る、さまざまな長さの波 `Sea` |
 | `src/shore.rs` | 水が岩に当たる場所の気泡、泡、しぶきを上限付きのトレーサーで追い、岩の濡れも計算する `Whitewater` |
@@ -1251,10 +1263,11 @@ $`\mathbf p`$: 画素の中心。$`\mathbf X_{t'}`$: その画素に今写って
 | `src/bvh.rs` | 箱の木 `Bvh` と、隙間のない `ray_triangle` |
 | `src/foam.rs` | 液膜の色 `FilmReflectance` と、壁の泡 `Lather` |
 | `src/motion.rs` | 各画素の次フレームまでの正確な動き。可視判定と面 ID を含む |
-| `src/material.rs` | PBR シェーディング、プロシージャル経年劣化（コンクリート・錆・雪・濡れ砂）、`LightingRig`、空気遠近法 |
+| `src/material.rs` | PBR シェーディング、プロシージャル経年劣化（コンクリート・錆・雪・濡れ砂・石灰岩）、任意の材質の濡れ、`LightingRig`、空気遠近法 |
 | `src/color.rs` | リニア Rec.709 → sRGB パイプライン、AgX 着想フィルムトーンマップ、無彩色 Clay 量子化、三角ディザ |
 | `src/render.rs` | ロックステップ `try_render_dual` / `render_dual`、`TimelineSchedule`（1 フレーム Beauty⇔Clay ハードカット）、PNG＆分割出力 |
 | `src/audio.rs` | 自然環境音と共鳴モードによる打音の合成、48 kHz 24-bit ステレオ WAV 出力 |
+| `src/audio/asmr.rs` | 降る雪と岩場の波を近くで聞く環境音 `synthesize_asmr` |
 | `src/qa.rs` | Rust ネイティブの整合性／色ズレ／輝度検証と JSON レポート出力 |
 | `src/qa/parity.rs` | `ParityReport`：同じフレームの 2 つの描画の PSNR、SSIM、最大差、面、奥行きの比較 |
 | `src/balloon.rs` | 体積が変わらない水を包んだゴム膜 `Balloon` と破裂 |
@@ -1362,6 +1375,7 @@ Claude Opus 5.6 などのマルチモーダルモデルに、元の 2 枚、診�
 - **v0.2.0** では、澄んだ水で曲がる光、海、煙と雲、空気の流れ、剛体、動きのぶれ、三角形の網と大量の配置、泡、画面上の動きをライブラリに追加し、それぞれの例を用意しました。
 - **v0.3.0** では、水風船、ナメクジ、滴と糸を引く液、縄、触れ合う葉、環境マップに対応したパストレーサー、層を重ねた材質、適応サンプリング、デノイズ、HDR 出力、機械が読める CLI、複数マシンでの描画を追加しました。Beauty のライティングも変わります（[CHANGELOG](../CHANGELOG.md)）。
 - **v0.4.0** では、岩に当たる水のしぶき、泡、気泡と濡れた岩、動く体が貫通しない重ね着の布、前のフレームと背景の動きおよび有効性のマスク、balanced の音声プロファイル、衝突の保存、エージェント用スキル、`adult-motion` を有効にした場合の成人アバターの二次的な揺れを追加しました。既定の画像と音は v0.3.0 とバイト単位で同じです。
+- **未リリース:** 降る雪と積もる雪、澄んだ海水、濡れた石、近くで聞く 2 つの環境音。
 - **作業中:** 1 ビットも変えない高速化（[#1](https://github.com/tuzuminami/symplect3d/issues/1)）。
 - **今後の検討:** 流体として解く砕ける波。方向性であり、時期は決めていません。
 
