@@ -31,7 +31,7 @@ https://github.com/user-attachments/assets/f676bf66-6932-4edc-9169-6775276110dd
 | 選び方 | 追加されるもの | ライセンス |
 | --- | --- | --- |
 | [エンジンのみ](#1-エンジンのみ既定)（既定） | Rust 製のエンジン | MIT。Cargo の依存ライブラリは、それぞれの寛容型ライセンス |
-| [エンジン + opt-in の二次的な揺れ](#2-エンジン--opt-in-の二次的な揺れ) | `--features adult-motion` | MIT（NatuPy の表示が必要） |
+| [エンジン + opt-in の機能](#2-エンジン--opt-in-の機能) | `--features wgpu`、`--features adult-motion` | MIT（`wgpu` は緩やかな条件の Cargo 依存ライブラリを追加し、`adult-motion` は NatuPy の表示が必要） |
 | [外部の CC0 素材](#3-外部の-cc0-素材symplect3d-の外に置くもの) | ご自身で取得するファイル | CC0 1.0（各作者） |
 
 ### 1. エンジンのみ（既定）
@@ -45,10 +45,10 @@ cargo build --release
 ライブラリとして使う場合は、ご自身のプロジェクトで次を実行します。symplect3d は crates.io に公開していないため、Cargo は Git のタグから取得します。
 
 ```bash
-cargo add symplect3d --git https://github.com/tuzuminami/symplect3d --tag v0.4.0
+cargo add symplect3d --git https://github.com/tuzuminami/symplect3d --tag v0.5.0
 ```
 
-既定のビルドが直接依存するのは `crc32fast`、`glam`、`png`、`rayon` の 4 つで、`adult-motion` は無効です。symplect3d は、3D メッシュのファイル、画像テクスチャ、モーションのファイルを同梱していません。独自コードは MIT で、Arm Optimized Routines から移植した部分も MIT です（[表示](LICENSES/Arm-MIT.txt)）。直接・間接の依存ライブラリは MIT、Apache-2.0、Zlib、0BSD のいずれかの条件を宣言しており、[LICENSES/dependencies.txt](LICENSES/dependencies.txt) に一覧があります。
+既定のビルドが直接依存するのは `crc32fast`、`glam`、`png`、`rayon` の 4 つで、`wgpu` と `adult-motion` は無効です。symplect3d は、3D メッシュのファイル、画像テクスチャ、モーションのファイルを同梱していません。独自コードは MIT で、Arm Optimized Routines から移植した部分も MIT です（[表示](LICENSES/Arm-MIT.txt)）。直接・間接の依存ライブラリは MIT、Apache-2.0、Zlib、0BSD のいずれかの条件を宣言しており、[LICENSES/dependencies.txt](LICENSES/dependencies.txt) に一覧があります。
 
 clone したフォルダで、お手元の環境でも確認できます（Python 3.10 以上）。
 
@@ -58,16 +58,21 @@ python3 scripts/check_provenance.py --check-deps   # Cargo の依存ライブラ
 cargo tree --depth 1 --edges normal                # 既定のビルドが直接依存するもの
 ```
 
-### 2. エンジン + opt-in の二次的な揺れ
+### 2. エンジン + opt-in の機能
+
+2 つの feature はどちらも既定で無効で、個別に選びます。
 
 ```bash
-cargo build --release --features adult-motion
+cargo build --release --features wgpu           # GPU での下見と比較
+cargo build --release --features adult-motion   # 二次的な揺れ
 ```
 
-ご自身のプロジェクトでは次を実行します。
+`wgpu` は `wgpu` と `pollster` の crate とその依存ライブラリを追加します。実行には Metal、Vulkan、DirectX 12 のいずれかに対応した GPU が必要です。追加される依存ライブラリの緩やかな条件は [LICENSES/dependencies.txt](LICENSES/dependencies.txt) に一覧があり、Apache-2.0、ISC、Unicode-3.0、1 つの crate では CC0-1.0 も含みます。[GPU 検証の手引き](docs/gpu-verification.ja.md)を参照してください。
+
+二次的な揺れをご自身のプロジェクトで使う場合は、次を実行します。
 
 ```bash
-cargo add symplect3d --git https://github.com/tuzuminami/symplect3d --tag v0.4.0 --features adult-motion
+cargo add symplect3d --git https://github.com/tuzuminami/symplect3d --tag v0.5.0 --features adult-motion
 ```
 
 `symplect3d::soft_tissue` が加わります。成人であることを明示的に確認したアバター専用です。`mino-minomushi` 氏の [NatuPy](https://github.com/mino-minomushi/NatuPy) の `400_bra` を移植したもので、MIT、Copyright (c) 2026 るー (`@ru__ru__ru__ru`) です。全文は [LICENSES/NatuPy-MIT.txt](LICENSES/NatuPy-MIT.txt) にあります。第三者の検証用 CSV は同梱していません。係数ファイル `src/soft_tissue/400_bra.bin` はどちらの場合も取得するソースに含まれますが、ビルドに組み込まれるのはこの feature を有効にしたときだけです。
@@ -342,16 +347,16 @@ cargo run --release -- render --scene pole --samples 4 --out out/pole
 
 `out/pole/` に Beauty と Clay の画像ができます。`--scene shore` にすると雪の海岸になります。動画、音、検査の方法は、[詳しいガイド](docs/guide.ja.md#3-導入手順と使い方クイックスタート)に続きます。
 
-### バージョン 0.4.0 で増えたもの
+### バージョン 0.5.0 で増えたもの
 
-- **岩に当たる水** — `shore::Whitewater` は、水が岩にぶつかる場所に、しぶき、泡、気泡、濡れた岩を加えます。`rock_pool` の例では、彫り込まれた潮だまりに波が砕けます。
-- **重ね着の布** — `cloth::LayeredClothWorld` は、動く体に何枚もの布を着せ、布どうしが突き抜けないようにします。
-- **編集向けの動き情報と音** — `render --motion` の動き情報を、空と水にも付けられます（`--motion-background`、近似です）。前のフレームへの動き（`--motion-backward`）と、画像をずらすためのマスク（`--motion-masks`）も書き出せます。`audio --profile balanced` は、小さなスピーカーでも聞こえる音です。
-- **計算は 1 回、描画は後で** — `impact_take` の例は、衝突を一度だけ計算し、好きな時刻の絵をそれぞれのファイルから順不同で描きます。
-- **コーディングエージェント向け** — [エージェントスキル](skills/symplect3d/SKILL.md)が、検査済みの最初の 1 組まで案内します。`npx skills add tuzuminami/symplect3d` で追加します。
-- **成人アバター専用** — 既定では無効の cargo feature `adult-motion` は、[NatuPy](https://github.com/mino-minomushi/NatuPy) から移植した 1 事例分の二次的な揺れを追加します。
+- **GPU での下見** — cargo feature `wgpu` を有効にしたビルドは、2 つの組み込みシーンを GPU で描き（`render --gpu`）、CPU の絵と比較できます（`parity`）。基準は引き続き CPU です。[GPU 検証の手引き](docs/gpu-verification.ja.md)を参照してください。
+- **レンダリングの証明** — `render --proof` は設定、ビルド、すべての出力の SHA-256 を記録し、`verify` はもう一度描いてビット単位で照合します。
+- **雪、海水、濡れた石** — `snow::Snowfall` と `SnowCover`、澄んだ海水の 2 色、濡れた材質と乾いた石灰岩を、自分の場面で使えます。
+- **近くで聞く音** — `audio --profile asmr-snow` と `asmr-surf` は、降る雪と岩場の波の静かな環境音を合成します。
+- **歩き方と表面** — `gait::Gait` は合成した歩行と軽いジョギングの動きを、`surface::Surface` はコンクリート、石、雪、漆喰、布の手続き的な表面を与えます。
+- **ガイド** — [制作のコツ](docs/craft-tips.ja.md)と、[着衣ソフトボディ映像の制作 Tips](prompts/dressed-softbody-tips.ja.md) を追加しました。
 
-既定の画像と音は、0.3.0 と 1 バイトも変わりません。今回のリリースに使った Mac では、既定のビルドで Rust のテスト 954 件（ほかに ignored 11 件）と Python のテスト 228 件が成功しています（[実測値](docs/guide.ja.md#macos-での実測--2026-12-30-jst)）。すべての変更と制約は[変更履歴](CHANGELOG.md)にあります（英語）。
+CPU の既定の画像と音は、0.4.0 と 1 バイトも変わりません。今回のリリースに使った Mac では、既定のビルドで Rust のテスト 1078 件（ほかに ignored 11 件）と Python のテスト 242 件が成功しています（[実測値](docs/guide.ja.md#macos-での実測--2026-12-31-jst)）。すべての変更と制約は[変更履歴](CHANGELOG.md)にあります（英語）。
 
 ## オーナーの作品
 
@@ -388,7 +393,7 @@ cargo run --release -- render --scene pole --samples 4 --out out/pole
 - **移植したコードとデータ** — `adult-motion` のモデルは、mino-minomushi 氏（るー、`@ru__ru__ru__ru`）の [NatuPy](https://github.com/mino-minomushi/NatuPy)（MIT）を Rust に移したものです。sin、cos、指数、べき乗は [Arm Optimized Routines](https://github.com/ARM-software/optimized-routines)（MIT）に基づきます。
 - **設計の着想元**（コード、データ、素材は含みません） — 白波は Yong Su 氏の [Intertidal](https://github.com/jeantimex/Intertidal)（MIT）、ベイクと再生は voyager-so の [Physika](https://github.com/voyager-so/physika)（Nullframe, Inc.、MIT または Apache-2.0）、重ね着の布は Jingyu Zhou 氏らの [NeDO](https://github.com/zhojyu/nedo)（Apache-2.0）です。
 - **コミュニティによる検証** — `@kininarunote34` さん（きになるノート LAB）は Linux の Ryzen 9 5950X（32 スレッド）で検証し、`--motion` と `audio` への指摘を寄せてくださいました。`@proxyhikaru` さんは Windows 11 の Core i7-13620H で、CPU のみと独自の場面で検証してくださいました。JukaStudio さんは、Rust 1.85.1 と CPU を使い、Linux（4 スレッド）と Windows の Ryzen 7 9700X（16 スレッド）で v0.3.0 を検証し、Blender 4.5.9 LTS の Cycles（CPU）とも比較してくださいました（[#132](https://github.com/tuzuminami/symplect3d/issues/132)）。
-- **AI ワークフロー** — バージョン 0.4.0 は、オーナーの指揮のもと、Codex Astra、Claude Opus 5.6、Claude Sonnet 5.6、Gemini 4 Neon を使って開発しました。
+- **AI ワークフロー** — バージョン 0.5.0 は、オーナーの指揮のもと、Codex Astra、Claude Opus 5.6、Claude Sonnet 5.6、Gemini 4 Neon を使って開発しました。
 
 著作権表示、ライセンス、参照したリビジョンは [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) にあります。
 

@@ -31,7 +31,7 @@ https://github.com/user-attachments/assets/f676bf66-6932-4edc-9169-6775276110dd
 | 选择 | 增加的内容 | 许可证 |
 | --- | --- | --- |
 | [仅引擎](#1-仅引擎默认)（默认） | Rust 引擎 | MIT；Cargo 依赖库采用各自的宽松许可证 |
-| [引擎加可选的次级运动](#2-引擎加可选的次级运动) | `--features adult-motion` | MIT（需附 NatuPy 声明） |
+| [引擎加可选功能](#2-引擎加可选功能) | `--features wgpu`、`--features adult-motion` | MIT（`wgpu` 带来宽松许可的 Cargo 依赖库，`adult-motion` 需附 NatuPy 声明） |
 | [外部 CC0 素材](#3-保存在-symplect3d-之外的-cc0-素材) | 您自行下载的文件 | CC0 1.0（各自作者） |
 
 ### 1. 仅引擎（默认）
@@ -45,10 +45,10 @@ cargo build --release
 作为库使用时，请在您自己的项目中运行下面的命令。symplect3d 没有发布到 crates.io，因此 Cargo 从 Git 标签获取。
 
 ```bash
-cargo add symplect3d --git https://github.com/tuzuminami/symplect3d --tag v0.4.0
+cargo add symplect3d --git https://github.com/tuzuminami/symplect3d --tag v0.5.0
 ```
 
-默认构建只直接依赖 `crc32fast`、`glam`、`png`、`rayon` 四个库，并且不启用 `adult-motion`。symplect3d 不附带任何 3D 网格文件、图像纹理或动作文件。自有代码为 MIT，移植自 Arm Optimized Routines 的部分同样是 MIT（[声明](LICENSES/Arm-MIT.txt)）。直接和间接依赖库声明的是 MIT、Apache-2.0、Zlib 或 0BSD 条款，清单见 [LICENSES/dependencies.txt](LICENSES/dependencies.txt)。
+默认构建只直接依赖 `crc32fast`、`glam`、`png`、`rayon` 四个库，并且不启用 `wgpu` 和 `adult-motion`。symplect3d 不附带任何 3D 网格文件、图像纹理或动作文件。自有代码为 MIT，移植自 Arm Optimized Routines 的部分同样是 MIT（[声明](LICENSES/Arm-MIT.txt)）。直接和间接依赖库声明的是 MIT、Apache-2.0、Zlib 或 0BSD 条款，清单见 [LICENSES/dependencies.txt](LICENSES/dependencies.txt)。
 
 您可以在克隆下来的目录中自行核对（需要 Python 3.10 或更高版本）：
 
@@ -58,16 +58,21 @@ python3 scripts/check_provenance.py --check-deps   # Cargo 依赖库声明的许
 cargo tree --depth 1 --edges normal                # 默认构建的直接依赖
 ```
 
-### 2. 引擎加可选的次级运动
+### 2. 引擎加可选功能
+
+两个特性默认都关闭，需要分别选择：
 
 ```bash
-cargo build --release --features adult-motion
+cargo build --release --features wgpu           # GPU 预览与比对
+cargo build --release --features adult-motion   # 次级运动
 ```
 
-在您自己的项目中：
+`wgpu` 会加入 `wgpu` 和 `pollster` 两个 crate 及其依赖，运行时需要支持 Metal、Vulkan 或 DirectX 12 的 GPU。新增依赖库的宽松许可条款列在 [LICENSES/dependencies.txt](LICENSES/dependencies.txt) 中，其中包括 Apache-2.0、ISC、Unicode-3.0，以及一个 crate 采用的 CC0-1.0。详见 [GPU 验证指南](docs/gpu-verification.zh-CN.md)。
+
+在您自己的项目中使用次级运动：
 
 ```bash
-cargo add symplect3d --git https://github.com/tuzuminami/symplect3d --tag v0.4.0 --features adult-motion
+cargo add symplect3d --git https://github.com/tuzuminami/symplect3d --tag v0.5.0 --features adult-motion
 ```
 
 这会增加 `symplect3d::soft_tissue`，仅限用于已明确确认为成年人的虚拟形象。它移植自 `mino-minomushi` 的 [NatuPy](https://github.com/mino-minomushi/NatuPy) 中的 `400_bra`，采用 MIT 许可证，Copyright (c) 2026 るー (`@ru__ru__ru__ru`)；完整声明见 [LICENSES/NatuPy-MIT.txt](LICENSES/NatuPy-MIT.txt)。不附带第三方的验证用 CSV。无论哪种选择，系数文件 `src/soft_tissue/400_bra.bin` 都包含在您下载的源码中，但只有启用该 feature 时才会编译进程序。
@@ -342,16 +347,16 @@ cargo run --release -- render --scene pole --samples 4 --out out/pole
 
 `out/pole/` 中会生成 Beauty 和 Clay 图像。改用 `--scene shore` 则是雪中的海岸。影像、声音和检查方法请接着看[详细指南](docs/guide.zh-CN.md#3-安装与快速开始)。
 
-### 0.4.0 版新增内容
+### 0.5.0 版新增内容
 
-- **拍打岩石的水** — `shore::Whitewater` 在水冲击岩石处加上飞沫、泡沫、气泡和湿润的岩面，`rock_pool` 示例展示波浪拍进凿出的潮池。
-- **多层布料** — `cloth::LayeredClothWorld` 给运动的身体穿上多层布料，并且不让它们相互穿透。
-- **便于剪辑的运动信息与声音** — `render --motion` 的运动信息可以覆盖天空和水面（`--motion-background`，为近似值），可以指向前一帧（`--motion-backward`），还能输出用于图像变形的遮罩（`--motion-masks`）。`audio --profile balanced` 是小型扬声器也能放出来的声音。
-- **计算一次，之后再画** — `impact_take` 示例只计算一次碰撞，之后可按任意顺序从各自的文件绘制任意时刻。
-- **面向编程智能体** — [智能体技能](skills/symplect3d/SKILL.md)引导完成第一组经过检查的画面，用 `npx skills add tuzuminami/symplect3d` 安装。
-- **仅限成年角色** — 默认关闭的 cargo 特性 `adult-motion` 增加一个案例的次级运动，移植自 [NatuPy](https://github.com/mino-minomushi/NatuPy)。
+- **GPU 预览** — 启用 cargo 特性 `wgpu` 的构建可以用 GPU 绘制两个内置场景（`render --gpu`），并与 CPU 的画面做比较（`parity`）。基准仍然是 CPU，详见 [GPU 验证指南](docs/gpu-verification.zh-CN.md)。
+- **渲染证明** — `render --proof` 记录设置、构建信息和每个输出的 SHA-256，`verify` 会重新渲染并逐位比对。
+- **雪、海水与湿润岩石** — `snow::Snowfall` 与 `SnowCover`、两种清澈海水颜色、湿润材质和干燥石灰岩，可用于您自己的场景。
+- **近距离声音** — `audio --profile asmr-snow` 和 `asmr-surf` 合成落雪与岩岸波浪的安静环境音。
+- **步态与表面** — `gait::Gait` 给出合成的步行与慢跑运动，`surface::Surface` 给出混凝土、石材、积雪、灰泥和织物的程序化表面。
+- **指南** — 新增[制作技巧](docs/craft-tips.zh-CN.md)和[着装柔体镜头制作技巧](prompts/dressed-softbody-tips.zh-CN.md)。
 
-默认生成的图像和声音与 0.3.0 逐字节相同。在本次发布所用的 Mac 上，默认构建的 954 项 Rust 测试通过（另有 11 项 ignored），228 项 Python 测试通过（[实测数据](docs/guide.zh-CN.md#macos-实测--2026-12-30-jst)）。全部改动及其限制见[更新日志](CHANGELOG.md)（英文）。
+CPU 默认生成的图像和声音与 0.4.0 逐字节相同。在本次发布所用的 Mac 上，默认构建的 1078 项 Rust 测试通过（另有 11 项 ignored），242 项 Python 测试通过（[实测数据](docs/guide.zh-CN.md#macos-实测--2026-12-31-jst)）。全部改动及其限制见[更新日志](CHANGELOG.md)（英文）。
 
 ## 项目所有者的作品
 
@@ -388,7 +393,7 @@ cargo run --release -- render --scene pole --samples 4 --out out/pole
 - **移植的代码与数据** — `adult-motion` 模型是 mino-minomushi（るー，`@ru__ru__ru__ru`）的 [NatuPy](https://github.com/mino-minomushi/NatuPy)（MIT）的 Rust 译本。正弦、余弦、指数和幂函数依据 [Arm Optimized Routines](https://github.com/ARM-software/optimized-routines)（MIT）。
 - **设计灵感**（不含其代码、数据或素材） — 白沫参考 Yong Su 的 [Intertidal](https://github.com/jeantimex/Intertidal)（MIT），烘焙与回放参考 voyager-so 的 [Physika](https://github.com/voyager-so/physika)（Nullframe, Inc.，MIT 或 Apache-2.0），多层布料参考 Jingyu Zhou 等人的 [NeDO](https://github.com/zhojyu/nedo)（Apache-2.0）。
 - **社区验证** — `@kininarunote34`（きになるノート LAB）在 Linux 的 Ryzen 9 5950X（32 线程）上做了验证，并对 `--motion` 和 `audio` 提出反馈。`@proxyhikaru` 在搭载 Core i7-13620H 的 Windows 11 上，仅用 CPU 并用自定义场景做了验证。JukaStudio 使用 Rust 1.85.1 仅在 CPU 上验证了 v0.3.0：Linux（4 线程）和搭载 Ryzen 7 9700X 的 Windows（16 线程），并与 Blender 4.5.9 LTS 的 Cycles（CPU）做了对比（[#132](https://github.com/tuzuminami/symplect3d/issues/132)）。
-- **AI 工作流** — 0.4.0 版在所有者指导下，使用 Codex Astra、Claude Opus 5.6、Claude Sonnet 5.6 和 Gemini 4 Neon 开发。
+- **AI 工作流** — 0.5.0 版在所有者指导下，使用 Codex Astra、Claude Opus 5.6、Claude Sonnet 5.6 和 Gemini 4 Neon 开发。
 
 版权声明、许可证和固定的修订版本见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 

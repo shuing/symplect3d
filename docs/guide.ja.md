@@ -1,6 +1,6 @@
 [English](guide.md) | 日本語 | [简体中文](guide.zh-CN.md) | [入口へ戻る](../README.ja.md)
 
-# symplect3d 詳しいガイド (v0.4.0)
+# symplect3d 詳しいガイド (v0.5.0)
 
 > **symplect3d** は、プロシージャル 3D シーンの構築、Beauty と Clay の同時レンダリング、自然環境音の合成を行う CUDA 非依存の Rust ライブラリと CLI です。
 
@@ -10,7 +10,7 @@
 
 - [1. 概要と設計思想](#1-概要と設計思想)
 - [2. 前提環境と動作検証済み環境](#2-前提環境と動作検証済み環境)
-  <br>[macOS での実測 · 2026-12-30 JST](#macos-での実測--2026-12-30-jst) · [Linux と Windows](#linux-と-windows) · [スモークレンダリング · 640×360](#スモークレンダリング--640360)
+  <br>[macOS での実測 · 2026-12-31 JST](#macos-での実測--2026-12-31-jst) · [Linux と Windows](#linux-と-windows) · [スモークレンダリング · 640×360](#スモークレンダリング--640360)
 - [3. 導入手順と使い方（クイックスタート）](#3-導入手順と使い方クイックスタート)
   <br>[ビルドと組み込みシーンの確認](#ビルドと組み込みシーンの確認) · [1 枚の絵を 7 段階で描く](#1-枚の絵を-7-段階で描く) · [両シーンのレンダリングと QA JSON の出力](#両シーンのレンダリングと-qa-json-の出力) · [OpenCV で 2 組の画像を検証](#opencv-で-2-組の画像を検証) · [ベンチマークと再現性の確認](#ベンチマークと再現性の確認) · [1 フレームのハードカットを確認](#1-フレームのハードカットを確認) · [布のシミュレーション](#布のシミュレーション) · [衝突を保存して好きなステップを描く](#衝突を保存して好きなステップを描く) · [糸のシミュレーション](#糸のシミュレーション) · [皮膚のシェーディング](#皮膚のシェーディング) · [成人アバターに二次的な揺れを加える](#成人アバターに二次的な揺れを加える) · [肌を流れる液体](#肌を流れる液体) · [台風に舞う葉](#台風に舞う葉) · [ししおどしの動きと打音](#ししおどしの動きと打音) · [水平線まで水面を描く](#水平線まで水面を描く) · [澄んだ水をのぞく](#澄んだ水をのぞく) · [潮だまりに波を打ち込む](#潮だまりに波を打ち込む) · [地面に雲を置く](#地面に雲を置く) · [斜面に粉の雲を流す](#斜面に粉の雲を流す) · [斜面に岩を転がす](#斜面に岩を転がす) · [動くものをぶれさせる](#動くものをぶれさせる) · [水平線をかすませる](#水平線をかすませる) · [何万個もの岩を置く](#何万個もの岩を置く) · [垂れた布をなめらかに描く](#垂れた布をなめらかに描く) · [泡を壁に滑らせる](#泡を壁に滑らせる) · [2 フレーム間の動きを追う](#2-フレーム間の動きを追う) · [水風船のシミュレーション](#水風船のシミュレーション) · [ナメクジを這わせる](#ナメクジを這わせる) · [液を滴らせて糸を引く](#液を滴らせて糸を引く) · [縄をよる](#縄をよる) · [落ち葉を降らせる](#落ち葉を降らせる) · [レンズを通して見る](#レンズを通して見る) · [保存した状態から描く](#保存した状態から描く) · [GPU でのカーネル実行](#gpu-でのカーネル実行) · [自然環境音の合成とプレビュー動画の作成](#自然環境音の合成とプレビュー動画の作成) · [CLI リファレンス](#cli-リファレンス) · [Rust ライブラリとしての利用例](#rust-ライブラリとしての利用例) · [領域、追加の画像、状態の保存](#領域追加の画像状態の保存)
 - [4. 数式と実装の対応](#4-数式と実装の対応)
@@ -43,19 +43,19 @@
 
 ライブラリと CLI のビルドには Rust と Cargo **1.85 以上**（Edition 2021）が必要です。診断には Python **3.10 以上**、OpenCV、NumPy を、動画化には libx265 対応の FFmpeg と FFprobe を任意で使用します。
 
-### macOS での実測 · 2026-12-30 JST
+### macOS での実測 · 2026-12-31 JST
 
-この章の数値は、スモークレンダリングの所要時間（v0.3.0 と v0.2.0 で測定）とテスト件数（未リリースの変更を含み、Rust `1.99.1` と `1.85.1` で測定）を除き、v0.4.0 のコードを 1 台の Mac で実行して得たものです。音声の時間を計測したときの load average は約 4 でした。
+この章の数値は、すべて 1 台の Mac で得たものです。テスト件数とツールのバージョンは v0.5.0 のものです。音声の時間は v0.4.0 のコードで、スモークレンダリングの所要時間は v0.3.0 と v0.2.0 で測定した値で、どちらも測り直していません。音声の時間を計測したときの load average は約 4 でした。
 
 | 項目 | この Mac での実測値 |
 | --- | --- |
 | OS / Kernel | macOS 27.2.1 · `Darwin 27.2.0 arm64` |
 | CPU / GPU / RAM | Apple M3 Pro · 高性能 5 コア + 高効率 6 コア · 14 コア GPU · 18 GB RAM |
 | Rust / Cargo | `1.101.0` · `1.85.1` でも Clippy とテストが成功 |
-| Python / OpenCV / NumPy | `Python 3.10.13` / `OpenCV 5.1.0` / `NumPy 2.2.6` |
-| `cargo test --locked` | **1005 passed, 0 failed**、11 ignored · ライブラリ 335 + コマンドライン 26 + 統合 572 + サンプル 7 + ドキュメント 65 · コンパイラ警告 0 |
-| `cargo test --locked --features adult-motion` | **1012 passed, 0 failed**、11 ignored |
-| `SYMPLECT3D_REQUIRE_GPU=1 cargo test --locked --features wgpu` | **1045 passed, 0 failed**、11 ignored · Apple M3 Pro（Metal）で実行する `tests/gpu.rs` の 13 件と `tests/gpu_render.rs` の 6 件を含む |
+| Python / OpenCV / NumPy | `Python 3.10.11` / `OpenCV 5.1.0` / `NumPy 2.2.6` |
+| `cargo test --locked` | **1078 passed, 0 failed**、11 ignored · ライブラリ 335 + コマンドライン 38 + 統合 631 + サンプル 7 + ドキュメント 67 · コンパイラ警告 0 |
+| `cargo test --locked --features adult-motion` | **1086 passed, 0 failed**、11 ignored |
+| `SYMPLECT3D_REQUIRE_GPU=1 cargo test --locked --features wgpu` | **1118 passed, 0 failed**、11 ignored · Apple M3 Pro（Metal）で実行する `tests/gpu.rs` の 13 件と `tests/gpu_render.rs` の 6 件を含む |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` · Clippy は `--features wgpu`、`--features adult-motion`、`--all-features` でも、rustdoc は `--features wgpu` と `--all-features` でも同じ |
 | `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_release_check.py scripts/test_pgo.py scripts/test_farm.py scripts/test_review_sheet.py scripts/test_provenance.py scripts/test_compare_artifacts.py scripts/test_check_gpu_env.py` | **242 passed, 0 failed** |
 | `python3 scripts/check_provenance.py --check` | **PASS** · `--check-deps` も同じ |
@@ -103,7 +103,7 @@
 
 ## 3. 導入手順と使い方（クイックスタート）
 
-エンジンのみ、opt-in の `adult-motion` feature、外部の CC0 素材の選び方と、お手元でのライセンス確認の方法は、README の[エンジンのみか、opt-in モデル・外部 CC0 素材も使うか](../README.ja.md#エンジンのみかopt-in-モデル外部-cc0-素材も使うか)を参照してください。
+エンジンのみ、opt-in の `wgpu` と `adult-motion` の feature、外部の CC0 素材の選び方と、お手元でのライセンス確認の方法は、README の[エンジンのみか、opt-in モデル・外部 CC0 素材も使うか](../README.ja.md#エンジンのみかopt-in-モデル外部-cc0-素材も使うか)を参照してください。
 
 以下の節の所要時間と負荷の一部は、v0.1.2 で使った Linux の共有仮想マシン（Debian 13、Linux 6.12、x86-64、Intel Xeon、8 vCPU、15 GiB RAM、ハードウェア GPU なし）で測った値です。該当する箇所にはその旨を書いています。その後は測り直していません。2 章の値と、Apple M3 Pro と明記した値は Mac で測ったものです。
 
@@ -267,7 +267,7 @@ v0.1.2 の Linux 仮想マシンでは、テーブルの計算は皮膚 1 種類
 cargo test --locked --features adult-motion --lib soft_tissue
 ```
 
-cargo の feature `adult-motion`（既定では無効）は、[NatuPy](https://github.com/mino-minomushi/NatuPy) のケース `400_bra` を Rust に移植した `soft_tissue::SwayModel` を追加します。**成人のアバター専用**で、呼び出し側が成人であることを確認する必要があります。医学的な正確さや衣類の性能は保証しません。上のコマンドはこのモデルのテストを実行します。自分のクレートで使う場合は `cargo add symplect3d --git https://github.com/tuzuminami/symplect3d --tag v0.4.0 --features adult-motion` を実行してください。
+cargo の feature `adult-motion`（既定では無効）は、[NatuPy](https://github.com/mino-minomushi/NatuPy) のケース `400_bra` を Rust に移植した `soft_tissue::SwayModel` を追加します。**成人のアバター専用**で、呼び出し側が成人であることを確認する必要があります。医学的な正確さや衣類の性能は保証しません。上のコマンドはこのモデルのテストを実行します。自分のクレートで使う場合は `cargo add symplect3d --git https://github.com/tuzuminami/symplect3d --tag v0.5.0 --features adult-motion` を実行してください。
 
 ### 肌を流れる液体
 
@@ -508,7 +508,7 @@ cargo build --release --features wgpu
 ./target/release/symplect3d parity --json ./out/parity.json
 ```
 
-`render --gpu` は、2 つの組み込みシーンをハードウェア GPU で描きます。ウィンドウは不要です。基準は引き続き CPU の画像です。GPU の画像は CPU の画像に近いものの、バイト単位では一致せず、GPU やドライバによっても変わることがあります。光、カメラ、時刻を試す用途に使い、最終フレームは `--gpu` なしで描いてください。ハードウェア GPU が見つからなければ失敗し、CPU には切り替わりません。`--gpu-allow-software` を付けると、lavapipe のように CPU 上で動くドライバも使えます。これはテスト用で、速くはなりません。GPU で使えるサンプル数は 1 画素あたり 4096 までです。それを超えると、描画やファイルの書き込みを始める前にエラーになります。
+`render --gpu` は、2 つの組み込みシーンをハードウェア GPU で描きます。ウィンドウは不要です。基準は引き続き CPU の画像です。GPU の画像は CPU の画像に近いものの、バイト単位では一致せず、GPU やドライバによっても変わることがあります。光、カメラ、時刻を試す用途に使い、最終フレームは `--gpu` なしで描いてください。ハードウェア GPU が見つからなければ失敗し、CPU には切り替わりません。`--gpu-allow-software` を付けると、lavapipe のように CPU 上で動くドライバも使えます。これはテスト用で、速くはなりません。GPU で使えるサンプル数は 1 画素あたり 4096 までです。それを超えると、描画やファイルの書き込みを始める前にエラーになります。macOS と Google Colab での準備は、[GPU 検証の手引き](gpu-verification.ja.md)にあります。
 
 `parity` は同じフレームを両方で描き、所要時間を表示して、画像、面 ID、奥行きを比べます。計測対象の回も含め、すべての回の画像を比べ、1 回でも次のいずれかに当てはまると終了コード `1` で失敗します。画像の PSNR が 50 dB 未満、SSIM が 0.99 未満、差が 2 階調を超える画素が 0.1% を超える、または別の面が写る画素と奥行きが 1% を超えて違う画素が合わせて 0.1% を超える場合です。表示する値は、最初に失敗した回のものです。失敗がなければ最初の回の値を表示します。チャンネル差の最大値は表示するだけで、上限はありません。縁をかすめる光線は一方で当たり、他方で外れることがあり、少数の画素だけが大きく変わるためです。
 
@@ -591,7 +591,7 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 ### Rust ライブラリとしての利用例
 
 ```bash
-cargo add symplect3d --git https://github.com/tuzuminami/symplect3d --tag v0.4.0
+cargo add symplect3d --git https://github.com/tuzuminami/symplect3d --tag v0.5.0
 ```
 
 Cargo は依存クレートの release プロファイルを無視します。上記の速度を得るには、利用する側のワークスペースの `[profile.release]` に `codegen-units = 1` と `lto = "fat"` を設定してください。出力はこの設定に左右されません。
@@ -1378,7 +1378,7 @@ Claude Opus 5.6 などのマルチモーダルモデルに、元の 2 枚、診�
 - **v0.2.0** では、澄んだ水で曲がる光、海、煙と雲、空気の流れ、剛体、動きのぶれ、三角形の網と大量の配置、泡、画面上の動きをライブラリに追加し、それぞれの例を用意しました。
 - **v0.3.0** では、水風船、ナメクジ、滴と糸を引く液、縄、触れ合う葉、環境マップに対応したパストレーサー、層を重ねた材質、適応サンプリング、デノイズ、HDR 出力、機械が読める CLI、複数マシンでの描画を追加しました。Beauty のライティングも変わります（[CHANGELOG](../CHANGELOG.md)）。
 - **v0.4.0** では、岩に当たる水のしぶき、泡、気泡と濡れた岩、動く体が貫通しない重ね着の布、前のフレームと背景の動きおよび有効性のマスク、balanced の音声プロファイル、衝突の保存、エージェント用スキル、`adult-motion` を有効にした場合の成人アバターの二次的な揺れを追加しました。既定の画像と音は v0.3.0 とバイト単位で同じです。
-- **未リリース:** 降る雪と積もる雪、澄んだ海水、濡れた石、近くで聞く 2 つの環境音。
+- **v0.5.0** では、`wgpu` を有効にした場合の組み込みシーンの GPU 下見と比較、`verify` で照合できるレンダリングの証明、降る雪と積もる雪、澄んだ海水、濡れた石、近くで聞く 2 つの環境音、手続き的な歩き方と表面、制作のコツを追加しました。CPU の既定の出力は v0.4.0 とバイト単位で同じです。
 - **作業中:** 1 ビットも変えない高速化（[#1](https://github.com/tuzuminami/symplect3d/issues/1)）。
 - **今後の検討:** 流体として解く砕ける波。方向性であり、時期は決めていません。
 

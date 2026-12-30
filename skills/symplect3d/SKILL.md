@@ -33,7 +33,7 @@ mkdir -p out && mkdir out/first-pair &&
   --qa-json out/first-pair/qa.json --errors json
 ```
 
-- v0.4.0 accepts `sunset_pole_clouds` (`pole`) and `snow_shore_macro` (`shore`).
+- v0.5.0 accepts `sunset_pole_clouds` (`pole`) and `snow_shore_macro` (`shore`).
   For custom geometry, use a Rust example or implement `render::Scene`.
   Stop on unsupported input. There is no `--scene hands` or `--mesh`.
 - Check the exit status before reading files. Exit 2 means invalid arguments,
@@ -76,13 +76,14 @@ logs and machine paths private. Publish only with explicit authorization.
 
 ## Route Rust work by layer
 
-The v0.4.0 map in `src/lib.rs` groups 42 public modules by purpose.
+The v0.5.0 map in `src/lib.rs` groups 45 public modules by purpose.
 
 1. **Geometry and drawing** — `math`, `backend`, optional `gpu`, `sdf`, `bvh`,
    `mesh`, `heightmap`, `camera`, `render`, `motion`, `color`.
 2. **Appearance and transport** — `material`, `subsurface`, `refraction`,
-   `caustics`, `medium`, `envmap`, `path`, `sampling`, `denoise`, `hdr`, `post`.
-3. **Physics** — `field`, `sea`, `shore`, `fluid`, `film`, `drip`, `foam`, `cloth`
+   `caustics`, `medium`, `envmap`, `path`, `sampling`, `denoise`, `hdr`, `post`,
+   `surface`.
+3. **Physics** — `field`, `snow`, `gait`, `sea`, `shore`, `fluid`, `film`, `drip`, `foam`, `cloth`
    (with `cloth::LayeredClothWorld`), `strand`, `rope`, `leaf`, `foliage`, `rigid`,
    `balloon`, `slug`, `shishi_odoshi` and `soft_tissue` (feature `adult-motion`,
    adult avatars only).
