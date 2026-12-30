@@ -681,7 +681,12 @@ def collect_environment(
             recommended_commands.extend(
                 [
                     f"$env:SYMPLECT3D_REQUIRE_GPU='1'; $env:WGPU_BACKEND='{preferred_backend}'; "
-                    "cargo test --locked --features wgpu --test gpu",
+                    "cargo test --locked --features wgpu --test gpu --test gpu_render",
+                    f"$env:WGPU_BACKEND='{preferred_backend}'; "
+                    "cargo run --release --locked --features wgpu -- parity --json out/parity.json",
+                    f"$env:WGPU_BACKEND='{preferred_backend}'; "
+                    "cargo run --release --locked --features wgpu -- render --gpu "
+                    "--scene shore --width 1920 --height 1080 --samples 4 --out out/preview",
                     f"$env:WGPU_BACKEND='{preferred_backend}'; "
                     "cargo run --release --locked --features wgpu --example gpu_particles -- 100000 30",
                 ]
@@ -690,7 +695,12 @@ def collect_environment(
             recommended_commands.extend(
                 [
                     f"SYMPLECT3D_REQUIRE_GPU=1 WGPU_BACKEND={preferred_backend} "
-                    "cargo test --locked --features wgpu --test gpu",
+                    "cargo test --locked --features wgpu --test gpu --test gpu_render",
+                    f"WGPU_BACKEND={preferred_backend} "
+                    "cargo run --release --locked --features wgpu -- parity --json out/parity.json",
+                    f"WGPU_BACKEND={preferred_backend} "
+                    "cargo run --release --locked --features wgpu -- render --gpu "
+                    "--scene shore --width 1920 --height 1080 --samples 4 --out out/preview",
                     f"WGPU_BACKEND={preferred_backend} "
                     "cargo run --release --locked --features wgpu --example gpu_particles -- 100000 30",
                 ]
@@ -699,14 +709,18 @@ def collect_environment(
         if system == "Windows":
             recommended_commands.extend(
                 [
-                    "$env:SYMPLECT3D_REQUIRE_GPU='1'; cargo test --locked --features wgpu --test gpu",
+                    "$env:SYMPLECT3D_REQUIRE_GPU='1'; cargo test --locked --features wgpu --test gpu --test gpu_render",
+                    "cargo run --release --locked --features wgpu -- parity --gpu-allow-software "
+                    "--width 640 --height 360 --samples 1 --runs 1",
                     "cargo run --release --locked --features wgpu --example gpu_particles -- 20000 20 any",
                 ]
             )
         else:
             recommended_commands.extend(
                 [
-                    "SYMPLECT3D_REQUIRE_GPU=1 cargo test --locked --features wgpu --test gpu",
+                    "SYMPLECT3D_REQUIRE_GPU=1 cargo test --locked --features wgpu --test gpu --test gpu_render",
+                    "WGPU_BACKEND=vulkan cargo run --release --locked --features wgpu -- parity "
+                    "--gpu-allow-software --width 640 --height 360 --samples 1 --runs 1",
                     "WGPU_BACKEND=vulkan LP_NUM_THREADS=1 RAYON_NUM_THREADS=1 "
                     "cargo run --release --locked --features wgpu --example gpu_particles -- 20000 20 any",
                 ]
@@ -815,7 +829,7 @@ def format_text(report: dict[str, Any]) -> str:
         for warning in report["warnings"]:
             lines.append(f"  ! {warning}")
 
-    lines.append("Recommended commands (current main / v0.4.0 wgpu kernels):")
+    lines.append("Recommended commands (--features wgpu):")
     for cmd in report["recommended_commands"]:
         lines.append(f"  $ {cmd}")
 

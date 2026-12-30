@@ -10,13 +10,9 @@ This guide explains how to prepare and run vendor-neutral GPU verification for `
 
 | Role | Build / Backend | Guarantees & Scope |
 | --- | --- | --- |
-| **CPU Ground Truth** | Default build (`CpuRayonBackend`, `math::portable`) | Zero CUDA and no graphics driver required. Bit-exact across thread counts and platforms. Authoritative for rendering (`Beauty`/`Clay` parity: `pass: true`, `geometry_parity_mismatch_px == 0`, `clay_max_chroma_diff == 0`), audio, and release gates. |
-| **GPU Accelerator** | `--features wgpu` (`src/gpu.rs`, WGSL via Metal / Vulkan / DX12 / GLES) | Must reproduce CPU bits identically via `gpu::NATIVE` (hardware `f32` with doubt tracking and exact retry) or `gpu::EXACT` (integer-emulated IEEE 754). |
-
-### Current `main` (v0.4.0) vs. Upcoming v0.5.0
-
-- **Verified on current `main` (v0.4.0)**: `symplect3d info`, `symplect3d info --json`, `tests/gpu.rs` (13 driver-backed integration tests), `src/gpu.rs` unit tests (`gpu::tests`), and `examples/gpu_particles.rs`.
-- **Pending v0.5.0 integration**: Upcoming `--gpu` CLI rendering flags are **not yet on `main`** (pending integration with the v0.5.0 `wgpu` branch). On `main`, `symplect3d render` always executes on the CPU.
+| **CPU Ground Truth** | Default build (`CpuRayonBackend`, `math::portable`, `--proof` / `symplect3d verify`) | Zero CUDA and no graphics driver required. Bit-exact across thread counts and platforms. Authoritative for final renders (`Beauty`/`Clay` parity: `pass: true`, `geometry_parity_mismatch_px == 0`, `clay_max_chroma_diff == 0`), audio, proofs, and release gates. |
+| **GPU Bit-Exact Compute** | `--features wgpu` (`src/gpu.rs`, `tests/gpu.rs`, `examples/gpu_particles.rs`) | Reproduces CPU bits identically across Metal / Vulkan / DX12 / GLES via `gpu::NATIVE` (hardware `f32` with doubt tracking and exact retry) or `gpu::EXACT` (integer-emulated IEEE 754). |
+| **GPU Preview Renderer** | `--features wgpu` (`render --gpu`, `parity`, `tests/gpu_render.rs`) | Headless GPU preview for both built-in scenes (`sunset_pole_clouds`, `snow_shore_macro`), up to 4,096 spp. Verified against the CPU reference by `symplect3d parity` (`PSNR >= 50 dB`, `SSIM >= 0.99`, `<= 0.1%` pixels differing by >2 code values, `<= 0.1%` surface/depth mismatch). GPU bytes may differ from CPU bytes; `--gpu` cannot be combined with `--proof`. |
 
 ## 1. Quick Environment Check (`scripts/check_gpu_env.py`)
 
@@ -31,8 +27,8 @@ What it checks:
 
 - **macOS**: `system_profiler SPDisplaysDataType` (JSON with text fallback) for Apple Silicon / Metal support, plus optional `vulkaninfo`.
 - **Linux**: `nvidia-smi`, `vulkaninfo --summary`, and visible Vulkan ICD manifests (`/usr/share/vulkan/icd.d`, `/etc/vulkan/icd.d`, `VK_DRIVER_FILES`, `VK_ICD_FILENAMES`).
-- **Windows**: PowerShell `Get-CimInstance Win32_VideoController` with graceful `dxdiag` fallback (never fails hard if a tool is missing).
-- **Software fallback warning**: Explicitly warns (and exits 1 with `--require-hardware`) if only software rasterizers (`llvmpipe`, `lavapipe`, `SwiftShader`, `Microsoft Basic Render Driver` / `WARP`) are found, or if `nvidia-smi` detects hardware NVIDIA GPUs while `vulkaninfo` falls back to CPU emulation.
+- **Windows**: PowerShell `Get-CimInstance Win32_VideoController` (UTF-8 output, checking locale-independent `PNPDeviceID`, `InfFilename`, and `VideoProcessor` alongside localized adapter names) with graceful `dxdiag` fallback.
+- **Software fallback warning**: Explicitly warns (and exits 1 with `--require-hardware`) if only software/virtual adapters (`llvmpipe`, `lavapipe`, `SwiftShader`, basic/virtual display drivers) are found, or if `nvidia-smi` detects hardware NVIDIA GPUs while `vulkaninfo` falls back to CPU emulation.
 
 You can also inspect a compiled binary directly:
 
@@ -51,15 +47,23 @@ python3 scripts/check_gpu_env.py --require-hardware
 # 2. Confirm symplect3d sees the hardware Metal adapter
 cargo run --release --locked --features wgpu -- info
 
-# 3. Run the 13 driver-backed GPU bit-exactness integration tests + 3 unit tests
-SYMPLECT3D_REQUIRE_GPU=1 WGPU_BACKEND=metal cargo test --locked --features wgpu --test gpu
+# 3. Run GPU compute tests (13), GPU render tests (6), and GPU unit tests (4)
+SYMPLECT3D_REQUIRE_GPU=1 WGPU_BACKEND=metal cargo test --locked --features wgpu --test gpu --test gpu_render
 cargo test --locked --features wgpu --lib gpu::tests
 
-# 4. Run CPU vs. GPU particle bit-exactness and timing check
+# 4. Run CPU vs. GPU render speed and picture/hit parity check
+WGPU_BACKEND=metal cargo run --release --locked --features wgpu -- parity --json out/parity.json
+
+# 5. Run a headless GPU preview render with QA verification
+WGPU_BACKEND=metal cargo run --release --locked --features wgpu -- render --gpu \
+  --scene shore --pass both --width 1920 --height 1080 --samples 4 \
+  --out out/preview --qa-json out/preview/qa.json
+
+# 6. Run CPU vs. GPU particle bit-exactness and timing check
 WGPU_BACKEND=metal cargo run --release --locked --features wgpu --example gpu_particles -- 100000 30
 ```
 
-Apple Silicon Metal drivers fuse multiply-adds and reorder bare WGSL `f32` expressions; `tests/gpu.rs` and `examples/gpu_particles.rs` verify that `gpu::NATIVE` and `gpu::EXACT` still match the CPU state bit for bit (for example, `20000 20` produces state hash `bc81b0a03c94d436` across CPU, native `f32`, and integer-only GPU paths).
+Apple Silicon Metal drivers fuse multiply-adds and reorder bare WGSL `f32` expressions; `tests/gpu.rs` and `examples/gpu_particles.rs` verify that `gpu::NATIVE` and `gpu::EXACT` still match the CPU state bit for bit (for example, `20000 20` produces state hash `bc81b0a03c94d436` across CPU, native `f32`, and integer-only GPU paths). For preview renders, `symplect3d parity` verifies both scenes stay within the PSNR/SSIM/hit thresholds while keeping the CPU render as the bit-exact reference.
 
 ## 3. NVIDIA Verification on Google Colab (Headless Vulkan)
 
@@ -69,15 +73,16 @@ It supports both **free T4** and **paid GPU tiers (L4 / A100 / G4)**:
 
 1. **Cell 1 — GPU, OS & Driver Check**: Runs `nvidia-smi`, logs GPU model/driver/VRAM and OS metadata, and displays Compute Unit (CU) tips (validate on T4 or L4 first before spending CU on A100/G4).
 2. **Cell 2 — Headless Vulkan Loader Setup**: Installs `libvulkan1` and `vulkan-tools`, handles Ubuntu vs. NVIDIA 570/580+ Vulkan loader/ICD mismatches cleanly (pinning `VK_DRIVER_FILES` / `VK_ICD_FILENAMES` to `nvidia_icd.json` or generating an ICD pointing to the resolved `libGLX_nvidia.so.0`), and **explicitly asserts a real NVIDIA hardware Vulkan device** (rejecting `llvmpipe`, `lavapipe`, and `SwiftShader`).
-3. **Cell 3 — Build & Verification**: Installs Rust `stable`, clones `tuzuminami/symplect3d` at a configurable `GIT_REF` (`main` or a v0.5.0 GPU branch), builds `--release --locked --features wgpu`, verifies `symplect3d info`, runs `SYMPLECT3D_REQUIRE_GPU=1 WGPU_BACKEND=vulkan cargo test --locked --features wgpu` (`tests/gpu.rs` + `gpu::tests` by default, or the full suite), runs `examples/gpu_particles.rs`, and checks whether upcoming v0.5.0 `--gpu` CLI flags exist on the chosen ref.
-4. **Cell 4 — Report Generation & Persistence**: Emits `/content/symplect3d_gpu_report.json` and `/content/symplect3d_gpu_report.md`, with an optional toggle to copy reports to Google Drive (or download locally) before `/content` resets.
+3. **Cell 3 — Build & Verification**: Installs Rust `stable`, clones `tuzuminami/symplect3d` at a configurable `GIT_REF` (default `main`), builds `--release --locked --features wgpu`, verifies `symplect3d info`, runs `SYMPLECT3D_REQUIRE_GPU=1 WGPU_BACKEND=vulkan cargo test --locked --features wgpu` (`tests/gpu.rs`, `tests/gpu_render.rs`, and `gpu::tests` by default, or the full suite), runs `symplect3d parity --json`, runs `symplect3d render --gpu --qa-json` smoke checks on both built-in scenes, and runs `examples/gpu_particles.rs`.
+4. **Cell 4 — Report Generation & Persistence**: Emits `/content/symplect3d_gpu_report.json` and `/content/symplect3d_gpu_report.md` (including `parity` and `render --gpu` QA tables), with an optional toggle to copy reports and `parity.json` to Google Drive (or download locally) before `/content` resets.
 5. **Cell 5 — Runtime Disconnect**: Reminds you to disconnect immediately (**Runtime → Disconnect and delete runtime**, or toggle `DISCONNECT_RUNTIME_NOW = True`) to avoid draining Compute Units while idle.
 
 ### Software Fallback Testing (Linux without a GPU)
 
-For driverless kernel tests on a CPU-only Linux host, Mesa's `lavapipe` (`mesa-vulkan-drivers`) can be used deliberately by passing `any` to `gpu_particles`:
+For driverless tests on a CPU-only Linux host, Mesa's `lavapipe` (`mesa-vulkan-drivers`) can be opted into explicitly via `--gpu-allow-software` (for `parity` and `render --gpu`) or `any` (for `gpu_particles`):
 
 ```bash
+WGPU_BACKEND=vulkan cargo run --release --locked --features wgpu -- parity --gpu-allow-software --width 640 --height 360 --samples 1 --runs 1
 WGPU_BACKEND=vulkan LP_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
   cargo run --release --locked --features wgpu --example gpu_particles -- 20000 20 any
 ```
@@ -89,5 +94,5 @@ Never report software-fallback runs as hardware NVIDIA or speed evidence.
 Follow [AGENTS.md](../AGENTS.md) and [CONTRIBUTING.md](../CONTRIBUTING.md):
 
 - Separate measured results, estimates, and unverified platforms.
-- Record the exact commit SHA, Rust version, OS/driver version, adapter name, backend (`metal` / `vulkan` / `dx12`), commands, and bit-exact state hashes.
+- Record the exact commit SHA, Rust version, OS/driver version, adapter name, backend (`metal` / `vulkan` / `dx12`), commands, `parity` metrics, and bit-exact state hashes.
 - Keep generated evidence under ignored `out/` and omit local home-directory paths before sharing.
