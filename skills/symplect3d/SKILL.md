@@ -102,6 +102,15 @@ operations with `gpu::NATIVE` or `gpu::EXACT`. `render --gpu` is only a preview:
 deliver frames from the CPU, and check a GPU with `symplect3d parity`. Follow the checkout's
 `AGENTS.md` and `CONTRIBUTING.md` for regression tests and review.
 
+## Surfaces and external assets
+
+Settle shape, color, shading and light in Clay before adding texture. Change
+only Beauty for surface detail and confirm that the Clay PNG stays the same.
+The engine loads no image textures or model files. Before using procedural or
+generated textures, or an asset from elsewhere, read
+[Craft tips](https://github.com/tuzuminami/symplect3d/blob/main/docs/craft-tips.md)
+(`docs/craft-tips.md` in a checkout; also in Japanese and Simplified Chinese).
+
 ## Credits and distribution
 
 Preserve the full MIT `LICENSE` with redistributed code or substantial copies.
