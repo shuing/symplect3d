@@ -351,7 +351,7 @@ cargo run --release -- render --scene pole --samples 4 --out out/pole
 - **コーディングエージェント向け** — [エージェントスキル](skills/symplect3d/SKILL.md)が、検査済みの最初の 1 組まで案内します。`npx skills add tuzuminami/symplect3d` で追加します。
 - **成人アバター専用** — 既定では無効の cargo feature `adult-motion` は、[NatuPy](https://github.com/mino-minomushi/NatuPy) から移植した 1 事例分の二次的な揺れを追加します。
 
-既定の画像と音は、0.3.0 と 1 バイトも変わりません。今回のリリースに使った Mac では、既定のビルドで Rust のテスト 954 件（ほかに ignored 11 件）と Python のテスト 225 件が成功しています（[実測値](docs/guide.ja.md#macos-での実測--2026-12-30-jst)）。すべての変更と制約は[変更履歴](CHANGELOG.md)にあります（英語）。
+既定の画像と音は、0.3.0 と 1 バイトも変わりません。今回のリリースに使った Mac では、既定のビルドで Rust のテスト 954 件（ほかに ignored 11 件）と Python のテスト 228 件が成功しています（[実測値](docs/guide.ja.md#macos-での実測--2026-12-30-jst)）。すべての変更と制約は[変更履歴](CHANGELOG.md)にあります（英語）。
 
 ## オーナーの作品
 

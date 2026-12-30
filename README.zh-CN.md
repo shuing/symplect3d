@@ -351,7 +351,7 @@ cargo run --release -- render --scene pole --samples 4 --out out/pole
 - **面向编程智能体** — [智能体技能](skills/symplect3d/SKILL.md)引导完成第一组经过检查的画面，用 `npx skills add tuzuminami/symplect3d` 安装。
 - **仅限成年角色** — 默认关闭的 cargo 特性 `adult-motion` 增加一个案例的次级运动，移植自 [NatuPy](https://github.com/mino-minomushi/NatuPy)。
 
-默认生成的图像和声音与 0.3.0 逐字节相同。在本次发布所用的 Mac 上，默认构建的 954 项 Rust 测试通过（另有 11 项 ignored），225 项 Python 测试通过（[实测数据](docs/guide.zh-CN.md#macos-实测--2026-12-30-jst)）。全部改动及其限制见[更新日志](CHANGELOG.md)（英文）。
+默认生成的图像和声音与 0.3.0 逐字节相同。在本次发布所用的 Mac 上，默认构建的 954 项 Rust 测试通过（另有 11 项 ignored），228 项 Python 测试通过（[实测数据](docs/guide.zh-CN.md#macos-实测--2026-12-30-jst)）。全部改动及其限制见[更新日志](CHANGELOG.md)（英文）。
 
 ## 项目所有者的作品
 

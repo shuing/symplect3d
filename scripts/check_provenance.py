@@ -45,7 +45,10 @@ GPL = re.compile(
     r"|SPDX-License-Identifier:\s*[AL]?GPL\b",
     re.I,
 )
-DEDICATION = re.compile(r"\bCC0\b|creativecommons\.org/publicdomain/zero/", re.I)
+# ASCII boundaries, not \b, so that a mark written against CJK text is still found.
+DEDICATION = re.compile(
+    r"(?<![A-Za-z0-9])CC[-_]?0(?![A-Za-z0-9])|Creative[\s_-]*Commons[\s_-]*Zero"
+    r"|creativecommons\.org/publicdomain/zero/", re.I)
 # These documents name the license of external assets that are not bundled. No other
 # file may carry a dedication.
 EXTERNAL_ASSET_DOCS = {"README.md", "README.ja.md", "README.zh-CN.md",
@@ -189,6 +192,8 @@ def validate(root):
                     for prefix, history in inventory["history"].items()),
                 f"{name}: missing inventory history")
     nat = sources["NAT"]
+    # Assets skip the text and copyright checks, so only binary tables may be listed there.
+    require(all(name.endswith(".bin") for name in nat["assets"]), "NAT: assets must be .bin tables")
     listed = [*nat["files"], *nat["assets"]]
     present = {name for name, _ in checkout_files(root) if name.startswith(NAT_PATHS)}
     require(len(listed) == len(set(listed)) and set(listed) == present,
@@ -202,7 +207,9 @@ def validate(root):
     require((root / DEPENDENCIES).is_file(), f"{DEPENDENCIES}: missing, run --generate-deps")
     for key, source in sources.items():
         require(source["name"].strip(), f"{key}: missing name")
-        require(re.fullmatch(r"Copyright \(c\) \d{4}(?:-\d{4})? \S.*", source.get("copyright", ""))
+        # A design reference repeats the upstream notice, which may omit "(c)".
+        mark = r"\(c\) " if key in LICENSES else r"(?:\(c\) )?"
+        require(re.fullmatch(rf"Copyright {mark}\d{{4}}(?:-\d{{4}})? \S.*", source.get("copyright", ""))
                 and not re.search(r"\b(unknown|tbd|anonymous)\b", source["copyright"], re.I),
                 f"{key}: missing copyright or owner")
         require(re.fullmatch("[0-9a-f]{64}", source["sha256"]), f"{key}: invalid license digest")

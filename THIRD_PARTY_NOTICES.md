@@ -55,7 +55,7 @@ Design reference for whitewater transitions and visualization.
 
 [Neural Deformable Optimizer (NeDO) by zhojyu](https://github.com/zhojyu/nedo/blob/1e398322139b3c47165b149adeb1ff3d48c97830/README.md)
 
-Copyright (c) 2026 Jingyu Zhou, Chenyang Zhou, Junjie Cao, Miles Macklin, Anka He Chen · project under Apache-2.0 ([upstream license](https://github.com/zhojyu/nedo/blob/1e398322139b3c47165b149adeb1ff3d48c97830/LICENSE))
+Copyright 2026 Jingyu Zhou, Chenyang Zhou, Junjie Cao, Miles Macklin, Anka He Chen · project under Apache-2.0 ([upstream license](https://github.com/zhojyu/nedo/blob/1e398322139b3c47165b149adeb1ff3d48c97830/LICENSE))
 
 Design reference for interleaved penetration truncation in cloth::LayeredClothWorld, after arXiv:2612.31513v2.
 

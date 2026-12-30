@@ -181,6 +181,19 @@ class ProvenanceTest(unittest.TestCase):
         path.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
         self.cli("400_bra.bin: asset hash mismatch")
 
+    def test_port_assets_are_binary_tables_only(self):
+        added = "src/soft_tissue/extra.rs"
+        self.write(added, "// SPDX-License-Identifier: G" + "PL-3.0\n// CC" + "0-1.0\n")
+        digest = hashlib.sha256((self.root / added).read_bytes()).hexdigest()
+        self.sources["NAT"]["assets"][added] = digest
+        self.save()
+        self.cli("NAT: assets must be .bin tables")
+
+    def test_only_design_references_may_omit_the_copyright_sign(self):
+        self.sources["SYM"]["copyright"] = self.sources["SYM"]["copyright"].replace("(c) ", "")
+        self.save()
+        self.cli("SYM: missing copyright or owner")
+
     def test_asset_hash_and_missing_asset(self):
         self.write(self.asset, "<svg>changed</svg>")
         self.cli("asset hash mismatch")
@@ -210,6 +223,24 @@ class ProvenanceTest(unittest.TestCase):
         self.sources["SYM"]["selected"] = claim
         self.save()
         self.cli("no approved")
+
+    def test_dedication_spellings_are_found_next_to_any_text(self):
+        zero = "CC" + "0"
+        for name, claim in (("credits.md", "外部の" + zero + "素材を同梱しています。"),
+                            ("asset.rs", "// 本メッシュは" + zero + "です"),
+                            ("credits.md", "网格采用" + zero + "许可"),
+                            ("credits.md", "CC" + "-0"), ("credits.md", "cc" + "_0"),
+                            ("credits.md", zero + "_1.0"), ("credits.md", "mesh_" + zero),
+                            ("credits.md", "Creative Commons " + "Zero"),
+                            ("credits.md", "creative-commons-" + "zero")):
+            with self.subTest(claim=claim):
+                self.write(name, claim)
+                self.cli(name + ": no approved")
+                (self.root / name).unlink()
+        for text in ("A" + zero, zero + "1", "0xc" + zero):
+            with self.subTest(text=text):
+                self.write("credits.md", text)
+                self.cli()
 
     def test_only_external_asset_documents_may_name_a_dedication(self):
         claim = "External assets, not bundled: CC" + "0 1.0"

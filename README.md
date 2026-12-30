@@ -351,7 +351,7 @@ cargo run --release -- render --scene pole --samples 4 --out out/pole
 - **For coding agents.** An [agent skill](skills/symplect3d/SKILL.md) leads to a first checked pair: `npx skills add tuzuminami/symplect3d`.
 - **Adult avatars only.** The cargo feature `adult-motion`, off by default, adds secondary motion for one case, ported from [NatuPy](https://github.com/mino-minomushi/NatuPy).
 
-The default images and sound have the same bytes as those of 0.3.0. On the Mac used for this release, 954 Rust tests pass in the default build (11 ignored) and 225 Python tests pass ([measurements](docs/guide.md#measured-on-macos--2026-12-30-jst)). The [changelog](CHANGELOG.md) lists every change with its limits.
+The default images and sound have the same bytes as those of 0.3.0. On the Mac used for this release, 954 Rust tests pass in the default build (11 ignored) and 228 Python tests pass ([measurements](docs/guide.md#measured-on-macos--2026-12-30-jst)). The [changelog](CHANGELOG.md) lists every change with its limits.
 
 ## Works by the owner
 

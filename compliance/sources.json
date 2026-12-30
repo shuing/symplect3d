@@ -74,7 +74,7 @@
     "NEDO": {
       "kind": "inspiration",
       "name": "Neural Deformable Optimizer (NeDO) by zhojyu",
-      "copyright": "Copyright (c) 2026 Jingyu Zhou, Chenyang Zhou, Junjie Cao, Miles Macklin, Anka He Chen",
+      "copyright": "Copyright 2026 Jingyu Zhou, Chenyang Zhou, Junjie Cao, Miles Macklin, Anka He Chen",
       "spdx": "Apache-2.0",
       "scope": "project",
       "url": "https://github.com/zhojyu/nedo",

@@ -45,7 +45,7 @@
 
 ### macOS 实测 · 2026-12-30 JST
 
-本章的数值都来自在一台 Mac 上运行 v0.4.0 代码的结果。音频计时期间的 load average 约为 4。
+除冒烟渲染的耗时（在 v0.3.0 和 v0.2.0 上测得）外，本章的数值都来自在一台 Mac 上运行 v0.4.0 代码的结果。音频计时期间的 load average 约为 4。
 
 | 项目 | 本机实测结果 |
 | --- | --- |
@@ -57,7 +57,7 @@
 | `cargo test --locked --features adult-motion` | **961 passed, 0 failed**，11 ignored |
 | `SYMPLECT3D_REQUIRE_GPU=1 cargo test --locked --features wgpu` | **972 passed, 0 failed**，11 ignored · 包含在 Apple M3 Pro 上通过 Metal 运行的 `tests/gpu.rs` 中 13 项测试 |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` · Clippy 在 `--features wgpu`、`--features adult-motion`、`--all-features` 下同样通过，rustdoc 在 `--features wgpu` 和 `--all-features` 下同样通过 |
-| `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_release_check.py scripts/test_pgo.py scripts/test_farm.py scripts/test_review_sheet.py scripts/test_provenance.py scripts/test_compare_artifacts.py` | **225 passed, 0 failed** |
+| `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_release_check.py scripts/test_pgo.py scripts/test_farm.py scripts/test_review_sheet.py scripts/test_provenance.py scripts/test_compare_artifacts.py` | **228 passed, 0 failed** |
 | `python3 scripts/check_provenance.py --check` | **PASS** · `--check-deps` 同样通过 |
 | 风声 · `sunset_pole_clouds` · 3.00 秒 | `9.7 ms`（9 次的中位数） · 48 kHz / 24-bit / stereo PCM WAV · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
 | 风声 · `snow_shore_macro` · 3.00 秒 | `7.9 ms`（9 次的中位数） · RMS `-17.27 dBFS` · Peak `-3.00 dBFS` |
@@ -267,7 +267,7 @@ RAYON_NUM_THREADS=2 cargo run --release --example skin_fingers -- 960 540 4 ./ou
 cargo test --locked --features adult-motion --lib soft_tissue
 ```
 
-cargo 特性 `adult-motion` 默认关闭，它提供 `soft_tissue::SwayModel`，即 [NatuPy](https://github.com/mino-minomushi/NatuPy) 中 `400_bra` 这一个算例的 Rust 移植。它**仅用于成人虚拟形象**，调用方必须确认对象为成年人。它不保证医学准确性，也不评价服装性能。上面的命令运行该模型的测试。在自己的 crate 中使用时，请运行 `cargo add --git https://github.com/tuzuminami/symplect3d --features adult-motion`。
+cargo 特性 `adult-motion` 默认关闭，它提供 `soft_tissue::SwayModel`，即 [NatuPy](https://github.com/mino-minomushi/NatuPy) 中 `400_bra` 这一个算例的 Rust 移植。它**仅用于成人虚拟形象**，调用方必须确认对象为成年人。它不保证医学准确性，也不评价服装性能。上面的命令运行该模型的测试。在自己的 crate 中使用时，请运行 `cargo add symplect3d --git https://github.com/tuzuminami/symplect3d --tag v0.4.0 --features adult-motion`。
 
 ### 皮肤上流淌的液体
 
@@ -555,7 +555,7 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 ### Rust 库调用示例
 
 ```bash
-cargo add --git https://github.com/tuzuminami/symplect3d
+cargo add symplect3d --git https://github.com/tuzuminami/symplect3d --tag v0.4.0
 ```
 
 Cargo 会忽略依赖包的 release 配置。要达到上述速度，请在自己工作区的 `[profile.release]` 中设置 `codegen-units = 1` 和 `lto = "fat"`。输出不受这些设置影响。
@@ -1322,7 +1322,7 @@ npx skills add tuzuminami/symplect3d
 - **v0.1.0** 发布了 CPU 渲染器、物理场、两个场景、音频、时间轴 CLI、OpenCV 诊断和三语文档。
 - **v0.2.0** 为库增加了清水中的折射光、海浪、烟和云、空气流动、刚体、运动模糊、三角网格与大量放置、泡沫和画面上的运动，并附带各自的示例。
 - **v0.3.0** 增加了水气球、蛞蝓、液滴与拉丝、绳索、相互接触的树叶、支持环境贴图的路径追踪器、分层材质、自适应采样、降噪、HDR 输出、机器可读的命令行和多机渲染。Beauty 的光照也有变化（[CHANGELOG](../CHANGELOG.md)）。
-- **v0.4.0** 增加了带泡沫和湿润岩石的破碎浪花、运动的身体无法穿透的多层布料、指向前一帧的运动和背景运动及有效性掩码、balanced 音频配置、碰撞过程的保存、智能体技能，以及启用 `adult-motion` 时的成人虚拟形象次级运动。默认的图像和声音与 v0.3.0 逐字节一致。
+- **v0.4.0** 增加了水冲击岩石处的飞沫、泡沫、气泡和湿润岩面、运动的身体无法穿透的多层布料、指向前一帧的运动和背景运动及有效性掩码、balanced 音频配置、碰撞过程的保存、智能体技能，以及启用 `adult-motion` 时的成人虚拟形象次级运动。默认的图像和声音与 v0.3.0 逐字节一致。
 - **进行中：** 不改变任何比特的加速（[#1](https://github.com/tuzuminami/symplect3d/issues/1)）。
 - **后续考虑：** 以流体方式求解的破碎浪。以上仅为方向，没有时间表。
 
