@@ -534,7 +534,8 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 | --- | --- | --- |
 | `info` | `--json` | 版本、后端、线程数和 CUDA 需求；启用特性 `wgpu` 时还会列出 GPU 适配器。JSON 还包含构建、CPU 和内存信息 |
 | `list-scenes` | — | 场景名称和描述 |
-| `render` | `--scene`, `--pass`, `--width`, `--height`, `--region`, `--frame`, `--frames`, `--fps`, `--samples`, `--shutter`, `--out`, `--qa-json`, `--motion`, `--motion-background`, `--motion-backward`, `--motion-masks`, `--threads`, `--progress` | PNG 序列、可选的 QA 报告与运动数据 |
+| `render` | `--scene`, `--pass`, `--width`, `--height`, `--region`, `--frame`, `--frames`, `--fps`, `--samples`, `--shutter`, `--out`, `--qa-json`, `--motion`, `--motion-background`, `--motion-backward`, `--motion-masks`, `--threads`, `--progress`, `--proof` | PNG 序列、可选的 QA 报告、运动数据与证明文件 |
+| `verify` | `<proof.json>`, `--threads` | 每个文件一行，显示是否与证明逐比特一致 |
 | `audio` | `--scene`, `--duration`, `--profile`, `--out` | 48 kHz / 24-bit / stereo WAV |
 | `benchmark` | `--width`, `--height`, `--runs`, `--threads`, `--estimate`, `--json` | 本机的渲染耗时，以及计划画面的估算 |
 | `autotune` | `--width`, `--height`, `--runs`, `--json` | 推荐线程数；不修改任何设置 |
@@ -548,7 +549,10 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 - `--profile` 可选 `legacy`（默认，即 v0.3.0 的声音）或 `balanced`。legacy 声音的大部分能量低于 200 Hz，小型扬声器无法播放。`balanced` 削弱低频轰鸣，并加入随阵风和波浪变化的流动声与嘶声。在 30 秒的音频中，200 Hz 以下的能量占比，风声从 81% 降至 31%，浪声从 88% 降至 16%。
 - `--duration` 必须为有限正数，四舍五入后至少有一个立体声采样帧，并符合 32 位 RIFF 的容量限制。用 `--help` 查看默认值，用 `--version` 查看版本。
 - `--threads` 设置 `render` 的工作线程数，输出文件与它无关。`--progress` 在每帧之后向标准错误输出一行 JSON。所有命令都可以在命令名之后加 `--errors json`，把错误以一行带固定代码的 JSON 输出到标准错误。
-- 退出码 `0` 表示成功，`1` 表示渲染、QA 或读写失败，`2` 表示参数无效。即使 `| head` 等命令提前关闭标准输出，渲染也会继续完成。
+- `render --proof`（或 `--proof <path.json>`）在最后一帧之后写出证明文件，默认为 `<out>/proof.json`，内容包括：模式版本、构建的版本号与 git 提交、设置、线程数、每帧的 QA，以及每个输出文件的大小和 SHA-256。所有输出都必须位于证明文件所在目录或其子目录中，且最多 10,000 帧，否则程序在写入任何内容之前以退出码 `2` 停止。证明文件中的路径是相对路径，因此整个目录可以移动或分享。证明文件与输出之间的目录名会出现在路径中，因此请把证明文件放在输出旁边，或在分享前检查这些名称。渲染器不接受随机种子，所以 `rng.user_seed` 为 null。每个文件的 `data_origin` 为 `computed`；由 `--motion-background` 填补的运动文件标记为 `computed_approximate`。只要有任何一个文件如此，整个证明的 `data_origin` 也为 `computed_approximate`。
+- `verify <proof.json>` 在临时目录中按记录的设置重新渲染。除非指定 `--threads`，否则使用记录的线程数，因此耗时与渲染大致相同。程序为每个文件输出 `ok` 或 `FAIL`，只有当证明文件旁的文件、重新渲染的结果与证明三者逐比特一致时，退出码才为 `0`。指向证明目录之外或经过符号链接的路径，会在开始渲染之前就失败。`--errors json` 的错误代码为 `verify_failed` 或 `invalid_proof`。
+- 证明文件没有签名：它只能说明用进行验证的构建按这些设置能得到这些文件，不能说明由谁制作。不影响输出的设置（例如只有 1 个采样时的 `--shutter`）即使被改动，文件仍然一致。构建信息中只比较版本号和 git 提交，且不一致时仅输出提示。PNG 的字节取决于 `Cargo.lock` 中的依赖版本，因此其他发布版本可能无法验证旧的证明。音频和通过库进行的渲染没有证明文件。转换 `proof.json` 的换行符会使封印失效。
+- 退出码 `0` 表示成功，`1` 表示渲染、QA、验证或读写失败，`2` 表示参数无效。即使 `| head` 等命令提前关闭标准输出，渲染也会继续完成。
 - PNG、报告与 WAV 只有在写入完成后才会以指定的文件名出现。运行失败或中断时不会留下不完整的文件，原有文件也会保留。如果写好的文件无法重命名为目标名称，运行会失败，错误信息中会给出保存新内容的隐藏文件 `.symplect3d-*.tmp` 的名称。强制结束进程也可能留下这类文件。请在确认没有任务正在使用该目录后再删除，并且不要用这种名称作为输出文件名。如果 `render` 的两个输出通过符号链接（在 Linux 和 macOS 上还包括硬链接）指向同一个文件，或者无法检查某个输出位置，程序会停止。
 - 替换已有文件时会保留权限位，但不会保留访问控制列表（ACL）和扩展属性。在 Linux 上，原本通过 ACL 只共享给某个用户的私有文件，替换后整个用户组都能读取。请改用目录的默认 ACL 设置这类限制，新文件会继承它。链接、设备、有多个硬链接的文件、所有者或用户组与新建文件不同的文件，以及无法在旁边创建新文件的文件（例如位于只读目录中），都会直接写入，因此中断时可能留下不完整的内容。
 

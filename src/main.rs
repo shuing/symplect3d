@@ -29,6 +29,16 @@ use crate::machine::Json;
 mod device;
 mod machine;
 mod output;
+mod proof;
+
+/// Every render pass and its name.
+const PASSES: [(&str, RenderPass); 5] = [
+    ("beauty", RenderPass::Beauty),
+    ("clay", RenderPass::Clay),
+    ("both", RenderPass::Both),
+    ("split", RenderPass::Split),
+    ("timeline", RenderPass::Timeline),
+];
 
 /// Prints to stdout. A reader such as `head` may close the pipe early, which must
 /// not abort a render that still has frames to write.
@@ -47,6 +57,7 @@ USAGE:
   symplect3d info [--json]
   symplect3d list-scenes
   symplect3d render [OPTIONS]
+  symplect3d verify <proof.json> [--threads <n>]
   symplect3d audio [OPTIONS]
   symplect3d benchmark [OPTIONS]  Time small frames, and estimate the time of a planned one
   symplect3d autotune [OPTIONS]   Find a good number of threads. This changes no setting
@@ -80,6 +91,14 @@ RENDER OPTIONS:
   --threads <n>        Worker threads (1..=4096, default RAYON_NUM_THREADS, or else one per CPU
                        that the system or a container allows). The files do not depend on it
   --progress           One line of JSON on stderr after each frame, with the time left
+  --proof [path]       After the last frame, also write a proof of the render (default
+                       <out>/proof.json): its settings, QA and the SHA-256 of every output.
+                       All outputs must be in the directory of the proof or below it
+
+VERIFY:
+  Renders the settings of a proof again in a temporary directory, and succeeds only if the
+  files beside the proof, the new render and the proof agree bit for bit. --threads replaces
+  the recorded number of threads. A proof is not signed: it does not show who made it
 
 AUDIO OPTIONS:
   --scene <name>       Same presets and default as render
@@ -101,7 +120,7 @@ ALL COMMANDS:
   --errors json        Print an error as one line of JSON on stderr, with a stable code
 
 EXIT CODES:
-  0 success | 1 rendering, QA or I/O failure | 2 invalid arguments",
+  0 success | 1 rendering, QA, verification or I/O failure | 2 invalid arguments",
         env!("CARGO_PKG_VERSION")
     ))
 }
@@ -167,6 +186,18 @@ fn error_code(e: &io::Error) -> &'static str {
         ErrorKind::StorageFull | ErrorKind::QuotaExceeded => "storage_full",
         ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => "permission_denied",
         _ if e.get_ref().is_some_and(|inner| inner.is::<QaFailure>()) => "qa_failed",
+        _ if e
+            .get_ref()
+            .is_some_and(|inner| inner.is::<proof::VerifyFailure>()) =>
+        {
+            "verify_failed"
+        }
+        _ if e
+            .get_ref()
+            .is_some_and(|inner| inner.is::<proof::InvalidProof>()) =>
+        {
+            "invalid_proof"
+        }
         _ => "io_error",
     }
 }
@@ -210,13 +241,16 @@ fn run(args: Vec<OsString>) -> io::Result<()> {
                 .map_err(|_| invalid("arguments must be valid UTF-8"))
         })
         .collect::<io::Result<Vec<_>>>()?;
-    let mut args = args.iter().map(String::as_str);
+    let mut args = args.iter().map(String::as_str).peekable();
     let Some(command) = args.next() else {
         return print_usage();
     };
     // The options without a value that are there. All others come in pairs.
     let mut switches = Vec::new();
     let mut options = Vec::new();
+    // `--proof` of render may come without a path, `verify` takes its path on its own.
+    let mut proof = None;
+    let mut proof_to_verify = None;
     while let Some(flag) = args.next() {
         match (command, flag) {
             (_, "--help" | "-h") => return print_usage(),
@@ -225,6 +259,10 @@ fn run(args: Vec<OsString>) -> io::Result<()> {
                 "render",
                 "--progress" | "--motion-background" | "--motion-backward" | "--motion-masks",
             ) => switches.push(flag),
+            ("render", "--proof") => proof = Some(args.next_if(|path| !path.starts_with('-'))),
+            ("verify", path) if !path.starts_with('-') && proof_to_verify.is_none() => {
+                proof_to_verify = Some(path);
+            }
             // Only `main` needs it.
             (_, "--errors") => match args.next() {
                 Some("json") => {}
@@ -268,7 +306,8 @@ fn run(args: Vec<OsString>) -> io::Result<()> {
             }
         }
         "info" | "list-scenes" => return Err(invalid(format!("{command} takes no options"))),
-        "render" => cmd_render(options, &switches)?,
+        "render" => cmd_render(options, &switches, proof)?,
+        "verify" => cmd_verify(proof_to_verify, options)?,
         "audio" => cmd_audio(options)?,
         "benchmark" | "autotune" => cmd_measure(command, options)?,
         other => return Err(invalid(format!("unknown subcommand {other:?}, try --help"))),
@@ -390,12 +429,15 @@ impl MotionPaths {
         }
     }
 
-    fn all(self) -> impl Iterator<Item = PathBuf> {
-        self.forward
+    /// The files that there are, each with its role in a proof.
+    fn all(self) -> impl Iterator<Item = (&'static str, PathBuf)> {
+        let backward = self.backward.into_iter();
+        ["flow", "flow_mask", "ids"]
             .into_iter()
-            .chain(self.backward.into_iter().flatten())
-            .chain(self.validity)
-            .chain(self.backward_validity)
+            .zip(self.forward)
+            .chain(backward.flat_map(|paths| ["back_flow", "back_mask"].into_iter().zip(paths)))
+            .chain(self.validity.map(|path| ("validity", path)))
+            .chain(self.backward_validity.map(|path| ("back_validity", path)))
     }
 }
 
@@ -558,193 +600,290 @@ fn start_threads(threads: Option<usize>) -> io::Result<()> {
     })
 }
 
-fn cmd_render(args: &[&str], switches: &[&str]) -> io::Result<()> {
+/// What `render` makes. `verify` makes the same from a proof.
+struct RenderJob {
+    scene: BuiltinScene,
+    pass: RenderPass,
+    /// Its frame is the first one.
+    cfg: RenderConfig,
+    frames: u32,
+    out_dir: PathBuf,
+    qa_json: Option<PathBuf>,
+    motion: Option<PathBuf>,
+    motion_options: MotionOptions,
+    options: RenderOptions,
+}
+
+impl RenderJob {
+    /// The last frame and the timeline, if the frames and the region are valid. Writes nothing.
+    fn check(&self) -> io::Result<(u32, Option<TimelineSchedule>)> {
+        let cfg = self.cfg;
+        cfg.validate()?;
+        if self.frames == 0 {
+            return Err(invalid("--frames must be positive"));
+        }
+        let last = cfg
+            .frame
+            .checked_add(self.frames - 1)
+            .ok_or_else(|| invalid("--frame plus --frames exceeds the u32 frame range"))?;
+        self.options
+            .validate(&RenderConfig { frame: last, ..cfg })?;
+        let schedule = if self.pass == RenderPass::Timeline {
+            let schedule = TimelineSchedule::for_fps(cfg.fps)
+                .ok_or_else(|| invalid("--fps is too large for the 30-second timeline"))?;
+            if last >= schedule.total_frames {
+                return Err(invalid(format!(
+                    "--pass timeline requires frames 0..{}",
+                    schedule.total_frames
+                )));
+            }
+            Some(schedule)
+        } else {
+            None
+        };
+        Ok((last, schedule))
+    }
+
+    fn image_names(&self) -> &'static [&'static str] {
+        match self.pass {
+            RenderPass::Beauty => &["beauty"],
+            RenderPass::Clay => &["clay"],
+            RenderPass::Both => &["beauty", "clay"],
+            RenderPass::Split => &["split"],
+            RenderPass::Timeline => &["timeline"],
+        }
+    }
+
+    fn image_path(&self, name: &str, frame: u32) -> PathBuf {
+        self.out_dir.join(format!("{name}_{frame:04}.png"))
+    }
+
+    /// Every file of a frame, each with its role.
+    fn outputs(&self, frame: u32) -> impl Iterator<Item = (&'static str, PathBuf)> + '_ {
+        let images = self.image_names().iter();
+        let images = images.map(move |&name| (name, self.image_path(name, frame)));
+        let motion = self
+            .motion
+            .as_deref()
+            .map(|path| MotionPaths::new(path, frame, self.frames, self.motion_options));
+        let report = self.qa_json.as_deref();
+        images
+            .chain(motion.into_iter().flat_map(MotionPaths::all))
+            .chain(report.map(|path| ("qa", report_path(path, frame, self.frames))))
+    }
+
+    /// Renders all frames and returns the files that it wrote. `proof` is the path of a file
+    /// that the caller writes afterwards. `on_frame` gets the QA of each finished frame, the
+    /// milliseconds of its images and the time since the first frame started.
+    fn render(
+        &self,
+        threads: Option<usize>,
+        proof: Option<&Path>,
+        mut on_frame: impl FnMut(&QaReport, f64, Duration) -> io::Result<()>,
+    ) -> io::Result<HashMap<Target, PathBuf>> {
+        let (last, schedule) = self.check()?;
+        let mut cfg = self.cfg;
+        let first = cfg.frame;
+        let (frames, pass, options) = (self.frames, self.pass, self.options);
+        let (out_dir, motion_options) = (self.out_dir.as_path(), self.motion_options);
+        let qa_json = self.qa_json.as_deref();
+        let motion = self.motion.as_deref();
+        if let Some(path) = qa_json {
+            if path.file_name().is_none()
+                || path.is_dir()
+                || path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+            {
+                return Err(invalid(
+                    "--qa-json requires a report filename separate from the PNGs",
+                ));
+            }
+            create_parent(path)?;
+        }
+        if motion.is_none() && motion_options != MotionOptions::default() {
+            return Err(invalid(
+                "--motion-background, --motion-backward and --motion-masks need --motion",
+            ));
+        }
+        if let Some(path) = motion {
+            let flo = path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("flo"));
+            if !flo || path.is_dir() {
+                return Err(invalid("--motion requires a filename that ends in .flo"));
+            }
+            if last == u32::MAX {
+                return Err(invalid("--motion needs a frame after the last one"));
+            }
+            create_parent(path)?;
+        }
+        fs::create_dir_all(out_dir).map_err(|e| name_file(e, "create the directory", out_dir))?;
+        // Holding the paths of billions of frames would run out of memory before the first one.
+        // Past the frames checked here, `write_output` still refuses to overwrite a written file.
+        let checked = last.min(first.saturating_add(CHECKED_FRAMES - 1));
+        let outputs = (first..=checked).flat_map(|frame| self.outputs(frame));
+        let outputs = outputs.map(|(_, path)| path);
+        require_separate_files(outputs.chain(proof.map(Path::to_owned)))?;
+        start_threads(threads)?;
+        let scene = self.scene.build();
+        let backend = CpuRayonBackend::new();
+        let mut written = HashMap::new();
+        let start = Instant::now();
+
+        for frame in first..=last {
+            cfg.frame = frame;
+            let t0 = Instant::now();
+            let out = try_render_with(scene.as_ref(), &backend, cfg, options)
+                .map_err(|e| context(e, format_args!("frame {frame:04}: cannot render")))?;
+            let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let sources = match pass {
+                RenderPass::Beauty => vec![Source::Beauty],
+                RenderPass::Clay => vec![Source::Clay],
+                RenderPass::Both => vec![Source::Beauty, Source::Clay],
+                RenderPass::Split => vec![Source::Split],
+                RenderPass::Timeline => {
+                    let is_clay = schedule.as_ref().is_some_and(|s| s.is_clay_frame(frame));
+                    vec![if is_clay {
+                        Source::Clay
+                    } else {
+                        Source::Beauty
+                    }]
+                }
+            };
+            let images = sources
+                .into_iter()
+                .zip(self.image_names())
+                .map(|(source, name)| (source, self.image_path(name, frame)))
+                .collect();
+            let finished = Frame {
+                scene: scene.name(),
+                index: frame,
+                out: &out,
+                images,
+                motion: match motion {
+                    Some(path) => Some((
+                        try_render_motion_with(
+                            scene.as_ref(),
+                            &backend,
+                            cfg,
+                            options.region,
+                            motion_options,
+                        )
+                        .map_err(|e| context(e, format_args!("frame {frame:04}: cannot render")))?,
+                        MotionPaths::new(path, frame, frames, motion_options),
+                    )),
+                    None => None,
+                },
+                report: qa_json.map(|path| report_path(path, frame, frames)),
+            };
+            let qa = publish_frame(&backend, &mut written, finished)?;
+            on_frame(&qa, elapsed_ms, start.elapsed())?;
+        }
+        Ok(written)
+    }
+}
+
+fn cmd_render(args: &[&str], switches: &[&str], proof: Option<Option<&str>>) -> io::Result<()> {
     let has = |flag| switches.contains(&flag);
     let progress = has("--progress");
-    let motion_options = MotionOptions {
-        background: has("--motion-background"),
-        backward: has("--motion-backward"),
-        validity: has("--motion-masks"),
+    let mut job = RenderJob {
+        scene: BuiltinScene::SunsetPoleClouds,
+        pass: RenderPass::Both,
+        cfg: RenderConfig {
+            width: 640,
+            height: 360,
+            frame: 0,
+            fps: 30,
+            samples: 1,
+        },
+        frames: 1,
+        out_dir: PathBuf::from("out"),
+        qa_json: None,
+        motion: None,
+        motion_options: MotionOptions {
+            background: has("--motion-background"),
+            backward: has("--motion-backward"),
+            validity: has("--motion-masks"),
+        },
+        options: RenderOptions::default(),
     };
-    let mut scene_id = BuiltinScene::SunsetPoleClouds;
-    let mut pass = RenderPass::Both;
-    let mut cfg = RenderConfig {
-        width: 640,
-        height: 360,
-        frame: 0,
-        fps: 30,
-        samples: 1,
-    };
-    let mut frames = 1;
-    let mut out_dir = Path::new("out");
-    let mut qa_json = None;
-    let mut motion = None;
     let mut threads = None;
-    let mut options = RenderOptions::default();
 
     for pair in option_values(args) {
         let (flag, val) = pair?;
         match flag {
-            "--scene" => scene_id = parse_scene(val)?,
+            "--scene" => job.scene = parse_scene(val)?,
             "--pass" => {
-                pass = match val {
-                    "beauty" => RenderPass::Beauty,
-                    "clay" => RenderPass::Clay,
-                    "both" => RenderPass::Both,
-                    "split" => RenderPass::Split,
-                    "timeline" => RenderPass::Timeline,
-                    _ => return Err(invalid(format!("unknown --pass {val:?}"))),
-                }
+                let named = PASSES.into_iter().find(|(name, _)| *name == val);
+                job.pass = named
+                    .ok_or_else(|| invalid(format!("unknown --pass {val:?}")))?
+                    .1;
             }
-            "--width" => cfg.width = parse_uint(flag, val)?,
-            "--height" => cfg.height = parse_uint(flag, val)?,
-            "--frame" => cfg.frame = parse_uint(flag, val)?,
-            "--frames" => frames = parse_uint(flag, val)?,
-            "--fps" => cfg.fps = parse_uint(flag, val)?,
-            "--samples" => cfg.samples = parse_uint(flag, val)?,
-            "--out" => out_dir = Path::new(val),
-            "--qa-json" => qa_json = Some(Path::new(val)),
-            "--motion" => motion = Some(Path::new(val)),
-            "--region" => options = options.region(parse_region(val)?),
-            "--shutter" => options = options.shutter(parse_shutter(val)?),
+            "--width" => job.cfg.width = parse_uint(flag, val)?,
+            "--height" => job.cfg.height = parse_uint(flag, val)?,
+            "--frame" => job.cfg.frame = parse_uint(flag, val)?,
+            "--frames" => job.frames = parse_uint(flag, val)?,
+            "--fps" => job.cfg.fps = parse_uint(flag, val)?,
+            "--samples" => job.cfg.samples = parse_uint(flag, val)?,
+            "--out" => job.out_dir = PathBuf::from(val),
+            "--qa-json" => job.qa_json = Some(PathBuf::from(val)),
+            "--motion" => job.motion = Some(PathBuf::from(val)),
+            "--region" => job.options = job.options.region(parse_region(val)?),
+            "--shutter" => job.options = job.options.shutter(parse_shutter(val)?),
             "--threads" => threads = Some(parse_threads(flag, val)?),
             _ => return Err(invalid(format!("unknown render option {flag:?}"))),
         }
     }
-    cfg.validate()?;
-    if frames == 0 {
-        return Err(invalid("--frames must be positive"));
-    }
-    let last = cfg
-        .frame
-        .checked_add(frames - 1)
-        .ok_or_else(|| invalid("--frame plus --frames exceeds the u32 frame range"))?;
-    options.validate(&RenderConfig { frame: last, ..cfg })?;
-    let schedule = if pass == RenderPass::Timeline {
-        let schedule = TimelineSchedule::for_fps(cfg.fps)
-            .ok_or_else(|| invalid("--fps is too large for the 30-second timeline"))?;
-        if last >= schedule.total_frames {
-            return Err(invalid(format!(
-                "--pass timeline requires frames 0..{}",
-                schedule.total_frames
-            )));
-        }
-        Some(schedule)
-    } else {
-        None
-    };
-    if let Some(path) = qa_json {
-        if path.file_name().is_none()
-            || path.is_dir()
-            || path
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
-        {
-            return Err(invalid(
-                "--qa-json requires a report filename separate from the PNGs",
-            ));
-        }
-        create_parent(path)?;
-    }
-    if motion.is_none() && motion_options != MotionOptions::default() {
-        return Err(invalid(
-            "--motion-background, --motion-backward and --motion-masks need --motion",
-        ));
-    }
-    if let Some(path) = motion {
-        let flo = path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("flo"));
-        if !flo || path.is_dir() {
-            return Err(invalid("--motion requires a filename that ends in .flo"));
-        }
-        if last == u32::MAX {
-            return Err(invalid("--motion needs a frame after the last one"));
-        }
-        create_parent(path)?;
-    }
-    fs::create_dir_all(out_dir).map_err(|e| name_file(e, "create the directory", out_dir))?;
-    let image_path = |name: &str, frame: u32| out_dir.join(format!("{name}_{frame:04}.png"));
-    let image_names: &[&str] = match pass {
-        RenderPass::Beauty => &["beauty"],
-        RenderPass::Clay => &["clay"],
-        RenderPass::Both => &["beauty", "clay"],
-        RenderPass::Split => &["split"],
-        RenderPass::Timeline => &["timeline"],
-    };
-    // Holding the paths of billions of frames would run out of memory before the first one.
-    // Past the frames checked here, `write_output` still refuses to overwrite a written file.
-    let checked = last.min(cfg.frame.saturating_add(CHECKED_FRAMES - 1));
-    require_separate_files((cfg.frame..=checked).flat_map(|frame| {
-        let images = image_names.iter().map(move |name| image_path(name, frame));
-        let motion = motion.map(|path| MotionPaths::new(path, frame, frames, motion_options));
-        images
-            .chain(motion.into_iter().flat_map(MotionPaths::all))
-            .chain(qa_json.map(|path| report_path(path, frame, frames)))
-    }))?;
-    start_threads(threads)?;
-    let scene = scene_id.build();
-    let backend = CpuRayonBackend::new();
-    let mut written = HashMap::new();
-    let first = cfg.frame;
-    let start = Instant::now();
+    let (last, _) = job.check()?;
+    let proof =
+        proof.map(|path| path.map_or_else(|| job.out_dir.join("proof.json"), PathBuf::from));
+    let mut recorder = proof
+        .as_deref()
+        .map(|path| proof::Recorder::new(&job, last, path))
+        .transpose()?;
 
-    for frame in first..=last {
-        cfg.frame = frame;
-        let t0 = Instant::now();
-        let out = try_render_with(scene.as_ref(), &backend, cfg, options)
-            .map_err(|e| context(e, format_args!("frame {frame:04}: cannot render")))?;
-        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        let sources = match pass {
-            RenderPass::Beauty => vec![Source::Beauty],
-            RenderPass::Clay => vec![Source::Clay],
-            RenderPass::Both => vec![Source::Beauty, Source::Clay],
-            RenderPass::Split => vec![Source::Split],
-            RenderPass::Timeline => {
-                let is_clay = schedule.as_ref().is_some_and(|s| s.is_clay_frame(frame));
-                vec![if is_clay {
-                    Source::Clay
-                } else {
-                    Source::Beauty
-                }]
-            }
-        };
-        let images = sources
-            .into_iter()
-            .zip(image_names)
-            .map(|(source, name)| (source, image_path(name, frame)))
-            .collect();
-        let finished = Frame {
-            scene: scene.name(),
-            index: frame,
-            out: &out,
-            images,
-            motion: match motion {
-                Some(path) => Some((
-                    try_render_motion_with(
-                        scene.as_ref(),
-                        &backend,
-                        cfg,
-                        options.region,
-                        motion_options,
-                    )
-                    .map_err(|e| context(e, format_args!("frame {frame:04}: cannot render")))?,
-                    MotionPaths::new(path, frame, frames, motion_options),
-                )),
-                None => None,
-            },
-            report: qa_json.map(|path| report_path(path, frame, frames)),
-        };
-        let qa = publish_frame(&backend, &mut written, finished)?;
+    let RenderConfig {
+        width,
+        height,
+        samples,
+        ..
+    } = job.cfg;
+    let (scene, first, frames) = (job.scene.name(), job.cfg.frame, job.frames);
+    let mut written = job.render(threads, proof.as_deref(), |qa, elapsed_ms, elapsed| {
+        let frame = qa.frame;
         print_line(format_args!(
-            "Rendered {} frame {frame:04} ({}x{}, {} spp) in {elapsed_ms:.1} ms | geo_hash={} | clay_max_chroma={} | pass={}",
-            scene.name(), cfg.width, cfg.height, cfg.samples, qa.geometry_hash_hex, qa.clay_max_chroma_diff, qa.pass
+            "Rendered {scene} frame {frame:04} ({width}x{height}, {samples} spp) in {elapsed_ms:.1} ms | geo_hash={} | clay_max_chroma={} | pass={}",
+            qa.geometry_hash_hex, qa.clay_max_chroma_diff, qa.pass
         ))?;
         if progress {
-            print_progress(frame, frame - first + 1, frames, start.elapsed());
+            print_progress(frame, frame - first + 1, frames, elapsed);
         }
+        match &mut recorder {
+            Some(recorder) => recorder.record(&job, qa),
+            None => Ok(()),
+        }
+    })?;
+    if let (Some(recorder), Some(path)) = (recorder, proof) {
+        // Also refuses to overwrite an output under another spelling of its name.
+        write_output(&mut written, &path, |_| {
+            recorder.publish(rayon::current_num_threads())
+        })?;
     }
     Ok(())
+}
+
+fn cmd_verify(path: Option<&str>, args: &[&str]) -> io::Result<()> {
+    let mut threads = None;
+    for pair in option_values(args) {
+        let (flag, val) = pair?;
+        match flag {
+            "--threads" => threads = Some(parse_threads(flag, val)?),
+            _ => return Err(invalid(format!("unknown verify option {flag:?}"))),
+        }
+    }
+    let path = path.ok_or_else(|| invalid("verify needs the path of a proof.json"))?;
+    proof::verify(Path::new(path), threads)
 }
 
 /// Assumes that the other frames take as long as the finished ones on average.

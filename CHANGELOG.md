@@ -4,6 +4,13 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+The output of `render` without `--proof` has the same bytes as in v0.4.0.
+
+### Added
+
+- `render --proof` writes a schema-versioned `proof.json` with the settings, the build, the QA of each frame and the SHA-256 of every output.
+- `verify <proof.json>` renders those settings again in a temporary directory and succeeds only if the files, the new render and the proof agree bit for bit. It rejects paths that leave the directory of the proof or pass through symbolic links. A proof is not signed.
+
 ## [0.4.0] - 2026-12-30
 
 The default output of `render`, `render --motion` and `audio` has the same bytes as in v0.3.0. New behavior comes from new options, library APIs, examples and a cargo feature. The motion and audio options follow findings that @kininarunote34 (きになるノート LAB) reported from a verification on Linux.
