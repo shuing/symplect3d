@@ -44,11 +44,41 @@ SOFTWARE_TOKENS = (
     "remote display adapter",
     "software rasterizer",
     "warp",
+    # Localized Windows Basic Display Adapter names (JA / ZH-CN / ZH-TW / KO / FR / ES / DE)
+    "基本ディスプレイ",
+    "基本显示适配器",
+    "基本顯示卡",
+    "기본 디스플레이",
+    "carte vidéo de base",
+    "adaptador de pantalla básico",
+    "standardanzeige",
+    # Common third-party virtual/indirect display adapters
+    "vmware svga",
+    "virtualbox graphics",
+    "parsec virtual display",
+    "citrix indirect display",
+    "red hat qxl",
+    "qxl controller",
 )
 
+SOFTWARE_PNP_PREFIXES = (
+    "root\\basicdisplay",
+    "root\\display",
+    "root\\rdp_",
+    "swd\\",
+    "vmbus\\",
+)
+
+SOFTWARE_INF_FILENAMES = {
+    "basicdisplay.inf",
+    "display.inf",
+    "rdpudd.inf",
+    "tsddd.inf",
+    "wvmbusvideo.inf",
+}
+
 HOME_PATH_RE = re.compile(
-    r"(?:[A-Za-z]:)?[\\/]+(?:Users|home)[\\/]+[^\\/\n'\"]+(?=[\\/])"
-    r"|(?:[A-Za-z]:)?[\\/]+(?:Users|home)[\\/]+[^\\/\s'\"]+"
+    r"(?:[A-Za-z]:)?[\\/]+(?:Users|home)[\\/]+[^\\/\n'\":,;]+"
     r"|(?<![A-Za-z0-9_])/root(?=/|\b)",
     re.IGNORECASE,
 )
@@ -61,13 +91,30 @@ def redact_paths(text: str) -> str:
     return HOME_PATH_RE.sub("/<home>", text)
 
 
-def is_software_adapter(name: str, device_type: str = "") -> bool:
-    """Return True when the adapter name or Vulkan device type denotes CPU fallback."""
+def is_software_adapter(
+    name: str,
+    device_type: str = "",
+    *,
+    pnp_device_id: str = "",
+    inf_filename: str = "",
+    video_processor: str = "",
+) -> bool:
+    """Return True when adapter metadata denotes a CPU, basic, or virtual fallback."""
     lowered_name = (name or "").lower()
     lowered_type = (device_type or "").lower()
+    lowered_pnp = (pnp_device_id or "").strip().lower().replace("/", "\\")
+    lowered_inf = Path((inf_filename or "").strip()).name.lower()
+    lowered_proc = (video_processor or "").lower()
+
     if "cpu" in lowered_type:
         return True
-    return any(token in lowered_name for token in SOFTWARE_TOKENS)
+    if any(lowered_pnp.startswith(prefix) for prefix in SOFTWARE_PNP_PREFIXES):
+        return True
+    if lowered_inf in SOFTWARE_INF_FILENAMES:
+        return True
+    return any(
+        token in lowered_name or token in lowered_proc for token in SOFTWARE_TOKENS
+    )
 
 
 def default_run_command(cmd: list[str], timeout: float = 15.0) -> tuple[int | None, str, str]:
@@ -287,22 +334,35 @@ def parse_windows_powershell_json(raw_json: str) -> list[dict[str, Any]]:
         name = str(item.get("Name") or "").strip()
         if not name:
             continue
-        software = is_software_adapter(name)
-        gpus.append(
-            {
-                "name": name,
-                "api": "dx12",
-                "driver_version": str(item["DriverVersion"]).strip()
-                if item.get("DriverVersion")
-                else None,
-                "vendor": str(item["AdapterCompatibility"]).strip()
-                if item.get("AdapterCompatibility")
-                else None,
-                "status": str(item["Status"]).strip() if item.get("Status") else None,
-                "software": software,
-                "source": "powershell",
-            }
+        pnp_device_id = str(item["PNPDeviceID"]).strip() if item.get("PNPDeviceID") else ""
+        inf_filename = str(item["InfFilename"]).strip() if item.get("InfFilename") else ""
+        video_processor = (
+            str(item["VideoProcessor"]).strip() if item.get("VideoProcessor") else ""
         )
+        software = is_software_adapter(
+            name,
+            pnp_device_id=pnp_device_id,
+            inf_filename=inf_filename,
+            video_processor=video_processor,
+        )
+        entry: dict[str, Any] = {
+            "name": name,
+            "api": "dx12",
+            "driver_version": str(item["DriverVersion"]).strip()
+            if item.get("DriverVersion")
+            else None,
+            "vendor": str(item["AdapterCompatibility"]).strip()
+            if item.get("AdapterCompatibility")
+            else None,
+            "status": str(item["Status"]).strip() if item.get("Status") else None,
+            "software": software,
+            "source": "powershell",
+        }
+        if pnp_device_id:
+            entry["pnp_device_id"] = pnp_device_id
+        if inf_filename:
+            entry["inf_filename"] = inf_filename
+        gpus.append(entry)
     return gpus
 
 
@@ -502,8 +562,11 @@ def collect_environment(
 
     elif system == "Windows":
         ps_cmd = (
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+            "$OutputEncoding = [System.Text.Encoding]::UTF8; "
             "Get-CimInstance Win32_VideoController | "
-            "Select-Object Name,DriverVersion,AdapterCompatibility,Status | "
+            "Select-Object Name,DriverVersion,AdapterCompatibility,Status,"
+            "PNPDeviceID,InfFilename,VideoProcessor | "
             "ConvertTo-Json -Compress"
         )
         ps_gpus: list[dict[str, Any]] = []

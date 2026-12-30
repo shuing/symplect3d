@@ -289,9 +289,15 @@ class CheckGpuEnvTest(unittest.TestCase):
         for adapter_name in (
             "Microsoft Basic Render Driver",
             "Microsoft Basic Display Adapter",
+            "Microsoft 基本ディスプレイ アダプター",
+            "Microsoft 基本显示适配器",
             "Microsoft Hyper-V Video",
             "Microsoft Remote Display Adapter",
             "Microsoft Virtual Machine Bus Video",
+            "VMware SVGA 3D",
+            "VirtualBox Graphics Adapter (WDDM)",
+            "Parsec Virtual Display Adapter",
+            "Citrix Indirect Display Adapter",
         ):
             with self.subTest(adapter_name=adapter_name):
                 payload = json.dumps(
@@ -300,7 +306,8 @@ class CheckGpuEnvTest(unittest.TestCase):
                         "DriverVersion": "10.0.26100.1",
                         "AdapterCompatibility": "Microsoft",
                         "Status": "OK",
-                    }
+                    },
+                    ensure_ascii=False,
                 )
                 sw_runner = fake_runner({("powershell",): (0, payload, "")})
                 sw_report = MOD.collect_environment(
@@ -317,6 +324,51 @@ class CheckGpuEnvTest(unittest.TestCase):
                     buf = io.StringIO()
                     with mock.patch("sys.stdout", buf):
                         self.assertEqual(MOD.main(["--require-hardware"]), 1)
+
+    def test_windows_locale_independent_pnp_and_inf_detection(self):
+        # Even when Name is garbled or localized to an unlisted language,
+        # PNPDeviceID and InfFilename classify basic/virtual adapters as software.
+        cases = (
+            ("Unknown Localized Display", "ROOT\\BASICDISPLAY\\0000", "basicdisplay.inf"),
+            ("Unknown Localized Display", "PCI\\VEN_1234&DEV_1111\\0", "display.inf"),
+            ("Garbled ??? Adapter", "VMBUS\\{5620E0C7-8062-4DCE-AEB7-520C7EF76171}\\1", None),
+            ("Virtual Indirect Display", "SWD\\DISPLAY\\0001", None),
+        )
+        for name, pnp_id, inf_name in cases:
+            with self.subTest(pnp_id=pnp_id, inf_name=inf_name):
+                payload = json.dumps(
+                    {
+                        "Name": name,
+                        "DriverVersion": "10.0.26100.1",
+                        "PNPDeviceID": pnp_id,
+                        "InfFilename": inf_name,
+                        "Status": "OK",
+                    }
+                )
+                captured_cmds = []
+
+                def recording_runner(cmd, timeout=15.0):
+                    captured_cmds.append(cmd)
+                    if cmd and cmd[0] == "powershell":
+                        return 0, payload, ""
+                    return None, "", "not found"
+
+                report = MOD.collect_environment(
+                    system_override="Windows",
+                    release_override="11",
+                    machine_override="AMD64",
+                    run_cmd=recording_runner,
+                )
+                self.assertFalse(report["has_hardware_gpu"])
+                self.assertTrue(report["only_software_fallback"])
+                self.assertTrue(
+                    any(
+                        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8" in arg
+                        for cmd in captured_cmds
+                        for arg in cmd
+                    ),
+                    captured_cmds,
+                )
 
     def test_windows_missing_tools_does_not_hard_fail(self):
         report = MOD.collect_environment(
@@ -340,8 +392,10 @@ class CheckGpuEnvTest(unittest.TestCase):
         for raw, token in (
             ("/Users" + "/alice/vulkan/icd.json", "alice"),
             ("/Users" + "/Taro Yamada/vulkan/icd.json", "Yamada"),
+            ("/Users" + "/Taro Yamada", "Yamada"),
             ("/home" + "/bob/icd.json", "bob"),
             ("C:\\Users" + "\\John Smith\\icd.json", "Smith"),
+            ("C:\\Users" + "\\John Smith", "Smith"),
             ("/root/.config/vulkan", "/root"),
         ):
             with self.subTest(raw=raw):
