@@ -18,7 +18,7 @@ The details behind the [introduction](../README.md): measured environments, ever
 - [5. Architecture & Core Invariants (AI Agent Contract)](#5-architecture--core-invariants-ai-agent-contract)
   <br>[Coupling water, motion and sound](#coupling-water-motion-and-sound) · [Module Map](#module-map) · [Core invariants](#core-invariants)
 - [6. AI Workflow & Orchestration Tips](#6-ai-workflow--orchestration-tips)
-  <br>[6.1 Hierarchical multi-agent orchestration](#61-hierarchical-multi-agent-orchestration) · [6.2 Visual review with OpenCV](#62-visual-review-with-opencv) · [6.3 Milestone QA and iteration](#63-milestone-qa-and-iteration)
+  <br>[6.1 Hierarchical multi-agent orchestration](#61-hierarchical-multi-agent-orchestration) · [6.2 Visual review with OpenCV](#62-visual-review-with-opencv) · [6.3 Milestone QA and iteration](#63-milestone-qa-and-iteration) · [6.4 Textures and external assets](#64-textures-and-external-assets)
 - [7. Roadmap](#7-roadmap)
 - [Credits and acknowledgements](#credits-and-acknowledgements)
 - [Contributing](#contributing)
@@ -1316,6 +1316,12 @@ Give a multimodal reviewer such as Claude Opus 5.6 the original pair, all three 
 - Run `cargo test --test render serial_and_rayon` to compare renders and particle steps using 1, 2 and 4 Rayon workers against a serial reference. The tests check both RGB buffers, surface IDs and the raw bits of depth, particle position and velocity. `cargo test --test cloth`, `cargo test --test layered_cloth`, `cargo test --test strand`, `cargo test --test subsurface`, `cargo test --test leaf`, `cargo test --test film` and `cargo test --test shishi_odoshi` do the same for cloth, layered cloth, threads, skin, leaves, films and the shishi-odoshi.
 - Run `cargo test --features wgpu --test gpu` to compare the GPU kernels with the CPU bit for bit on every adapter of the machine. Without an adapter these tests are skipped, or fail if `SYMPLECT3D_REQUIRE_GPU=1` is set.
 - When a review returns `NEEDS_FIX`, isolate the affected frame, add a regression test and rerender. Check the report and a 1:1 crop before marking `PASS`.
+
+### 6.4 Textures and external assets
+
+[Craft tips: shape first, then surface](craft-tips.md) covers procedural and image-generated textures, where to find external assets and how to check them before use. Shape, color, shading and light come first, and the Clay pass shows whether the form holds up without texture.
+
+Where that page says "public-domain dedication", it means [CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/). The dedication waives copyright and related rights as far as the law allows. It does not waive trademark or patent rights and does not clear the rights of other people. Check the license of each asset, keep external files outside the repository and record where they came from.
 
 ## 7. Roadmap
 
