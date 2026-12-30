@@ -1,0 +1,104 @@
+# Run the GPU verification on Google Colab
+
+**English** | [日本語](README.ja.md) | [简体中文](README.zh-CN.md)
+
+This guide is for people who have never used Google Colab. It takes you from opening the notebook to saving the result and releasing the GPU.
+
+**[▶ Open the notebook in Google Colab](https://colab.research.google.com/github/tuzuminami/symplect3d/blob/main/examples/colab/symplect3d_gpu_verify.ipynb)**
+
+## What to expect
+
+- Google Colab runs the notebook on a Google server, in your browser. You install nothing on your computer. You need a Google account.
+- The notebook uses an NVIDIA GPU through headless Vulkan (Vulkan without a display). It does not use CUDA.
+- Start with a T4 GPU. It is the usual choice on the free tier and uses fewer Compute Units (the credits of paid Colab plans) than the larger GPUs. Free GPUs are not always available.
+- A full run takes roughly 10–15 minutes, including the Rust installation and a release build with `--features wgpu`. This is an estimate, not a measurement; the time depends on the runtime you get.
+
+## How the page is laid out
+
+The notebook is one long page that you read from top to bottom. It is divided into blocks called **cells**. Each step of this notebook has a heading, from **Cell 1** to **Cell 5**, followed by a box of code with a ▶ (run) button at its left. The text output of a cell appears under its box.
+
+You do not need to read or edit the code. Some cells also have input fields and check boxes, shown beside or below the code.
+
+Menu names below are given in English. If your Colab is in another language, the menus are in the same positions.
+
+## Step 1: Check the GPU runtime
+
+The notebook normally selects a T4 GPU by itself. To check, open the menu **Runtime → Change runtime type** and confirm:
+
+| Setting | Value |
+| --- | --- |
+| Runtime type | `Python 3` |
+| Hardware accelerator | `T4 GPU` |
+| High-RAM (if shown) | Off |
+| Runtime version (if shown) | Latest (recommended) |
+
+Press **Save** if you changed anything.
+
+## Step 2: Check the settings in Cell 3
+
+Scroll down to the heading **Cell 3**. The box under it is titled **Build & Verification Parameters**.
+
+`GIT_REF` selects the version of symplect3d to build:
+
+- `main` (the default): the latest code.
+- A release tag such as `v0.5.0`, once that tag has been published, or a commit SHA: use one of these to verify a fixed version.
+
+Leave the other values at their defaults:
+
+| Field | Default |
+| --- | --- |
+| `PARITY_WIDTH` | `1920` |
+| `PARITY_HEIGHT` | `1080` |
+| `PARITY_SAMPLES` | `4` |
+| `PARITY_RUNS` | `3` |
+| `RUN_GPU_RENDER_TESTS` | checked (`True`) |
+
+## Step 3: Turn on saving in Cell 4
+
+Scroll down to the heading **Cell 4** (**Report Export Options**) and do this **before** you run the notebook:
+
+- Check `DOWNLOAD_FILES` so your browser saves `symplect3d_gpu_report.json` and `symplect3d_gpu_report.md` when the run finishes.
+- Check `SAVE_TO_DRIVE` if you also want a copy in your Google Drive (or instead of downloading). Colab then asks for access to your Drive during the run.
+
+The files of the runtime are deleted when you disconnect, so save the report first.
+
+## Step 4: Run all cells
+
+1. Open the top menu **Runtime → Run all**.
+2. If Colab shows **Warning: This notebook was not authored by Google**, choose **Run anyway**. The notebook is loaded from the symplect3d repository on GitHub.
+3. Keep the tab open. Cell 3 can show no new output for several minutes while it installs Rust and builds. While the run button keeps spinning, it is still working.
+4. At the end, if the browser asks to allow multiple file downloads, choose **Allow**.
+
+## Step 5: Check the result and share it
+
+A successful run shows all of the following:
+
+| Cell | What you should see |
+| --- | --- |
+| 1 | A table with your NVIDIA GPU, then `Detected GPU(s):` |
+| 2 | `PASS: Verified real NVIDIA hardware Vulkan device(s):` |
+| 3 | `scripts/check_gpu_env.py: PASS`; `test result: ok.` with 13 passed (`tests/gpu.rs`), 6 passed (`tests/gpu_render.rs`) and 4 passed (`gpu::tests`); for each of the two scenes, a `parity` line beginning with `Hits` and ending with `pass=true`; finally `Cell 3 complete.` |
+| 4 | The report, then `Saved JSON report to:` and `Saved Markdown report to:` |
+
+The test counts are those of the current `main`; another version may differ. The report lists under **Pending / Unverified Items** that only the GPU tests ran. This is expected with the default settings and is not a failure.
+
+Cell 2 stops on purpose if it finds only a software renderer such as `llvmpipe`. In that case, check Step 1 and run again.
+
+**To share the result** with an AI agent or in a [GitHub Issue](https://github.com/tuzuminami/symplect3d/issues), attach or paste both `symplect3d_gpu_report.json` and `symplect3d_gpu_report.md`.
+
+**If a cell fails**, the run stops there and the cell shows an error in red. Copy the **complete** output of that cell, from the first line to the last, and share it instead.
+
+## Step 6: Disconnect the runtime (important)
+
+As soon as the report is saved, open **Runtime → Disconnect and delete runtime**. An idle GPU runtime keeps using Compute Units or your free quota. Closing the browser tab does not necessarily stop it.
+
+Do this after a failed run too, once you have copied the error.
+
+## What this guide does and does not show
+
+This guide describes what the notebook does. It is not a record of a run: NVIDIA Vulkan support is verified only when a person runs the notebook on Google Colab and keeps the report.
+
+## More information
+
+- [GPU verification guide](../../docs/gpu-verification.md): what each check measures, and how to verify on macOS.
+- [symplect3d README](../../README.md)

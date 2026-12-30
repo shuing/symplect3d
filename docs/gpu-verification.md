@@ -69,6 +69,8 @@ Apple Silicon Metal drivers fuse multiply-adds and reorder bare WGSL `f32` expre
 
 Open [`examples/colab/symplect3d_gpu_verify.ipynb`](../examples/colab/symplect3d_gpu_verify.ipynb) in Google Colab with a GPU runtime (**Runtime → Change runtime type → GPU**).
 
+**First time using Colab?** Follow the [step-by-step walkthrough](../examples/colab/README.md).
+
 It supports both **free T4** and **paid GPU tiers (L4 / A100 / G4)**:
 
 1. **Cell 1 — GPU, OS & Driver Check**: Runs `nvidia-smi`, logs GPU model/driver/VRAM and OS metadata, and displays Compute Unit (CU) tips (validate on T4 or L4 first before spending CU on A100/G4).

@@ -69,6 +69,8 @@ cargo build --release --features adult-motion   # secondary motion
 
 `wgpu` adds the `wgpu` and `pollster` crates and their dependencies, and needs a GPU with Metal, Vulkan or DirectX 12 to run. Their permissive terms are listed in [LICENSES/dependencies.txt](LICENSES/dependencies.txt); they include Apache-2.0, ISC, Unicode-3.0 and, for one crate, CC0-1.0. See the [GPU verification guide](docs/gpu-verification.md).
 
+**▶ Try it on an NVIDIA GPU in your browser:** the [step-by-step Google Colab guide](examples/colab/README.md) is written for first-time Colab users.
+
 Secondary motion in your own project:
 
 ```bash
@@ -349,7 +351,7 @@ cargo run --release -- render --scene pole --samples 4 --out out/pole
 
 ### New in version 0.5.0
 
-- **GPU preview.** A build with the cargo feature `wgpu` can draw the two built-in scenes on a GPU (`render --gpu`) and compare them with the CPU (`parity`). The CPU stays the reference; see the [GPU verification guide](docs/gpu-verification.md).
+- **GPU preview.** A build with the cargo feature `wgpu` can draw the two built-in scenes on a GPU (`render --gpu`) and compare them with the CPU (`parity`). The CPU stays the reference; see the [GPU verification guide](docs/gpu-verification.md). To run it on an NVIDIA GPU, follow the [Google Colab guide](examples/colab/README.md).
 - **Render proofs.** `render --proof` records the settings, the build and the SHA-256 of every output, and `verify` renders them again and compares bit for bit.
 - **Snow, sea water and wet stone.** `snow::Snowfall` and `SnowCover`, two colors of clear sea water, wet materials and dry limestone, for your own scenes.
 - **Close sounds.** `audio --profile asmr-snow` and `asmr-surf` synthesize quiet ambiences of falling snow and a rocky shore.

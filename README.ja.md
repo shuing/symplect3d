@@ -69,6 +69,8 @@ cargo build --release --features adult-motion   # 二次的な揺れ
 
 `wgpu` は `wgpu` と `pollster` の crate とその依存ライブラリを追加します。実行には Metal、Vulkan、DirectX 12 のいずれかに対応した GPU が必要です。追加される依存ライブラリの緩やかな条件は [LICENSES/dependencies.txt](LICENSES/dependencies.txt) に一覧があり、Apache-2.0、ISC、Unicode-3.0、1 つの crate では CC0-1.0 も含みます。[GPU 検証の手引き](docs/gpu-verification.ja.md)を参照してください。
 
+**▶ ブラウザから NVIDIA GPU で試す：**[Google Colab の手順書](examples/colab/README.ja.md)は、Colab をはじめて使う方向けに書いています。
+
 二次的な揺れをご自身のプロジェクトで使う場合は、次を実行します。
 
 ```bash
@@ -349,7 +351,7 @@ cargo run --release -- render --scene pole --samples 4 --out out/pole
 
 ### バージョン 0.5.0 で増えたもの
 
-- **GPU での下見** — cargo feature `wgpu` を有効にしたビルドは、2 つの組み込みシーンを GPU で描き（`render --gpu`）、CPU の絵と比較できます（`parity`）。基準は引き続き CPU です。[GPU 検証の手引き](docs/gpu-verification.ja.md)を参照してください。
+- **GPU での下見** — cargo feature `wgpu` を有効にしたビルドは、2 つの組み込みシーンを GPU で描き（`render --gpu`）、CPU の絵と比較できます（`parity`）。基準は引き続き CPU です。[GPU 検証の手引き](docs/gpu-verification.ja.md)を参照してください。NVIDIA GPU で実行する場合は、[Google Colab の手順書](examples/colab/README.ja.md)に沿って進めてください。
 - **レンダリングの証明** — `render --proof` は設定、ビルド、すべての出力の SHA-256 を記録し、`verify` はもう一度描いてビット単位で照合します。
 - **雪、海水、濡れた石** — `snow::Snowfall` と `SnowCover`、澄んだ海水の 2 色、濡れた材質と乾いた石灰岩を、自分の場面で使えます。
 - **近くで聞く音** — `audio --profile asmr-snow` と `asmr-surf` は、降る雪と岩場の波の静かな環境音を合成します。
