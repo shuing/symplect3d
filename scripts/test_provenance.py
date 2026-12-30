@@ -259,6 +259,12 @@ class ProvenanceTest(unittest.TestCase):
         result = self.cli("local home path")
         self.assertNotIn(private, result.stderr)
         (self.root / "sample.rs").unlink()
+        self.write("examples/colab/demo.ipynb", '{"cells": [], "nbformat": 4, "nbformat_minor": 5}\n')
+        self.cli()
+        self.write("examples/colab/demo.ipynb", '{"cells": ["' + private + '"]}\n')
+        result = self.cli("local home path")
+        self.assertNotIn(private, result.stderr)
+        (self.root / "examples/colab/demo.ipynb").unlink()
         self.sources["PHY"]["description"] = private
         self.save()
         self.write(REGISTER, self.register.read_text().replace("/", r"\/"))

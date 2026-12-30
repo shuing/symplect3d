@@ -35,7 +35,7 @@ REFERENCES = {"PHY": ("MIT OR Apache-2.0", "engine/LICENSE-MIT"), "INT": ("MIT",
               "NEDO": ("Apache-2.0", "LICENSE")}
 # Every file here belongs to the NatuPy port, so a new one needs its own entry.
 NAT_PATHS = ("scripts/convert_natupy.py", "src/soft_tissue.rs", "src/soft_tissue/")
-SOURCE_TYPES = {".rs", ".py", ".cpp", ".h", ".ispc", ".md", ".toml", ".lock", ".yml"}
+SOURCE_TYPES = {".rs", ".py", ".cpp", ".h", ".ispc", ".md", ".toml", ".lock", ".yml", ".ipynb"}
 ASSET_TYPES = {".jpg", ".webp", ".svg", ".csv", ".json", ".wgsl"}
 LOCAL_DIRS = {".git", ".serena", "out", "target", "tmp", "benchmarks/languages/target"}
 LOCAL_PATH = re.compile(r"/(?:Users|home)/[^/\s]+", re.I)
