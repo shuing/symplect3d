@@ -52,6 +52,7 @@ USAGE:
   symplect3d audio [OPTIONS]
   symplect3d benchmark [OPTIONS]  Time small frames, and estimate the time of a planned one
   symplect3d autotune [OPTIONS]   Find a good number of threads. This changes no setting
+  symplect3d parity [OPTIONS]     Compare the GPU renderer with the CPU: speed and pictures
 
 RENDER OPTIONS:
   --scene <name>       sunset_pole_clouds (pole, default) | snow_shore_macro (shore)
@@ -82,6 +83,10 @@ RENDER OPTIONS:
   --threads <n>        Worker threads (1..=4096, default RAYON_NUM_THREADS, or else one per CPU
                        that the system or a container allows). The files do not depend on it
   --progress           One line of JSON on stderr after each frame, with the time left
+  --gpu                Draw on the GPU, for previews. Close to the picture of the CPU, which
+                       stays the reference, but not the same bytes. Motion files still come
+                       from the CPU. Needs a build with --features wgpu
+  --gpu-allow-software With --gpu, also accept an adapter that runs on the CPU, for tests
 
 AUDIO OPTIONS:
   --scene <name>       Same presets and default as render
@@ -101,6 +106,17 @@ BENCHMARK AND AUTOTUNE OPTIONS:
   --estimate <W,H,SPP> For benchmark only, size and samples of the planned frame
                        (default 1920,1080,4)
 
+PARITY OPTIONS (needs a build with --features wgpu):
+  --scene <name>       One scene (default both)
+  --width, --height, --frame, --samples, --threads
+                       As in render, but by default 1920 x 1080 with 4 samples
+  --runs <count>       Runs of each renderer (default 5). None starts after 30 s
+  --json <path>        Also write the results as JSON
+  --gpu-allow-software As in render
+  Fails if any run of a scene has less than 50 dB PSNR or 0.99 SSIM, if more than 0.1 % of
+  its pixels differ by over 2 code values, or if more than 0.1 % show another surface or are
+  over 1 % nearer or farther. Takes at most 4096 samples, as does render --gpu
+
 ALL COMMANDS:
   --errors json        Print an error as one line of JSON on stderr, with a stable code
 
@@ -110,7 +126,7 @@ EXIT CODES:
     ))
 }
 
-/// Names the adapters that GPU kernels could use. Rendering always runs on the CPU.
+/// Names the adapters that GPU kernels and `--gpu` could use.
 fn gpu_adapters() -> String {
     #[cfg(feature = "wgpu")]
     {
@@ -126,6 +142,42 @@ fn gpu_adapters() -> String {
     }
     #[cfg(not(feature = "wgpu"))]
     "not searched, build with --features wgpu".into()
+}
+
+/// Opens the GPU for `flag`. Without one this fails instead of drawing on the CPU, so that
+/// nobody takes one for the other.
+#[cfg(feature = "wgpu")]
+fn open_gpu(flag: &str, allow_software: bool) -> io::Result<symplect3d::gpu::Gpu> {
+    use symplect3d::gpu::{Gpu, GpuError};
+
+    Gpu::open_where(|info| accepts(info, allow_software)).map_err(|e| {
+        let skipped = Gpu::list().iter().any(|info| info.software) && !allow_software;
+        let hint = match e {
+            GpuError::NoAdapter if skipped => {
+                ". The adapters found here run on the CPU. For a test, accept them with \
+                 --gpu-allow-software"
+            }
+            GpuError::NoAdapter => {
+                ". Check the graphics driver and WGPU_BACKEND, or render on the CPU"
+            }
+            _ => "",
+        };
+        io::Error::other(format!("{flag}: {e}{hint}"))
+    })
+}
+
+/// A software adapter is slower than the renderer of the CPU, so nobody gets one unasked.
+#[cfg(feature = "wgpu")]
+fn accepts(info: &symplect3d::gpu::GpuInfo, allow_software: bool) -> bool {
+    allow_software || !info.software
+}
+
+/// Says how to get `flag` in a build without the GPU.
+#[cfg(not(feature = "wgpu"))]
+fn needs_gpu_build(flag: &str) -> io::Error {
+    invalid(format!(
+        "{flag} is not in this build. Build it with: cargo build --release --features wgpu"
+    ))
 }
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -227,8 +279,14 @@ fn run(args: Vec<OsString>) -> io::Result<()> {
             ("info", "--json")
             | (
                 "render",
-                "--progress" | "--motion-background" | "--motion-backward" | "--motion-masks",
-            ) => switches.push(flag),
+                "--progress"
+                | "--motion-background"
+                | "--motion-backward"
+                | "--motion-masks"
+                | "--gpu"
+                | "--gpu-allow-software",
+            )
+            | ("parity", "--gpu-allow-software") => switches.push(flag),
             // Only `main` needs it.
             (_, "--errors") => match args.next() {
                 Some("json") => {}
@@ -275,6 +333,7 @@ fn run(args: Vec<OsString>) -> io::Result<()> {
         "render" => cmd_render(options, &switches)?,
         "audio" => cmd_audio(options)?,
         "benchmark" | "autotune" => cmd_measure(command, options)?,
+        "parity" => cmd_parity(options, switch)?,
         other => return Err(invalid(format!("unknown subcommand {other:?}, try --help"))),
     }
     Ok(())
@@ -570,6 +629,14 @@ fn cmd_render(args: &[&str], switches: &[&str]) -> io::Result<()> {
         backward: has("--motion-backward"),
         validity: has("--motion-masks"),
     };
+    let on_gpu = has("--gpu");
+    if has("--gpu-allow-software") && !on_gpu {
+        return Err(invalid("--gpu-allow-software needs --gpu"));
+    }
+    #[cfg(not(feature = "wgpu"))]
+    if on_gpu {
+        return Err(needs_gpu_build("--gpu"));
+    }
     let mut scene_id = BuiltinScene::SunsetPoleClouds;
     let mut pass = RenderPass::Both;
     let mut cfg = RenderConfig {
@@ -624,6 +691,16 @@ fn cmd_render(args: &[&str], switches: &[&str]) -> io::Result<()> {
         .checked_add(frames - 1)
         .ok_or_else(|| invalid("--frame plus --frames exceeds the u32 frame range"))?;
     options.validate(&RenderConfig { frame: last, ..cfg })?;
+    // Before any directory or file, because this fails on computers without a GPU.
+    #[cfg(feature = "wgpu")]
+    let gpu = if on_gpu {
+        let scene = scene_id.build_gpu();
+        let cfg = RenderConfig { frame: last, ..cfg };
+        symplect3d::gpu::Gpu::check(scene.as_ref(), cfg, options)?;
+        Some((open_gpu("--gpu", has("--gpu-allow-software"))?, scene))
+    } else {
+        None
+    };
     let schedule = if pass == RenderPass::Timeline {
         let schedule = TimelineSchedule::for_fps(cfg.fps)
             .ok_or_else(|| invalid("--fps is too large for the 30-second timeline"))?;
@@ -691,13 +768,24 @@ fn cmd_render(args: &[&str], switches: &[&str]) -> io::Result<()> {
     let backend = CpuRayonBackend::new();
     let mut written = HashMap::new();
     let first = cfg.frame;
+    let render = |cfg| {
+        #[cfg(feature = "wgpu")]
+        if let Some((gpu, scene)) = &gpu {
+            return gpu.render(scene.as_ref(), &backend, cfg, options);
+        }
+        try_render_with(scene.as_ref(), &backend, cfg, options)
+    };
+    #[cfg(feature = "wgpu")]
+    if let Some((gpu, _)) = &gpu {
+        print_line(format_args!("Drawing on the GPU: {}", gpu.info()))?;
+    }
     let start = Instant::now();
 
     for frame in first..=last {
         cfg.frame = frame;
         let t0 = Instant::now();
-        let out = try_render_with(scene.as_ref(), &backend, cfg, options)
-            .map_err(|e| context(e, format_args!("frame {frame:04}: cannot render")))?;
+        let out =
+            render(cfg).map_err(|e| context(e, format_args!("frame {frame:04}: cannot render")))?;
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let sources = match pass {
             RenderPass::Beauty => vec![Source::Beauty],
@@ -970,15 +1058,7 @@ fn cmd_measure(command: &str, args: &[&str]) -> io::Result<()> {
             .validate()
             .map_err(|e| context(e, "twice the size of the small frame"))?;
     }
-    if let Some(path) = json {
-        if path.file_name().is_none() || path.is_dir() {
-            return Err(invalid(format!(
-                "--json requires a filename, got directory {}",
-                path.display()
-            )));
-        }
-        create_parent(path)?;
-    }
+    prepare_report(json)?;
     let report = if is_benchmark {
         start_threads(threads)?;
         machine::benchmark(cfg, planned, runs)?
@@ -986,17 +1066,99 @@ fn cmd_measure(command: &str, args: &[&str]) -> io::Result<()> {
         // It starts its own threads.
         machine::autotune(cfg, runs)?
     };
-    if let Some(path) = json {
-        output::replace_file(path, |file| writeln!(file, "{report}"))
-            .map_err(|e| name_file(e, "write", path))?;
+    write_report(json, &report)
+}
+
+/// Checks the path of `--json` before a long measurement.
+fn prepare_report(json: Option<&Path>) -> io::Result<()> {
+    let Some(path) = json else {
+        return Ok(());
+    };
+    if path.file_name().is_none() || path.is_dir() {
+        return Err(invalid(format!(
+            "--json requires a filename, got directory {}",
+            path.display()
+        )));
     }
-    Ok(())
+    create_parent(path)
+}
+
+fn write_report(json: Option<&Path>, report: &Json) -> io::Result<()> {
+    let Some(path) = json else {
+        return Ok(());
+    };
+    output::replace_file(path, |file| writeln!(file, "{report}"))
+        .map_err(|e| name_file(e, "write", path))
+}
+
+#[cfg(not(feature = "wgpu"))]
+fn cmd_parity(_: &[&str], _: bool) -> io::Result<()> {
+    Err(needs_gpu_build("parity"))
+}
+
+#[cfg(feature = "wgpu")]
+fn cmd_parity(args: &[&str], allow_software: bool) -> io::Result<()> {
+    let mut cfg = RenderConfig {
+        width: 1920,
+        height: 1080,
+        frame: 0,
+        fps: 30,
+        samples: 4,
+    };
+    let mut scenes = BuiltinScene::all().to_vec();
+    let mut runs = 5;
+    let mut threads = None;
+    let mut json = None;
+    for pair in option_values(args) {
+        let (flag, val) = pair?;
+        match flag {
+            "--scene" => scenes = vec![parse_scene(val)?],
+            "--width" => cfg.width = parse_uint(flag, val)?,
+            "--height" => cfg.height = parse_uint(flag, val)?,
+            "--frame" => cfg.frame = parse_uint(flag, val)?,
+            "--samples" => cfg.samples = parse_uint(flag, val)?,
+            "--runs" => runs = parse_count(flag, val)?,
+            "--json" => json = Some(Path::new(val)),
+            "--threads" => threads = Some(parse_threads(flag, val)?),
+            _ => return Err(invalid(format!("unknown parity option {flag:?}"))),
+        }
+    }
+    // Before the CPU starts on a picture that the GPU then refuses.
+    for scene in &scenes {
+        let scene = scene.build_gpu();
+        symplect3d::gpu::Gpu::check(scene.as_ref(), cfg, RenderOptions::default())?;
+    }
+    let gpu = open_gpu("parity", allow_software)?;
+    prepare_report(json)?;
+    start_threads(threads)?;
+    let (report, passed) = machine::parity(&gpu, &scenes, cfg, runs)?;
+    write_report(json, &report)?;
+    if passed {
+        Ok(())
+    } else {
+        let message = "the GPU picture is too far from that of the CPU";
+        Err(io::Error::other(QaFailure(message.into())))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use symplect3d::render::{hash_geometry, ImageBuffer, PixelGeometry};
+
+    #[cfg(feature = "wgpu")]
+    #[test]
+    fn software_adapters_are_taken_only_on_request() {
+        let adapter = |software| symplect3d::gpu::GpuInfo {
+            name: "adapter".into(),
+            api: "vulkan",
+            software,
+        };
+        assert!(accepts(&adapter(false), false));
+        assert!(accepts(&adapter(false), true));
+        assert!(!accepts(&adapter(true), false));
+        assert!(accepts(&adapter(true), true));
+    }
 
     #[test]
     fn a_message_names_each_file_once_and_keeps_its_kind() {

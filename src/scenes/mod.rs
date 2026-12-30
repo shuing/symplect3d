@@ -49,4 +49,13 @@ impl BuiltinScene {
             Self::SnowShoreMacro => Box::new(SnowShoreMacroScene::new()),
         }
     }
+
+    /// The scene of [Self::build] for [Gpu::render](crate::gpu::Gpu::render).
+    #[cfg(feature = "wgpu")]
+    pub fn build_gpu(&self) -> Box<dyn crate::gpu::GpuScene> {
+        match self {
+            Self::SunsetPoleClouds => Box::new(SunsetPoleCloudsScene::new()),
+            Self::SnowShoreMacro => Box::new(SnowShoreMacroScene::new()),
+        }
+    }
 }

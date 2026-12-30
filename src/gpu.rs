@@ -1,8 +1,8 @@
 //! Vendor-neutral GPU compute through `wgpu` and WGSL (cargo feature `wgpu`).
 //!
-//! GPU kernels return the bits of their CPU counterparts. WGSL lets a driver flush
-//! subnormals, fuse a product with a sum and choose the rounding direction, so `f32`
-//! results differ between GPUs. Its `u32` operations have exactly one result. The
+//! The noise and particle kernels return the bits of their CPU counterparts. WGSL lets a
+//! driver flush subnormals, fuse a product with a sum and choose the rounding direction, so
+//! `f32` results differ between GPUs. Its `u32` operations have exactly one result. The
 //! [EXACT] module builds IEEE 754 arithmetic from them, at tens of integer operations
 //! per `f32` operation.
 //!
@@ -10,6 +10,10 @@
 //! reordering operations and notices results that flushing or overflow could affect. Only
 //! those items run again with [EXACT]. [NOISE] and the particle kernel use it on every
 //! device whose rounding passes a check, and [EXACT] on all others.
+//!
+//! [Gpu::render] is the exception. It draws the built-in scenes with plain `f32`, for speed,
+//! so its pictures are close to those of the CPU and differ a little between GPUs. The CPU
+//! stays the reference, and [ParityReport](crate::qa::ParityReport) measures the distance.
 //!
 //! [Gpu::open] picks a hardware GPU and compares its noise with the CPU before any use.
 //! Without a suitable GPU it returns an error, so the caller can stay on the CPU:
@@ -33,6 +37,7 @@
 //! ```
 
 use std::fmt;
+use std::io::{self, ErrorKind};
 use std::sync::{mpsc, Arc, Mutex, OnceLock, PoisonError};
 
 use glam::Vec3;
@@ -40,6 +45,10 @@ use pollster::block_on;
 
 use crate::field::{ParticleField, WindField};
 use crate::math::{fbm3, hash3, hash_u32};
+
+mod render;
+
+pub use render::GpuScene;
 
 /// WGSL module with exactly rounded `f32` arithmetic on raw bits: `add`, `sub`, `mul`,
 /// `div`, `square_root`, `neg`, `from_u32` and the vector forms `add3`, `sub3`, `mul3` and `scale3`.
@@ -131,6 +140,18 @@ const HEADER: usize = 3;
 /// An empty list of items to run again: a dispatch of no groups, then the item count.
 const NO_RETRIES: [u32; 4] = [0, 1, 1, 0];
 
+/// The use of a buffer that a kernel reads or writes.
+const STORAGE: wgpu::BufferUsages = wgpu::BufferUsages::STORAGE
+    .union(wgpu::BufferUsages::COPY_SRC)
+    .union(wgpu::BufferUsages::COPY_DST);
+
+/// What `data` holds before the first pass.
+enum Start<'a> {
+    Words(&'a [u32]),
+    /// This many zeros, which need no transfer.
+    Zeros(usize),
+}
+
 fn dispatch_size(items: u32) -> [u32; 2] {
     let groups = items.div_ceil(GROUP);
     // A power-of-two row count divides the full 2^32 item space. Padding the
@@ -212,6 +233,18 @@ impl fmt::Display for GpuError {
 
 impl std::error::Error for GpuError {}
 
+/// Invalid arguments give [ErrorKind::InvalidInput] and all other failures
+/// [ErrorKind::Other], with the [GpuError] inside.
+impl From<GpuError> for io::Error {
+    fn from(e: GpuError) -> Self {
+        let kind = match e {
+            GpuError::Input(_) => ErrorKind::InvalidInput,
+            _ => ErrorKind::Other,
+        };
+        Self::new(kind, e)
+    }
+}
+
 /// A graphics adapter and the API that reaches it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GpuInfo {
@@ -256,6 +289,7 @@ pub struct Gpu {
     native: bool,
     fbm3: OnceLock<Kernel>,
     particles: OnceLock<Kernel>,
+    scenes: render::SceneKernels,
 }
 
 /// Lists compute-capable adapters, the preferred one first. The environment variable
@@ -273,6 +307,7 @@ fn adapters() -> Vec<(GpuInfo, wgpu::Adapter)> {
         .collect();
     found.sort_by_key(|(info, _)| {
         let kind = match info.device_type {
+            _ if is_software(info) => 4,
             wgpu::DeviceType::DiscreteGpu => 0,
             wgpu::DeviceType::IntegratedGpu => 1,
             wgpu::DeviceType::VirtualGpu => 2,
@@ -285,13 +320,32 @@ fn adapters() -> Vec<(GpuInfo, wgpu::Adapter)> {
         .into_iter()
         .map(|(info, adapter)| {
             let info = GpuInfo {
-                software: info.device_type == wgpu::DeviceType::Cpu,
+                software: is_software(&info),
                 api: info.backend.to_str(),
                 name: info.name,
             };
             (info, adapter)
         })
         .collect()
+}
+
+/// Whether an adapter runs on the CPU. Drivers usually say so in the device type, but one that
+/// calls itself something else must not pass for a GPU, so the names of the known ones count
+/// as well.
+fn is_software(info: &wgpu::AdapterInfo) -> bool {
+    const NAMES: [&str; 6] = [
+        "llvmpipe",
+        "lavapipe",
+        "softpipe",
+        "swiftshader",
+        "mesa offscreen",
+        "microsoft basic render",
+    ];
+    let names = [&info.name, &info.driver, &info.driver_info].map(|name| name.to_lowercase());
+    info.device_type == wgpu::DeviceType::Cpu
+        || NAMES
+            .iter()
+            .any(|known| names.iter().any(|name| name.contains(known)))
 }
 
 impl Gpu {
@@ -363,6 +417,7 @@ impl Gpu {
             native: flags.contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION),
             fbm3: OnceLock::new(),
             particles: OnceLock::new(),
+            scenes: render::SceneKernels::default(),
         };
         // Any failure here only costs speed. A lost device also fails the check below.
         gpu.rounds_alike =
@@ -522,18 +577,35 @@ impl Gpu {
         passes: &[P],
         data: &[u32],
     ) -> Result<Vec<u32>, GpuError> {
+        self.launch_from(kernel, items, passes, Start::Words(data))
+    }
+
+    fn launch_from<P: AsRef<[u32]>>(
+        &self,
+        kernel: &Kernel,
+        items: u32,
+        passes: &[P],
+        data: Start,
+    ) -> Result<Vec<u32>, GpuError> {
         // Pipeline IDs can coincide across wgpu instances, even on the same adapter.
         if !Arc::ptr_eq(&self.device, &kernel.device) {
             return Err(GpuError::Input("the kernel belongs to another GPU device"));
         }
         if items == 0 || passes.is_empty() {
-            return Ok(data.to_vec());
+            return Ok(match data {
+                Start::Words(words) => words.to_vec(),
+                Start::Zeros(count) => vec![0; count],
+            });
         }
-        if data.is_empty() {
+        let length = match data {
+            Start::Words(words) => words.len(),
+            Start::Zeros(count) => count,
+        };
+        if length == 0 {
             return Err(GpuError::Input("a nonempty launch needs a data buffer"));
         }
         let limits = self.device.limits();
-        item_count(&limits, data.len(), 1)?;
+        item_count(&limits, length, 1)?;
         // One failure word per pass. Check before iterating even for zero-sized P.
         let count = item_count(&limits, passes.len(), 1)?;
         if kernel.exact.is_some() {
@@ -557,7 +629,11 @@ impl Gpu {
 
         self.checked(GpuError::Device, || {
             let params = self.upload(&params)?;
-            let data = self.upload(data)?;
+            let data = match data {
+                Start::Words(words) => self.upload(words)?,
+                // wgpu clears a new buffer before its first use.
+                Start::Zeros(count) => self.buffer(4 * count as u64, STORAGE),
+            };
             let failures = self.upload(&vec![u32::MAX; passes.len()])?;
             let empty = self.upload(&NO_RETRIES)?;
             let usage = wgpu::BufferUsages::COPY_DST;
@@ -645,10 +721,7 @@ impl Gpu {
 
     fn upload(&self, words: &[u32]) -> Result<wgpu::Buffer, GpuError> {
         let size = size_of_val(words) as u64;
-        let usage = wgpu::BufferUsages::STORAGE
-            | wgpu::BufferUsages::COPY_SRC
-            | wgpu::BufferUsages::COPY_DST;
-        let buffer = self.buffer(size, usage);
+        let buffer = self.buffer(size, STORAGE);
         // Write directly into staging memory instead of building a second host copy.
         let mut bytes = self
             .queue
@@ -796,6 +869,48 @@ impl Gpu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn software_adapters_are_known_by_type_or_by_name() {
+        let adapter = |device_type, name: &str, driver: &str, driver_info: &str| {
+            is_software(&wgpu::AdapterInfo {
+                name: name.into(),
+                vendor: 0,
+                device: 0,
+                device_type,
+                driver: driver.into(),
+                driver_info: driver_info.into(),
+                backend: wgpu::Backend::Vulkan,
+            })
+        };
+        let other = wgpu::DeviceType::Other;
+        assert!(adapter(wgpu::DeviceType::Cpu, "unknown", "", ""));
+        assert!(adapter(other, "llvmpipe (LLVM 15.0.7, 256 bits)", "", ""));
+        assert!(adapter(other, "Mesa", "Lavapipe", ""));
+        assert!(adapter(other, "ANGLE", "", "SwiftShader driver"));
+        let warp = "Microsoft Basic Render Driver";
+        assert!(adapter(wgpu::DeviceType::DiscreteGpu, warp, "", ""));
+        // Mesa also drives real GPUs, so its name alone means nothing.
+        let mesa = "Mesa 24.0.9";
+        assert!(!adapter(
+            wgpu::DeviceType::DiscreteGpu,
+            "AMD Radeon",
+            "radv",
+            mesa
+        ));
+        assert!(!adapter(
+            wgpu::DeviceType::DiscreteGpu,
+            "Tesla T4",
+            "NVIDIA",
+            "550.54"
+        ));
+        assert!(!adapter(
+            wgpu::DeviceType::IntegratedGpu,
+            "Apple M3 Pro",
+            "",
+            ""
+        ));
+    }
 
     #[test]
     fn dispatch_padding_never_wraps_the_shader_item_index() {

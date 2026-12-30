@@ -5,7 +5,9 @@
 //! Inspired by NVIDIA Warp's modular, composable physics-kernel design, `symplect3d`
 //! runs portably on multi-core CPUs (Rust + Rayon + SoA layouts) with zero NVIDIA/CUDA
 //! dependency. The cargo feature `wgpu` adds the `gpu` module, whose WGSL kernels run on
-//! any vendor's GPU (Metal / Vulkan / DirectX 12 / OpenGL ES) and return the bits of the CPU.
+//! any vendor's GPU (Metal / Vulkan / DirectX 12 / OpenGL ES). Its noise and particle kernels
+//! return the bits of the CPU. It also draws the built-in scenes for quick previews, close to
+//! the pictures of the CPU but not with the same bits.
 //!
 //! ## Module map
 //!
