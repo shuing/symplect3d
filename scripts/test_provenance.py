@@ -36,7 +36,9 @@ class ProvenanceTest(unittest.TestCase):
         self.register = self.root / REGISTER
         self.record = json.loads((ROOT / REGISTER).read_text(encoding="utf-8"))
         self.sources = self.record["sources"]
-        for name in (SCRIPT, "LICENSE", "LICENSES/Arm-MIT.txt", NOTICES, DEPENDENCIES):
+        nat = self.sources["NAT"]
+        for name in (SCRIPT, "LICENSE", "LICENSES/Arm-MIT.txt", "LICENSES/NatuPy-MIT.txt",
+                     NOTICES, DEPENDENCIES, *nat["files"], *nat["assets"]):
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, path)
@@ -69,7 +71,7 @@ class ProvenanceTest(unittest.TestCase):
         self.cli(mode="--generate")
         self.assertEqual(expected, self.notices.read_bytes())
         self.assertIn(b"MIT OR Apache-2.0", expected)
-        for key in ("PHY", "INT", "NAT"):
+        for key in ("NAT", "PHY", "INT", "NEDO"):
             self.assertIn(self.sources[key]["commit"].encode(), expected)
             self.assertIn(self.sources[key]["copyright"].encode(), expected)
         self.record["sources"] = dict(reversed(list(self.sources.items())))
@@ -88,7 +90,7 @@ class ProvenanceTest(unittest.TestCase):
         self.cli()
 
     def test_register_changes_require_regeneration(self):
-        self.sources["NAT"]["description"] = "New credit."
+        self.sources["INT"]["description"] = "New credit."
         self.save()
         self.cli("missing or stale")
         self.cli(mode="--generate")
@@ -151,9 +153,33 @@ class ProvenanceTest(unittest.TestCase):
         self.cli("missing inventory history")
 
     def test_reference_cannot_silently_become_a_port(self):
-        self.sources["NAT"]["kind"] = "port"
+        self.sources["NEDO"]["kind"] = "port"
         self.save()
         self.cli("reference only", "--generate")
+
+    def test_port_needs_its_license_and_attribution(self):
+        self.write("src/soft_tissue/dynamics.rs", "// no attribution")
+        self.cli("src/soft_tissue/dynamics.rs: missing NatuPy copyright")
+        shutil.copyfile(ROOT / "src/soft_tissue/dynamics.rs",
+                        self.root / "src/soft_tissue/dynamics.rs")
+        self.cli()
+        (self.root / "LICENSES/NatuPy-MIT.txt").write_text("changed", encoding="utf-8")
+        self.cli("NAT: missing copyright line")
+
+    def test_port_files_match_the_register(self):
+        added = "src/soft_tissue/extra.bin"
+        (self.root / added).write_bytes(b"\0")
+        self.cli("NAT: ported files differ from the register")
+        (self.root / added).unlink()
+        del self.sources["NAT"]["files"][0]
+        self.save()
+        self.cli("NAT: ported files differ from the register")
+
+    def test_port_binary_is_pinned_by_hash(self):
+        path = self.root / "src/soft_tissue/400_bra.bin"
+        data = path.read_bytes()
+        path.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+        self.cli("400_bra.bin: asset hash mismatch")
 
     def test_asset_hash_and_missing_asset(self):
         self.write(self.asset, "<svg>changed</svg>")
@@ -184,6 +210,17 @@ class ProvenanceTest(unittest.TestCase):
         self.sources["SYM"]["selected"] = claim
         self.save()
         self.cli("no approved")
+
+    def test_only_external_asset_documents_may_name_a_dedication(self):
+        claim = "External assets, not bundled: CC" + "0 1.0"
+        for name in sorted(GATE.EXTERNAL_ASSET_DOCS):
+            self.write(name, claim)
+        self.cli()
+        for name in ("docs/README.md", "docs/credits.md", "skills/README.md", "asset.rs"):
+            with self.subTest(name=name):
+                self.write(name, claim)
+                self.cli(name + ": no approved")
+                (self.root / name).unlink()
 
     def test_local_paths_in_source_and_register(self):
         private = "/Users" + "/example/private"
@@ -449,7 +486,8 @@ class ZipTest(CargoCase):
         self.check({**self.files, "src/": b"", "docs/images/": b""})
 
     def test_missing_notices_and_licenses(self):
-        for name in (NOTICES, "LICENSE", "LICENSES/Arm-MIT.txt", DEPENDENCIES):
+        for name in (NOTICES, "LICENSE", "LICENSES/Arm-MIT.txt", "LICENSES/NatuPy-MIT.txt",
+                     DEPENDENCIES):
             with self.subTest(name=name):
                 files = dict(self.files)
                 del files[name]
@@ -656,7 +694,8 @@ class CrateTest(CargoCase):
 
     def test_file_list_from_cargo_is_not_trusted(self):
         """Newer Cargo refuses ignored files itself, so stand in for one that lists them."""
-        licenses = ["LICENSE", "LICENSES/Arm-MIT.txt", DEPENDENCIES, NOTICES]
+        licenses = ["LICENSE", "LICENSES/Arm-MIT.txt", "LICENSES/NatuPy-MIT.txt", DEPENDENCIES,
+                    NOTICES]
         for listed, error in ((licenses + ["private.md"], "unknown provenance: private.md"),
                               (licenses[1:], "missing required files: LICENSE"),
                               (licenses + ["out/log.txt"], "forbidden path")):

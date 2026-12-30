@@ -1,6 +1,6 @@
 English | [日本語](guide.ja.md) | [简体中文](guide.zh-CN.md) | [Back to the introduction](../README.md)
 
-# symplect3d guide (v0.3.0)
+# symplect3d guide (v0.4.0)
 
 > **symplect3d** is a CUDA-independent Rust library and CLI for procedural 3D scenes, paired Beauty and Clay renders, and synthesized natural ambience.
 
@@ -10,9 +10,9 @@ The details behind the [introduction](../README.md): measured environments, ever
 
 - [1. Overview & Philosophy](#1-overview--philosophy)
 - [2. Prerequisites & Verified Environments](#2-prerequisites--verified-environments)
-  <br>[Measured on macOS · 2026-12-29 JST](#measured-on-macos--2026-12-29-jst) · [Linux and Windows](#linux-and-windows) · [Smoke renders · 640×360](#smoke-renders--640360)
+  <br>[Measured on macOS · 2026-12-30 JST](#measured-on-macos--2026-12-30-jst) · [Linux and Windows](#linux-and-windows) · [Smoke renders · 640×360](#smoke-renders--640360)
 - [3. Installation & Quick Start](#3-installation--quick-start)
-  <br>[Build and inspect the scenes](#build-and-inspect-the-scenes) · [Draw one picture in seven stages](#draw-one-picture-in-seven-stages) · [Render both scenes and export QA JSON](#render-both-scenes-and-export-qa-json) · [Check both pairs with OpenCV](#check-both-pairs-with-opencv) · [Benchmark and check reproducibility](#benchmark-and-check-reproducibility) · [Preview a one-frame cut](#preview-a-one-frame-cut) · [Simulate cloth](#simulate-cloth) · [Swing threads in the wind](#swing-threads-in-the-wind) · [Shade skin](#shade-skin) · [Pour liquids down skin](#pour-liquids-down-skin) · [Blow leaves through a typhoon](#blow-leaves-through-a-typhoon) · [Simulate a shishi-odoshi and hear the knocks](#simulate-a-shishi-odoshi-and-hear-the-knocks) · [Draw water to the horizon](#draw-water-to-the-horizon) · [Look into clear water](#look-into-clear-water) · [Lay a cloud on the ground](#lay-a-cloud-on-the-ground) · [Send a powder cloud down a slope](#send-a-powder-cloud-down-a-slope) · [Roll rocks down a slope](#roll-rocks-down-a-slope) · [Blur what moves](#blur-what-moves) · [Haze the horizon](#haze-the-horizon) · [Place tens of thousands of rocks](#place-tens-of-thousands-of-rocks) · [Draw a draped sheet smoothly](#draw-a-draped-sheet-smoothly) · [Slide lather down a wall](#slide-lather-down-a-wall) · [Follow the motion between two frames](#follow-the-motion-between-two-frames) · [Simulate water balloons](#simulate-water-balloons) · [Let a slug crawl](#let-a-slug-crawl) · [Let liquid drip and pull threads](#let-liquid-drip-and-pull-threads) · [Twist a rope](#twist-a-rope) · [Let autumn leaves fall](#let-autumn-leaves-fall) · [Look through a lens](#look-through-a-lens) · [Render from saved states](#render-from-saved-states) · [Run a kernel on the GPU](#run-a-kernel-on-the-gpu) · [Synthesize natural ambience and encode a preview](#synthesize-natural-ambience-and-encode-a-preview) · [CLI reference](#cli-reference) · [Rust library usage](#rust-library-usage) · [Regions, layers and saved states](#regions-layers-and-saved-states)
+  <br>[Build and inspect the scenes](#build-and-inspect-the-scenes) · [Draw one picture in seven stages](#draw-one-picture-in-seven-stages) · [Render both scenes and export QA JSON](#render-both-scenes-and-export-qa-json) · [Check both pairs with OpenCV](#check-both-pairs-with-opencv) · [Benchmark and check reproducibility](#benchmark-and-check-reproducibility) · [Preview a one-frame cut](#preview-a-one-frame-cut) · [Simulate cloth](#simulate-cloth) · [Bake a collision and draw any step](#bake-a-collision-and-draw-any-step) · [Swing threads in the wind](#swing-threads-in-the-wind) · [Shade skin](#shade-skin) · [Add secondary motion to adult avatars](#add-secondary-motion-to-adult-avatars) · [Pour liquids down skin](#pour-liquids-down-skin) · [Blow leaves through a typhoon](#blow-leaves-through-a-typhoon) · [Simulate a shishi-odoshi and hear the knocks](#simulate-a-shishi-odoshi-and-hear-the-knocks) · [Draw water to the horizon](#draw-water-to-the-horizon) · [Look into clear water](#look-into-clear-water) · [Break a wave into a rock pool](#break-a-wave-into-a-rock-pool) · [Lay a cloud on the ground](#lay-a-cloud-on-the-ground) · [Send a powder cloud down a slope](#send-a-powder-cloud-down-a-slope) · [Roll rocks down a slope](#roll-rocks-down-a-slope) · [Blur what moves](#blur-what-moves) · [Haze the horizon](#haze-the-horizon) · [Place tens of thousands of rocks](#place-tens-of-thousands-of-rocks) · [Draw a draped sheet smoothly](#draw-a-draped-sheet-smoothly) · [Slide lather down a wall](#slide-lather-down-a-wall) · [Follow the motion between two frames](#follow-the-motion-between-two-frames) · [Simulate water balloons](#simulate-water-balloons) · [Let a slug crawl](#let-a-slug-crawl) · [Let liquid drip and pull threads](#let-liquid-drip-and-pull-threads) · [Twist a rope](#twist-a-rope) · [Let autumn leaves fall](#let-autumn-leaves-fall) · [Look through a lens](#look-through-a-lens) · [Render from saved states](#render-from-saved-states) · [Run a kernel on the GPU](#run-a-kernel-on-the-gpu) · [Synthesize natural ambience and encode a preview](#synthesize-natural-ambience-and-encode-a-preview) · [CLI reference](#cli-reference) · [Rust library usage](#rust-library-usage) · [Regions, layers and saved states](#regions-layers-and-saved-states)
 - [4. The Math and Where It Lives in the Code](#4-the-math-and-where-it-lives-in-the-code)
   <br>[4.1 Seven stages of one picture](#41-seven-stages-of-one-picture) · [4.2 Distance fields and sphere tracing](#42-distance-fields-and-sphere-tracing) · [4.3 Smooth union](#43-smooth-union) · [4.4 Soft shadows](#44-soft-shadows) · [4.5 Noise and clouds](#45-noise-and-clouds) · [4.6 Waves](#46-waves) · [4.7 The integrator and the name](#47-the-integrator-and-the-name) · [4.8 Cloth and threads](#48-cloth-and-threads) · [4.9 Light under the skin](#49-light-under-the-skin) · [4.10 Shishi-odoshi](#410-shishi-odoshi) · [4.11 Tone curve](#411-tone-curve) · [4.12 Dither](#412-dither) · [4.13 Light through water](#413-light-through-water) · [4.14 Waves of the sea](#414-waves-of-the-sea) · [4.15 Light in smoke](#415-light-in-smoke) · [4.16 Air that keeps its volume](#416-air-that-keeps-its-volume) · [4.17 Rocks in contact](#417-rocks-in-contact) · [4.18 Motion blur](#418-motion-blur) · [4.19 Finding the first triangle](#419-finding-the-first-triangle) · [4.20 Colors of a soap film](#420-colors-of-a-soap-film) · [4.21 Motion on the screen](#421-motion-on-the-screen)
 - [5. Architecture & Core Invariants (AI Agent Contract)](#5-architecture--core-invariants-ai-agent-contract)
@@ -20,6 +20,7 @@ The details behind the [introduction](../README.md): measured environments, ever
 - [6. AI Workflow & Orchestration Tips](#6-ai-workflow--orchestration-tips)
   <br>[6.1 Hierarchical multi-agent orchestration](#61-hierarchical-multi-agent-orchestration) · [6.2 Visual review with OpenCV](#62-visual-review-with-opencv) · [6.3 Milestone QA and iteration](#63-milestone-qa-and-iteration)
 - [7. Roadmap](#7-roadmap)
+- [Credits and acknowledgements](#credits-and-acknowledgements)
 - [Contributing](#contributing)
 - [License](#license)
 
@@ -42,24 +43,26 @@ The whole path of a frame:
 
 Rust and Cargo **1.85+** (Edition 2021) build the library and CLI. Optional tools include Python **3.10+** with OpenCV and NumPy for diagnostics, plus FFmpeg with libx265 and FFprobe for video.
 
-### Measured on macOS · 2026-12-29 JST
+### Measured on macOS · 2026-12-30 JST
 
-All numbers in this chapter come from the code of v0.3.0 on one Mac. The Mac was mostly idle during the timings (load average about 2).
+All numbers in this chapter come from the code of v0.4.0 on one Mac. The load average was about 4 when the audio was timed.
 
 | Item | Measured on this Mac |
 | --- | --- |
 | OS / Kernel | macOS 27.2.1 · `Darwin 27.2.0 arm64` |
 | CPU / GPU / RAM | Apple M3 Pro · 5 performance + 6 efficiency cores · 14-core GPU · 18 GB RAM |
 | Rust / Cargo | `1.101.0` · Clippy and the tests also pass on `1.85.1` |
-| Python / OpenCV / NumPy | `Python 3.10.11` / `OpenCV 5.1.0` / `NumPy 2.2.6` |
-| `cargo test --locked` | **815 passed, 0 failed**, 11 ignored · 280 library + 26 command line + 448 integration + 7 examples + 54 documentation · 0 compiler warnings |
-| `SYMPLECT3D_REQUIRE_GPU=1 cargo test --locked --features wgpu` | **833 passed, 0 failed**, 11 ignored · includes the 13 tests of `tests/gpu.rs` on the Apple M3 Pro through Metal |
-| `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` (Clippy, rustdoc), also with `--features wgpu` |
-| `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_farm.py scripts/test_pgo.py scripts/test_release_check.py scripts/test_review_sheet.py` | **98 passed, 0 failed** |
-| Wind audio · `sunset_pole_clouds` · 3.00 s | `11.0 ms` · 48 kHz / 24-bit / stereo PCM WAV · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
-| Wind audio · `snow_shore_macro` · 3.00 s | `11.0 ms` · RMS `-17.27 dBFS` · Peak `-3.00 dBFS` |
+| Python / OpenCV / NumPy | `Python 3.10.13` / `OpenCV 5.1.0` / `NumPy 2.2.6` |
+| `cargo test --locked` | **954 passed, 0 failed**, 11 ignored · 322 library + 26 command line + 540 integration + 7 examples + 59 documentation · 0 compiler warnings |
+| `cargo test --locked --features adult-motion` | **961 passed, 0 failed**, 11 ignored |
+| `SYMPLECT3D_REQUIRE_GPU=1 cargo test --locked --features wgpu` | **972 passed, 0 failed**, 11 ignored · includes the 13 tests of `tests/gpu.rs` on the Apple M3 Pro through Metal |
+| `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` · Clippy also with `--features wgpu`, `--features adult-motion` and `--all-features`; rustdoc also with `--features wgpu` and `--all-features` |
+| `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_release_check.py scripts/test_pgo.py scripts/test_farm.py scripts/test_review_sheet.py scripts/test_provenance.py scripts/test_compare_artifacts.py` | **225 passed, 0 failed** |
+| `python3 scripts/check_provenance.py --check` | **PASS** · also `--check-deps` |
+| Wind audio · `sunset_pole_clouds` · 3.00 s | `9.7 ms` (median of 9 runs) · 48 kHz / 24-bit / stereo PCM WAV · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
+| Wind audio · `snow_shore_macro` · 3.00 s | `7.9 ms` (median of 9 runs) · RMS `-17.27 dBFS` · Peak `-3.00 dBFS` |
 
-Both WAV files have the same bytes as those of v0.2.0.
+Both WAV files have the same bytes as those of v0.3.0.
 
 ### Linux and Windows
 
@@ -69,7 +72,7 @@ On any platform, `cargo test --lib portable` checks that sines, exponentials and
 
 ### Smoke renders · 640×360
 
-The settings are `--pass both --frame 0 --frames 1 --fps 30 --samples 1`. `scripts/bench.py` alternated this build with v0.2.0, 11 runs for each number of Rayon threads, and the table gives medians as render time / CPU time in ms. Render time covers ray tracing, shading and geometry hashing. CPU time sums work across all threads for the entire process, including QA and PNG output.
+The settings are `--pass both --frame 0 --frames 1 --fps 30 --samples 1`. The timings were measured for v0.3.0: `scripts/bench.py` alternated that build with v0.2.0, 11 runs for each number of Rayon threads, and the table gives medians as render time / CPU time in ms. Render time covers ray tracing, shading and geometry hashing. CPU time sums work across all threads for the entire process, including QA and PNG output.
 
 | Scene and threads | v0.2.0 | v0.3.0 |
 | --- | --- | --- |
@@ -80,7 +83,7 @@ The settings are `--pass both --frame 0 --frames 1 --fps 30 --samples 1`. `scrip
 | `snow_shore_macro` · 2 | 142.4 / 252.8 | 59.8 / 124.4 |
 | `snow_shore_macro` · 4 | 66.5 / 265.6 | 34.2 / 139.7 |
 
-In these runs, v0.3.0 takes 47 to 52% less CPU time than v0.2.0. The pictures of the two versions differ on purpose: v0.3.0 draws the highlight of the sun with GGX, gives metals no diffuse light from the sky and the ground, and keeps soft shadows from jumping over thin parts ([#91](https://github.com/tuzuminami/symplect3d/issues/91), [#95](https://github.com/tuzuminami/symplect3d/issues/95)). At 640×360, frame 0, 2.2% of the Beauty pixels of the pole scene and 9.6% of those of the shore differ by more than 2 of 255 levels. The Clay PNG of the shore is byte-identical to that of v0.2.0, that of the pole scene differs in 0.003% of its pixels by 1 level, and both `geometry_hash` values are unchanged.
+v0.4.0 writes the same reference pictures and QA reports as v0.3.0, byte for byte, in the release check of 2026-12-30. In these runs, v0.3.0 takes 47 to 52% less CPU time than v0.2.0. The pictures of the two versions differ on purpose: v0.3.0 draws the highlight of the sun with GGX, gives metals no diffuse light from the sky and the ground, and keeps soft shadows from jumping over thin parts ([#91](https://github.com/tuzuminami/symplect3d/issues/91), [#95](https://github.com/tuzuminami/symplect3d/issues/95)). At 640×360, frame 0, 2.2% of the Beauty pixels of the pole scene and 9.6% of those of the shore differ by more than 2 of 255 levels. The Clay PNG of the shore is byte-identical to that of v0.2.0, that of the pole scene differs in 0.003% of its pixels by 1 level, and both `geometry_hash` values are unchanged.
 
 | Metric at 2 threads | `sunset_pole_clouds` | `snow_shore_macro` |
 | --- | --- | --- |
@@ -99,6 +102,8 @@ In these runs, v0.3.0 takes 47 to 52% less CPU time than v0.2.0. The pictures of
 | Rust + OpenCV | **PASS** | **PASS** |
 
 ## 3. Installation & Quick Start
+
+To choose between the engine alone, the opt-in `adult-motion` feature and external CC0 assets, and to check the licenses on your machine, see [Engine-Only vs. With Opt-in Models / External CC0 Assets](../README.md#engine-only-vs-with-opt-in-models--external-cc0-assets) in the README.
 
 Several sections below quote timings and load averages from the shared Linux virtual machine that was used for v0.1.2 (Debian 13, Linux 6.12, x86-64, Intel Xeon, 8 vCPUs, 15 GiB RAM, no hardware GPU). They say so where they do, and they were not measured again since. Section 2 and the numbers that name the Apple M3 Pro come from the Mac.
 
@@ -226,6 +231,16 @@ The example drops squares of silk, linen, wool and wet cotton onto a ball in gus
 
 On the v0.1.2 Linux VM the median time per frame of a 64×64 sheet was 3.3–3.5 ms with 16 substeps, wind noise included. Sheets of 65,536 vertices or more use the Rayon workers. At 256×256 the medians were 54–79 ms on one thread and 33–148 ms on four, with a load average near 20 on 8 vCPUs. The fastest frames took 46 ms and 26 ms. Three short phases per substep wait for the slowest worker, so run large sheets with one thread on a busy machine.
 
+### Bake a collision and draw any step
+
+```bash
+cargo run --release --example impact_take
+cargo run --release --example impact_take -- bake out/impact
+cargo run --release --example impact_take -- render out/impact 60 48 56
+```
+
+Two blocks collide in the air. The collision is computed once, and every step of 1/240 s gets a file with its poses and contacts. Any step is then drawn from its own file, in any order. Without arguments, the frames around the first contact are drawn backwards into `out/impact_take`. The files are for drawing only; to continue the simulation, bake again from the start. The idea of baking and replaying comes from [Physika](https://github.com/voyager-so/physika). No Physika code is included.
+
 ### Swing threads in the wind
 
 ```bash
@@ -245,6 +260,14 @@ RAYON_NUM_THREADS=2 cargo run --release --example skin_fingers -- 960 540 4 ./ou
 The example lights four fingers from the side and renders Beauty and Clay. The colors of the light, blushing, medium and dark skin follow from melanin and blood alone. Red light leaks past the terminator and glows through the thin webs between the fingers. The arguments are width, height, samples per pixel and an optional directory for both PNGs and the QA JSON. The program prints the QA report and fails if no skin is visible, because two empty images also agree at 0 px. The built-in scenes do not use skin yet.
 
 On the v0.1.2 Linux VM, solving the tables took about 5 ms per skin. A 640×360 frame at one sample took a median of 442 ms on one thread, 206 ms on two and 126 ms on four under load (5 runs each). The fastest runs took 225, 114 and 71 ms. The PNGs matched byte for byte.
+
+### Add secondary motion to adult avatars
+
+```bash
+cargo test --locked --features adult-motion --lib soft_tissue
+```
+
+The cargo feature `adult-motion`, off by default, adds `soft_tissue::SwayModel`, a Rust translation of one case, `400_bra`, of [NatuPy](https://github.com/mino-minomushi/NatuPy). It is for **adult avatars only**, and the caller has to confirm adulthood. It claims no medical accuracy and no garment performance. The command runs the tests of the model. To use it from your own crate, run `cargo add --git https://github.com/tuzuminami/symplect3d --features adult-motion`.
 
 ### Pour liquids down skin
 
@@ -374,6 +397,15 @@ cargo run --release --example moving_shapes -- ./out/moving
 
 Rigid shapes and a camera move. The program writes two frames, their motion, and a second picture of the next frame whose pattern slides by 3 pixels, a fault for the diagnostics to find. It prints the error of the predicted positions.
 
+The CLI writes motion too. This command renders frames 1 and 2 of the pole scene with their forward and backward motion and validity masks. `--motion-background` also gives motion to the sky, the clouds and the water. The [CLI reference](#cli-reference) explains each option.
+
+```bash
+./target/release/symplect3d render --scene sunset_pole_clouds --pass beauty \
+  --width 640 --height 360 --frame 1 --frames 2 --fps 30 --samples 1 \
+  --out ./out/motion --motion ./out/motion/m.flo \
+  --motion-background --motion-backward --motion-masks
+```
+
 ### Simulate water balloons
 
 ```bash
@@ -475,6 +507,13 @@ The audio command reproduces the wind sample above. The optional video example r
 ```bash
 ./target/release/symplect3d audio --scene sunset_pole_clouds \
   --duration 3.0 --out ./out/pole_wind.wav
+```
+
+`--profile balanced` renders the same scene with less energy below 200 Hz, for small speakers. The default profile, `legacy`, sounds as in v0.3.0.
+
+```bash
+./target/release/symplect3d audio --scene sunset_pole_clouds \
+  --profile balanced --duration 3.0 --out ./out/pole_wind_balanced.wav
 ```
 
 ```bash
@@ -1173,6 +1212,7 @@ Rows use columns. Read a row to see what a module depends on. The figure shows t
 | `src/caustics.rs` | Light gathered on a floor below a wavy surface |
 | `src/sea.rs` | `Sea` waves of many lengths, built with an FFT |
 | `src/shore.rs` | `Whitewater`, bounded tracers of bubbles, foam and spray where water hits rock, and the wetness of the rock |
+| `src/soft_tissue.rs`, `src/soft_tissue/` | Feature `adult-motion`: `SwayModel`, secondary motion for adult avatars only |
 | `src/medium.rs` | `DensityGrid` and `Medium`: smoke, dust and cloud, with single scattering and shadows |
 | `src/fluid.rs` | `FluidGrid`, air that keeps its volume and carries grains in a box |
 | `src/rigid.rs` | `RigidWorld`, convex rigid bodies with contact, friction and bounce |
@@ -1254,6 +1294,12 @@ Rows use columns. Read a row to see what a module depends on. The figure shows t
 
 Agents that change this repository start from [AGENTS.md](../AGENTS.md) and the [agent workflow](agent-workflow.md). Try one of the [14 prompt recipes](../prompts/recipes.md). Each pairs a shot with Rust examples and a moment to inspect, such as the frame when a drop breaks free.
 
+Agents that only *use* symplect3d can install the skill in [`skills/symplect3d/SKILL.md`](../skills/symplect3d/SKILL.md). It covers rendering a pair, checking QA failures and building a shot with the scene API.
+
+```bash
+npx skills add tuzuminami/symplect3d
+```
+
 ### 6.1 Hierarchical multi-agent orchestration
 
 Give the orchestrator (for example, Grok Bot, Muse, Dot, Antigravity or MuseWonder) the creative brief, output paths, CPU budget and review criteria. Assign bounded implementation and cross-review tasks to coding agents such as Codex and Claude Code. Have each return the command, frame number, report and images so another reviewer can reproduce the result.
@@ -1276,8 +1322,18 @@ Give a multimodal reviewer such as Claude Opus 5.6 the original pair, all three 
 - **v0.1.0** shipped the CPU renderer, physical fields, two scenes, audio, timeline CLI, OpenCV diagnostics and documentation in three languages.
 - **v0.2.0** adds curved light in clear water, seas, smoke and clouds, air flow, rigid bodies, motion blur, meshes of triangles and many placed copies, lather and the motion on the screen to the library, with examples for each.
 - **v0.3.0** adds water balloons, a slug, drops and threads, ropes, leaves in contact, a path tracer with environment maps, layered materials, adaptive sampling, denoising, HDR output, a command line that machines can read and rendering on several machines. It also changes how Beauty is lit ([CHANGELOG](../CHANGELOG.md)).
+- **v0.4.0** adds breaking waves with foam and wet rock, layered cloth that a moving body does not cross, motion to the previous frame and of the background with validity masks, a balanced audio profile, saved collisions, an agent skill and, behind `adult-motion`, secondary motion for adult avatars. The default pictures and sounds have the bytes of v0.3.0.
 - **Under way:** speedups that change no bit ([#1](https://github.com/tuzuminami/symplect3d/issues/1)).
-- **Considered later:** breaking waves. These are intentions, without a date.
+- **Considered later:** breaking waves solved as a fluid. These are intentions, without a date.
+
+## Credits and acknowledgements
+
+- **Ported code and data.** `soft_tissue` (feature `adult-motion`) is a Rust translation of [NatuPy](https://github.com/mino-minomushi/NatuPy) by mino-minomushi (るー, `@ru__ru__ru__ru`, MIT). Sines, cosines, exponentials and powers follow [Arm Optimized Routines](https://github.com/ARM-software/optimized-routines) (MIT).
+- **Design inspiration only, with no code or assets included.** [Intertidal](https://github.com/jeantimex/Intertidal) by Yong Su (MIT), [Physika](https://github.com/voyager-so/physika) by Nullframe, Inc. (MIT OR Apache-2.0) and [NeDO](https://github.com/zhojyu/nedo) by Jingyu Zhou, Chenyang Zhou, Junjie Cao, Miles Macklin and Anka He Chen (Apache-2.0).
+- **Community verification.** `@kininarunote34` (きになるノート LAB) verified on Linux with a Ryzen 9 5950X (32 threads) and gave feedback on `--motion` and `audio`. `@proxyhikaru` verified CPU-only rendering on Windows 11 with a Core i7-13620H, with a custom scene. JukaStudio verified v0.3.0 with Rust 1.85.1 on the CPU, on Linux with 4 threads and on Windows with a Ryzen 7 9700X (16 threads), and compared it with Blender 4.5.9 LTS Cycles on the CPU ([#132](https://github.com/tuzuminami/symplect3d/issues/132)).
+- **AI workflow.** Codex Astra, Claude Opus 5.6, Claude Sonnet 5.6 and Gemini 4 Neon took part in the development of this project.
+
+[THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) lists the pinned commits and licenses.
 
 ## Contributing
 

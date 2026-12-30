@@ -11,6 +11,25 @@ Copyright (c) 2017-2019 Arm Limited · [MIT license](LICENSES/Arm-MIT.txt)
 
 [src/math/portable.rs](src/math/portable.rs) — Constants, tables and evaluation order for sin, cos, exp and powf. The local text pairs the attribution in the source with the MIT permission notice it references.
 
+## NAT — NatuPy by mino-minomushi
+
+Copyright (c) 2026 るー (@ru__ru__ru__ru) · [MIT license](LICENSES/NatuPy-MIT.txt)
+
+Ported from [the upstream project](https://github.com/mino-minomushi/NatuPy/blob/dfc65a6cee27d32ca167632c95808764f6039b1a/README.md) at commit
+`dfc65a6cee27d32ca167632c95808764f6039b1a`.
+
+Rust translation of the reduced-order secondary motion model for one case, 400_bra, with its coefficient data, behind the opt-in adult-motion feature. For adult avatars only.
+
+- [scripts/convert_natupy.py](scripts/convert_natupy.py)
+- [src/soft_tissue.rs](src/soft_tissue.rs)
+- [src/soft_tissue/400_bra.bin](src/soft_tissue/400_bra.bin)
+- [src/soft_tissue/400_bra.bin.license](src/soft_tissue/400_bra.bin.license)
+- [src/soft_tissue/coefficients.rs](src/soft_tissue/coefficients.rs)
+- [src/soft_tissue/dynamics.rs](src/soft_tissue/dynamics.rs)
+- [src/soft_tissue/history.rs](src/soft_tissue/history.rs)
+- [src/soft_tissue/readout.rs](src/soft_tissue/readout.rs)
+- [src/soft_tissue/tests.rs](src/soft_tissue/tests.rs)
+
 ## Design references
 
 No code, add-ons, binaries, data or media from the following projects are bundled.
@@ -20,7 +39,7 @@ No upstream endorsement is implied.
 
 [Physika by voyager-so](https://github.com/voyager-so/physika/blob/8afe8689e6494778b46c5f6d72001c03178362d1/README.md)
 
-Copyright (c) 2026 Nullframe, Inc. · engine under MIT OR Apache-2.0 ([upstream license](https://github.com/voyager-so/physika/blob/8afe8689e6494778b46c5f6d72001c03178362d1/LICENSE))
+Copyright (c) 2026 Nullframe, Inc. · engine under MIT OR Apache-2.0 ([upstream license](https://github.com/voyager-so/physika/blob/8afe8689e6494778b46c5f6d72001c03178362d1/engine/LICENSE-MIT))
 
 Design reference for baking, inspection and replay.
 
@@ -32,13 +51,13 @@ Copyright (c) 2026 Yong Su (jeantimex) · project under MIT ([upstream license](
 
 Design reference for whitewater transitions and visualization.
 
-### NAT — design credit
+### NEDO — design credit
 
-[NatuPy by mino-minomushi](https://github.com/mino-minomushi/NatuPy/blob/dfc65a6cee27d32ca167632c95808764f6039b1a/README.md)
+[Neural Deformable Optimizer (NeDO) by zhojyu](https://github.com/zhojyu/nedo/blob/1e398322139b3c47165b149adeb1ff3d48c97830/README.md)
 
-Copyright (c) 2026 るー (@ru__ru__ru__ru) · project under MIT ([upstream license](https://github.com/mino-minomushi/NatuPy/blob/dfc65a6cee27d32ca167632c95808764f6039b1a/LICENSE))
+Copyright (c) 2026 Jingyu Zhou, Chenyang Zhou, Junjie Cao, Miles Macklin, Anka He Chen · project under Apache-2.0 ([upstream license](https://github.com/zhojyu/nedo/blob/1e398322139b3c47165b149adeb1ff3d48c97830/LICENSE))
 
-Reference for reduced-order secondary motion. No model port or coefficient data is included.
+Design reference for interleaved penetration truncation in cloth::LayeredClothWorld, after arXiv:2612.31513v2.
 
 ## Cargo dependencies
 

@@ -101,5 +101,7 @@ jobs:
           echo "Tested commit: $(git rev-parse HEAD), pull request head: ${PR_HEAD:-none}"
           python -V
           python -m pip list
+      - name: Check provenance and third-party notices
+        run: python scripts/check_provenance.py --check
       - name: Test
         run: python -m unittest -v scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_release_check.py scripts/test_pgo.py scripts/test_farm.py scripts/test_review_sheet.py scripts/test_provenance.py scripts/test_compare_artifacts.py

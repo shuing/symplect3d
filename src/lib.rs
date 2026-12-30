@@ -23,7 +23,7 @@
 //!
 //! **3. Physics simulation**: things that move, independent of the built-in scenes.
 //! - [`field`], [`sea`], [`shore`], [`fluid`], [`film`], [`drip`], [`foam`]
-//! - [`cloth`], [`strand`], [`rope`], [`leaf`], [`foliage`]
+//! - [`cloth`] (including [`cloth::LayeredClothWorld`]), [`strand`], [`rope`], [`leaf`], [`foliage`]
 //! - [`rigid`], [`balloon`], [`slug`], [`shishi_odoshi`]
 //! - `soft_tissue` (feature `adult-motion`, adult avatars only)
 //!

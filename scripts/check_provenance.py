@@ -29,8 +29,12 @@ import zlib
 REGISTER = "compliance/sources.json"
 NOTICES = "THIRD_PARTY_NOTICES.md"
 DEPENDENCIES = "LICENSES/dependencies.txt"
-LICENSES = {"SYM": "LICENSE", "ARM": "LICENSES/Arm-MIT.txt"}
-REFERENCES = ("PHY", "INT", "NAT")
+LICENSES = {"SYM": "LICENSE", "ARM": "LICENSES/Arm-MIT.txt", "NAT": "LICENSES/NatuPy-MIT.txt"}
+# Each design reference has an approved upstream license and the file that states it.
+REFERENCES = {"PHY": ("MIT OR Apache-2.0", "engine/LICENSE-MIT"), "INT": ("MIT", "LICENSE"),
+              "NEDO": ("Apache-2.0", "LICENSE")}
+# Every file here belongs to the NatuPy port, so a new one needs its own entry.
+NAT_PATHS = ("scripts/convert_natupy.py", "src/soft_tissue.rs", "src/soft_tissue/")
 SOURCE_TYPES = {".rs", ".py", ".cpp", ".h", ".ispc", ".md", ".toml", ".lock", ".yml"}
 ASSET_TYPES = {".jpg", ".webp", ".svg", ".csv", ".json", ".wgsl"}
 LOCAL_DIRS = {".git", ".serena", "out", "target", "tmp", "benchmarks/languages/target"}
@@ -42,6 +46,10 @@ GPL = re.compile(
     re.I,
 )
 DEDICATION = re.compile(r"\bCC0\b|creativecommons\.org/publicdomain/zero/", re.I)
+# These documents name the license of external assets that are not bundled. No other
+# file may carry a dedication.
+EXTERNAL_ASSET_DOCS = {"README.md", "README.ja.md", "README.zh-CN.md",
+                       "docs/guide.md", "docs/guide.ja.md", "docs/guide.zh-CN.md"}
 FORBIDDEN = re.compile(r"\b(?:blender|engine/third_party)/|\b(?:import|from)\s+bpy\b|\bbpy\.", re.I)
 
 # Dependency licenses in order of preference. Anything else needs review.
@@ -90,7 +98,8 @@ def check_markers(name, text):
     normalized = re.sub(r"[\\/]+", "/", text)
     require(not LOCAL_PATH.search(normalized), f"{name}: local home path")
     require(not FORBIDDEN.search(normalized), f"{name}: prohibited source")
-    require(not DEDICATION.search(text), f"{name}: no approved public-domain dedication")
+    require(name in EXTERNAL_ASSET_DOCS or not DEDICATION.search(text),
+            f"{name}: no approved public-domain dedication")
     # A mention in documentation isn't a license header.
     if name.endswith(".md"):
         text = "\n".join(line for line in text.splitlines() if "spdx-license-identifier" in line.lower())
@@ -123,7 +132,7 @@ def checkout_files(root):
             yield name, path
 
 
-def check_tree(root, inventory):
+def check_tree(root, inventory, port):
     remaining = set(inventory)
     for name, path in checkout_files(root):
         check_markers("file name", name)
@@ -137,11 +146,16 @@ def check_tree(root, inventory):
                 f"{name}: prohibited archive or binary")
         require(path.stat().st_size <= 16 * 1024 * 1024, f"{name}: too large for source review")
         data = path.read_bytes()
+        if name in port["assets"]:  # Binary data of a port, pinned by hash.
+            require(hashlib.sha256(data).hexdigest() == port["assets"][name],
+                    f"{name}: asset hash mismatch")
+            continue
         if name in inventory:
             require(suffix in ASSET_TYPES, f"{name}: unsupported asset type")
             remaining.remove(name)
             require(hashlib.sha256(data).hexdigest() == inventory[name], f"{name}: asset hash mismatch")
-        elif name not in LICENSES.values() and name != REGISTER and path.name != ".gitignore":
+        elif (name not in LICENSES.values() and name not in port["files"] and name != REGISTER
+              and path.name != ".gitignore"):
             require(suffix in SOURCE_TYPES, f"{name}: unregistered file")
         if suffix == ".jpg":
             require(data.startswith(b"\xff\xd8\xff"), f"{name}: invalid JPEG signature")
@@ -174,7 +188,17 @@ def validate(root):
         require(any(name.startswith(prefix) and history.strip()
                     for prefix, history in inventory["history"].items()),
                 f"{name}: missing inventory history")
-    check_tree(root, inventory["files"])
+    nat = sources["NAT"]
+    listed = [*nat["files"], *nat["assets"]]
+    present = {name for name, _ in checkout_files(root) if name.startswith(NAT_PATHS)}
+    require(len(listed) == len(set(listed)) and set(listed) == present,
+            "NAT: ported files differ from the register")
+    check_tree(root, inventory["files"], nat)
+    for name in nat["files"]:
+        require(nat["copyright"] in (root / name).read_text(encoding="utf-8"),
+                f"{name}: missing NatuPy copyright")
+    require(re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+", nat["url"])
+            and re.fullmatch("[0-9a-f]{40}", nat["commit"]), "NAT: invalid upstream reference")
     require((root / DEPENDENCIES).is_file(), f"{DEPENDENCIES}: missing, run --generate-deps")
     for key, source in sources.items():
         require(source["name"].strip(), f"{key}: missing name")
@@ -194,11 +218,11 @@ def validate(root):
         else:
             require(source["kind"] == "inspiration" and "selected" not in source,
                     f"{key}: reference only")
-            require(source["spdx"] == ("MIT OR Apache-2.0" if key == "PHY" else "MIT"),
-                    f"{key}: unexpected upstream license")
+            spdx, license_name = REFERENCES[key]
+            require(source["spdx"] == spdx, f"{key}: unexpected upstream license")
             require(re.fullmatch(r"https://github\.com/[\w.-]+/[\w.-]+", source["url"])
                     and re.fullmatch("[0-9a-f]{40}", source["commit"])
-                    and source["license"] == ("engine/LICENSE-MIT" if key == "PHY" else "LICENSE"),
+                    and source["license"] == license_name,
                     f"{key}: invalid upstream reference")
     arm = sources["ARM"]
     require(arm["source"] == "src/math/portable.rs"
@@ -208,7 +232,7 @@ def validate(root):
 
 
 def render(sources):
-    project, arm = sources["SYM"], sources["ARM"]
+    project, arm, nat = sources["SYM"], sources["ARM"], sources["NAT"]
     lines = [
         "# Third-party notices and credits",
         "",
@@ -222,6 +246,17 @@ def render(sources):
         f'{arm["copyright"]} · [MIT license]({arm["license"]})',
         "",
         f'[{arm["source"]}]({arm["source"]}) — {arm["description"]}',
+        "",
+        f'## NAT — {nat["name"]}',
+        "",
+        f'{nat["copyright"]} · [MIT license]({nat["license"]})',
+        "",
+        f'Ported from [the upstream project]({nat["url"]}/blob/{nat["commit"]}/README.md) at commit',
+        f'`{nat["commit"]}`.',
+        "",
+        nat["description"],
+        "",
+        *(f"- [{name}]({name})" for name in sorted([*nat["files"], *nat["assets"]])),
         "",
         "## Design references",
         "",
@@ -238,7 +273,7 @@ def render(sources):
             f'[{ref["name"]}]({base}/README.md)',
             "",
             f'{ref["copyright"]} · {ref["scope"]} under {ref["spdx"]} '
-            f'([upstream license]({base}/LICENSE))',
+            f'([upstream license]({base}/{ref["license"]}))',
             "",
             ref["description"],
         ])
