@@ -2,7 +2,7 @@
 
 [English](gpu-verification.md) · [日本語](gpu-verification.ja.md) · **简体中文**
 
-本指南介绍如何为 `symplect3d` 的无 CUDA、厂商中立 GPU 计算功能（`--features wgpu`）配置并运行本地 macOS（Metal）开发环境以及 Google Colab（无头 Vulkan / NVIDIA GPU）验证流程。
+本指南介绍如何为 `symplect3d` 的无 CUDA、厂商中立 GPU 计算与预览渲染功能（`--features wgpu`）配置并运行本地 macOS（Metal）开发环境以及 Google Colab（无头 Vulkan / NVIDIA GPU）验证流程。
 
 ## CPU 基准真值（Ground Truth）与 GPU 加速器的 QA 分离
 
@@ -10,13 +10,9 @@
 
 | 角色 | 构建 / 后端 | 保证与范围 |
 | --- | --- | --- |
-| **CPU Ground Truth** | 默认构建（`CpuRayonBackend`, `math::portable`） | 无需 CUDA，也无需图形驱动。跨线程数与跨平台逐位一致。负责渲染（Beauty/Clay 一致性：`pass: true`、`geometry_parity_mismatch_px == 0`、`clay_max_chroma_diff == 0`）、音频与发布门禁的权威基线。 |
-| **GPU 加速器** | `--features wgpu`（`src/gpu.rs`，基于 Metal / Vulkan / DX12 / GLES 的 WGSL） | 通过 `gpu::NATIVE`（带可疑结果检测与精确重试的原生 `f32`）或 `gpu::EXACT`（纯 `u32` 整数模拟 IEEE 754）保证输出与 CPU 逐位一致。 |
-
-### 当前 `main`（v0.4.0）与即将到来的 v0.5.0
-
-- **当前 `main`（v0.4.0）已验证可用的命令**：`symplect3d info`、`symplect3d info --json`、`tests/gpu.rs`（13 项依赖真实驱动的集成测试）、`src/gpu.rs` 单元测试（`gpu::tests`）以及 `examples/gpu_particles.rs`。
-- **待集成的 v0.5.0 功能**：即将推出的 `--gpu` CLI 渲染参数 **尚未合入 `main`**（等待与 v0.5.0 `wgpu` 分支集成）。在当前 `main` 上，`symplect3d render` 始终运行在 CPU 上。
+| **CPU Ground Truth** | 默认构建（`CpuRayonBackend`, `math::portable`, `--proof` / `symplect3d verify`） | 无需 CUDA，也无需图形驱动。跨线程数与跨平台逐位一致。负责最终渲染（Beauty/Clay 一致性：`pass: true`、`geometry_parity_mismatch_px == 0`、`clay_max_chroma_diff == 0`）、音频、渲染证明与发布门禁的权威基线。 |
+| **GPU 逐位一致计算** | `--features wgpu`（`src/gpu.rs`、`tests/gpu.rs`、`examples/gpu_particles.rs`） | 通过 `gpu::NATIVE`（带可疑结果检测与精确重试的原生 `f32`）或 `gpu::EXACT`（纯 `u32` 整数模拟 IEEE 754）在 Metal / Vulkan / DX12 / GLES 上保证输出与 CPU 逐位一致。 |
+| **GPU 预览渲染** | `--features wgpu`（`render --gpu`、`parity`、`tests/gpu_render.rs`） | 无需窗口即可在硬件 GPU 上渲染两个内置场景（`sunset_pole_clouds`、`snow_shore_macro`），最高 4,096 spp。由 `symplect3d parity` 对照 CPU 基线检验（`PSNR >= 50 dB`、`SSIM >= 0.99`、差值超过 2 个码值的像素 `<= 0.1%`、表面/深度不一致 `<= 0.1%`）。GPU 输出字节可能与 CPU 不同，因此 `--gpu` 不能与 `--proof` 同时使用。 |
 
 ## 1. 跨平台环境诊断（`scripts/check_gpu_env.py`）
 
@@ -31,8 +27,8 @@ python3 scripts/check_gpu_env.py --json --require-hardware
 
 - **macOS**：调用 `system_profiler SPDisplaysDataType`（优先 JSON，失败时回退文本）检测 Apple Silicon / Metal 支持，并按需检查 `vulkaninfo`。
 - **Linux**：检查 `nvidia-smi`、`vulkaninfo --summary` 以及可见的 Vulkan ICD 清单（`/usr/share/vulkan/icd.d`、`/etc/vulkan/icd.d`、`VK_DRIVER_FILES`、`VK_ICD_FILENAMES`）。
-- **Windows**：通过 PowerShell `Get-CimInstance Win32_VideoController` 查询显卡，并在不可用时优雅回退到 `dxdiag`（工具缺失不会硬失败）。
-- **软件回退告警**：若仅检测到软件光栅化器（`llvmpipe`、`lavapipe`、`SwiftShader`、`Microsoft Basic Render Driver` / `WARP`），或 `nvidia-smi` 检测到 NVIDIA 硬件但 `vulkaninfo` 回退到 CPU 模拟，会给出明确告警（配合 `--require-hardware` 返回退出码 1）。
+- **Windows**：通过 PowerShell `Get-CimInstance Win32_VideoController`（UTF-8 输出，同时检查语言无关的 `PNPDeviceID`、`InfFilename`、`VideoProcessor` 与本地化名称）查询显卡，并在不可用时优雅回退到 `dxdiag`。
+- **软件回退告警**：若仅检测到软件/虚拟适配器（`llvmpipe`、`lavapipe`、`SwiftShader`、基本/虚拟显示适配器），或 `nvidia-smi` 检测到 NVIDIA 硬件但 `vulkaninfo` 回退到 CPU 模拟，会给出明确告警（配合 `--require-hardware` 返回退出码 1）。
 
 也可以直接查询已编译好的二进制文件：
 
@@ -42,7 +38,7 @@ python3 scripts/check_gpu_env.py --binary target/release/symplect3d
 
 ## 2. macOS（Apple Silicon / Metal）本地开发
 
-Apple Silicon Mac 无需额外驱动即可直接通过 Metal 运行 `wgpu` 计算内核：
+Apple Silicon Mac 无需额外驱动即可直接通过 Metal 运行 `wgpu` 计算内核与预览渲染器：
 
 ```bash
 # 1. 确认检测到硬件 Metal GPU
@@ -51,15 +47,23 @@ python3 scripts/check_gpu_env.py --require-hardware
 # 2. 确认 symplect3d 识别到硬件 Metal 适配器
 cargo run --release --locked --features wgpu -- info
 
-# 3. 运行 13 项 GPU 逐位一致集成测试与 3 项单元测试
-SYMPLECT3D_REQUIRE_GPU=1 WGPU_BACKEND=metal cargo test --locked --features wgpu --test gpu
+# 3. 运行 GPU 计算集成测试 (13 项)、GPU 渲染集成测试 (6 项) 与单元测试 (4 项)
+SYMPLECT3D_REQUIRE_GPU=1 WGPU_BACKEND=metal cargo test --locked --features wgpu --test gpu --test gpu_render
 cargo test --locked --features wgpu --lib gpu::tests
 
-# 4. 运行 CPU 与 GPU 粒子逐位核对及耗时测量
+# 4. 运行 CPU 与 GPU 渲染速度、画质及命中一致性（parity）对比
+WGPU_BACKEND=metal cargo run --release --locked --features wgpu -- parity --json out/parity.json
+
+# 5. 运行无头 GPU 预览渲染并输出 QA 报告
+WGPU_BACKEND=metal cargo run --release --locked --features wgpu -- render --gpu \
+  --scene shore --pass both --width 1920 --height 1080 --samples 4 \
+  --out out/preview --qa-json out/preview/qa.json
+
+# 6. 运行 CPU 与 GPU 粒子逐位核对及耗时测量
 WGPU_BACKEND=metal cargo run --release --locked --features wgpu --example gpu_particles -- 100000 30
 ```
 
-Apple Silicon 的 Metal 驱动会对普通 WGSL `f32` 表达式执行融合乘加（FMA）与重排；`tests/gpu.rs` 和 `examples/gpu_particles.rs` 验证 `gpu::NATIVE` 与 `gpu::EXACT` 仍能与 CPU 逐位一致（例如 `20000 20` 在 CPU、原生 `f32` 与仅整数运算路径上均产生状态哈希 `bc81b0a03c94d436`）。
+Apple Silicon 的 Metal 驱动会对普通 WGSL `f32` 表达式执行融合乘加（FMA）与重排；`tests/gpu.rs` 和 `examples/gpu_particles.rs` 验证 `gpu::NATIVE` 与 `gpu::EXACT` 仍能与 CPU 逐位一致（例如 `20000 20` 在 CPU、原生 `f32` 与仅整数运算路径上均产生状态哈希 `bc81b0a03c94d436`）。对于预览渲染，`symplect3d parity` 验证两个场景满足 PSNR / SSIM / 命中阈值，同时保留 CPU 渲染作为逐位参考基线。
 
 ## 3. Google Colab（无头 Vulkan）NVIDIA GPU 验证
 
@@ -69,15 +73,16 @@ Apple Silicon 的 Metal 驱动会对普通 WGSL `f32` 表达式执行融合乘�
 
 1. **Cell 1 — GPU、系统与驱动检查**：运行 `nvidia-smi`，记录 GPU 型号、驱动版本、显存与系统信息，并提示节省算力单元（CU）的做法（优先用 T4 或 L4 验证，确认通过后再按需切换到 A100/G4）。
 2. **Cell 2 — 无头 Vulkan 加载器配置**：安装 `libvulkan1` 与 `vulkan-tools`，妥善处理 Ubuntu 与 NVIDIA 570/580+ 常见的 Vulkan 加载器/ICD 不匹配问题（通过 `VK_DRIVER_FILES` / `VK_ICD_FILENAMES` 锁定 `nvidia_icd.json`，或在必要时生成指向实际 `libGLX_nvidia.so.0` 的 ICD 文件），并 **明确断言 `vulkaninfo --summary` 识别到真实 NVIDIA 硬件 Vulkan 设备**（显式拒绝 `llvmpipe`、`lavapipe`、`SwiftShader` 软件回退）。
-3. **Cell 3 — 安装 Rust、克隆仓库、构建与验证**：安装 Rust `stable`，按可配置的 `GIT_REF`（`main` 或后续 v0.5.0 GPU 分支）克隆 `tuzuminami/symplect3d`，使用 `--release --locked --features wgpu` 构建，验证 `symplect3d info`，执行 `SYMPLECT3D_REQUIRE_GPU=1 WGPU_BACKEND=vulkan cargo test --locked --features wgpu`（默认运行 `tests/gpu.rs` + `gpu::tests` 以节省 CU，可切换为全量套件），运行 `examples/gpu_particles.rs`，并自动检测该分支是否已包含 v0.5.0 `--gpu` CLI 参数。
-4. **Cell 4 — 生成结构化报告并可选保存到 Google Drive**：生成 `/content/symplect3d_gpu_report.json` 与 `/content/symplect3d_gpu_report.md`，提供一键复制到 Google Drive 或下载到本地的选项，防止 `/content` 重置导致结果丢失。
+3. **Cell 3 — 安装 Rust、克隆仓库、构建与验证**：安装 Rust `stable`，按可配置的 `GIT_REF`（默认 `main`）克隆 `tuzuminami/symplect3d`，使用 `--release --locked --features wgpu` 构建，验证 `symplect3d info`，执行 `SYMPLECT3D_REQUIRE_GPU=1 WGPU_BACKEND=vulkan cargo test --locked --features wgpu`（默认运行 `tests/gpu.rs`、`tests/gpu_render.rs` 与 `gpu::tests` 以节省 CU，可切换为全量套件），运行 `symplect3d parity --json`、两个内置场景的 `symplect3d render --gpu --qa-json` 冒烟检查以及 `examples/gpu_particles.rs`。
+4. **Cell 4 — 生成结构化报告并可选保存到 Google Drive**：生成包含 `parity` 与 `render --gpu` QA 表格的 `/content/symplect3d_gpu_report.json` 与 `/content/symplect3d_gpu_report.md`，提供一键复制到 Google Drive（含 `parity.json`）或下载到本地的选项，防止 `/content` 重置导致结果丢失。
 5. **Cell 5 — 断开运行时提醒**：提示用户在保存报告后立即断开运行时（**代码执行程序 → 断开连接并删除运行时**，或勾选 `DISCONNECT_RUNTIME_NOW = True`），避免空闲消耗 CU。
 
 ### 无 GPU Linux 主机上的软件回退测试
 
-在无 GPU 的 Linux 环境下如需验证内核逻辑，可安装 `mesa-vulkan-drivers`（lavapipe）并在 `gpu_particles` 中显式传入 `any`：
+在无 GPU 的 Linux 环境下如需验证逻辑，可安装 `mesa-vulkan-drivers`（lavapipe），并在 `parity` / `render --gpu` 中显式传入 `--gpu-allow-software`，或在 `gpu_particles` 中传入 `any`：
 
 ```bash
+WGPU_BACKEND=vulkan cargo run --release --locked --features wgpu -- parity --gpu-allow-software --width 640 --height 360 --samples 1 --runs 1
 WGPU_BACKEND=vulkan LP_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
   cargo run --release --locked --features wgpu --example gpu_particles -- 20000 20 any
 ```
@@ -89,5 +94,5 @@ WGPU_BACKEND=vulkan LP_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
 请遵循 [AGENTS.md](../AGENTS.md) 与 [CONTRIBUTING.md](../CONTRIBUTING.md)：
 
 - 明确区分实测数据、估算值与尚未验证的环境。
-- 记录精确的提交 SHA、Rust 版本、系统与驱动版本、适配器名称、后端（`metal` / `vulkan` / `dx12`）、运行命令及逐位一致的状态哈希。
+- 记录精确的提交 SHA、Rust 版本、系统与驱动版本、适配器名称、后端（`metal` / `vulkan` / `dx12`）、运行命令、`parity` 指标及逐位一致的状态哈希。
 - 将生成的证据保存在被 Git 忽略的 `out/` 目录中，分享前确认不含本机主目录路径。
