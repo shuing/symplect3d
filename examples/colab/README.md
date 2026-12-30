@@ -10,6 +10,7 @@ This guide is for people who have never used Google Colab. It takes you from ope
 
 - Google Colab runs the notebook on a Google server, in your browser. You install nothing on your computer. You need a Google account.
 - The notebook uses an NVIDIA GPU through headless Vulkan (Vulkan without a display). It does not use CUDA.
+- Cell 3 runs `cargo test` with `--test-threads=1` because headless NVIDIA 580+ `libEGL_nvidia.so.0` can segfault (`SIGSEGV`) when multiple test threads create Vulkan instances/devices concurrently.
 - Start with a T4 GPU. It is the usual choice on the free tier and uses fewer Compute Units (the credits of paid Colab plans) than the larger GPUs. Free GPUs are not always available.
 - On a T4 runtime with 2 vCPUs, a full run (Rust installation, release build with `--features wgpu`, tests and `parity`) can take about 15–25 minutes. This is an estimate that has not been measured yet; the time depends on the runtime you get.
 
