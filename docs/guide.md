@@ -45,7 +45,7 @@ Rust and Cargo **1.85+** (Edition 2021) build the library and CLI. Optional tool
 
 ### Measured on macOS · 2026-12-30 JST
 
-All numbers in this chapter come from the code of v0.4.0 on one Mac, except the smoke-render timings, which were measured for v0.3.0 and v0.2.0. The load average was about 4 when the audio was timed.
+All numbers in this chapter come from the code of v0.4.0 on one Mac, except the smoke-render timings, which were measured for v0.3.0 and v0.2.0, and the test counts, which include the unreleased changes and were measured with Rust `1.99.1` and `1.85.1`. The load average was about 4 when the audio was timed.
 
 | Item | Measured on this Mac |
 | --- | --- |
@@ -53,11 +53,11 @@ All numbers in this chapter come from the code of v0.4.0 on one Mac, except the 
 | CPU / GPU / RAM | Apple M3 Pro · 5 performance + 6 efficiency cores · 14-core GPU · 18 GB RAM |
 | Rust / Cargo | `1.101.0` · Clippy and the tests also pass on `1.85.1` |
 | Python / OpenCV / NumPy | `Python 3.10.13` / `OpenCV 5.1.0` / `NumPy 2.2.6` |
-| `cargo test --locked` | **954 passed, 0 failed**, 11 ignored · 322 library + 26 command line + 540 integration + 7 examples + 59 documentation · 0 compiler warnings |
-| `cargo test --locked --features adult-motion` | **961 passed, 0 failed**, 11 ignored |
-| `SYMPLECT3D_REQUIRE_GPU=1 cargo test --locked --features wgpu` | **972 passed, 0 failed**, 11 ignored · includes the 13 tests of `tests/gpu.rs` on the Apple M3 Pro through Metal |
+| `cargo test --locked` | **1005 passed, 0 failed**, 11 ignored · 335 library + 26 command line + 572 integration + 7 examples + 65 documentation · 0 compiler warnings |
+| `cargo test --locked --features adult-motion` | **1012 passed, 0 failed**, 11 ignored |
+| `SYMPLECT3D_REQUIRE_GPU=1 cargo test --locked --features wgpu` | **1045 passed, 0 failed**, 11 ignored · includes the 13 tests of `tests/gpu.rs` and the 6 of `tests/gpu_render.rs` on the Apple M3 Pro through Metal |
 | `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` · Clippy also with `--features wgpu`, `--features adult-motion` and `--all-features`; rustdoc also with `--features wgpu` and `--all-features` |
-| `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_release_check.py scripts/test_pgo.py scripts/test_farm.py scripts/test_review_sheet.py scripts/test_provenance.py scripts/test_compare_artifacts.py` | **228 passed, 0 failed** |
+| `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_release_check.py scripts/test_pgo.py scripts/test_farm.py scripts/test_review_sheet.py scripts/test_provenance.py scripts/test_compare_artifacts.py scripts/test_check_gpu_env.py` | **242 passed, 0 failed** |
 | `python3 scripts/check_provenance.py --check` | **PASS** · also `--check-deps` |
 | Wind audio · `sunset_pole_clouds` · 3.00 s | `9.7 ms` (median of 9 runs) · 48 kHz / 24-bit / stereo PCM WAV · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
 | Wind audio · `snow_shore_macro` · 3.00 s | `7.9 ms` (median of 9 runs) · RMS `-17.27 dBFS` · Peak `-3.00 dBFS` |
@@ -539,6 +539,13 @@ The audio command reproduces the wind sample above. The optional video example r
   --profile balanced --duration 3.0 --out ./out/pole_wind_balanced.wav
 ```
 
+Two profiles are places of their own, heard from close by and without a scene: wet snow that lands on leaves, and gentle waves on a rocky shore.
+
+```bash
+./target/release/symplect3d audio --profile asmr-snow --duration 30 --out ./out/snow.wav
+./target/release/symplect3d audio --profile asmr-surf --duration 30 --out ./out/surf.wav
+```
+
 ```bash
 RAYON_NUM_THREADS=2 ./target/release/symplect3d render \
   --scene pole --pass beauty --width 320 --height 180 \
@@ -557,7 +564,8 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 | --- | --- | --- |
 | `info` | `--json` | Version, backend, worker count, CUDA status and, with the feature `wgpu`, GPU adapters. The JSON adds the build, CPU and memory |
 | `list-scenes` | — | Scene names and descriptions |
-| `render` | `--scene`, `--pass`, `--width`, `--height`, `--region`, `--frame`, `--frames`, `--fps`, `--samples`, `--shutter`, `--out`, `--qa-json`, `--motion`, `--motion-background`, `--motion-backward`, `--motion-masks`, `--threads`, `--progress`, `--gpu`, `--gpu-allow-software` | PNG frames, optional reports and motion |
+| `render` | `--scene`, `--pass`, `--width`, `--height`, `--region`, `--frame`, `--frames`, `--fps`, `--samples`, `--shutter`, `--out`, `--qa-json`, `--motion`, `--motion-background`, `--motion-backward`, `--motion-masks`, `--threads`, `--progress`, `--proof`, `--gpu`, `--gpu-allow-software` | PNG frames, optional reports, motion and proof |
+| `verify` | `<proof.json>`, `--threads`, `--max-work` | One line per file and whether it matches its proof bit for bit |
 | `audio` | `--scene`, `--duration`, `--profile`, `--out` | 48 kHz / 24-bit / stereo WAV |
 | `benchmark` | `--width`, `--height`, `--runs`, `--threads`, `--estimate`, `--json` | Render times on this computer and an estimate for a planned frame |
 | `autotune` | `--width`, `--height`, `--runs`, `--json` | A recommended number of threads; no setting is changed |
@@ -567,13 +575,16 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 - Dimensions, frame count, fps and samples must be positive integers. Limits are 32,768 per side, 67,108,864 pixels per frame and 16,777,216 samples per pixel. Frame indices start at 0 and must fit `u32`.
 - `--region X,Y,W,H` renders only that part of the frame. Its pixels have the bits that they have in the whole frame, and the report and `geometry_hash` describe the region.
 - `--shutter` takes degrees that divide 360, such as 180 for half a frame. Every sample of a pixel then sees its own moment. With 1 sample there is no blur. A moving shape appears as up to as many sharp copies as there are samples, the camera stands still, and all moments are prepared at once.
-- `--gpu` draws on the GPU and needs the feature `wgpu`. It works with every `--pass`, `--region`, `--shutter` and `--qa-json`, with up to 4,096 samples. Motion files still come from the CPU. Without the feature, `--gpu` and `parity` exit with `2` and name the build command.
+- `--gpu` draws on the GPU and needs the feature `wgpu`. It works with every `--pass`, `--region`, `--shutter` and `--qa-json`, with up to 4,096 samples. Motion files still come from the CPU. Without the feature, `--gpu` and `parity` exit with `2` and name the build command. It cannot be combined with `--proof`, which also exits with `2`: a proof records the bytes of the CPU.
 - `--motion <path.flo>` writes the motion of each pixel to the next frame as a Middlebury `.flo` file, with `_mask.png` (0 unknown, 64 outside, 128 hidden, 255 visible) and `_ids.png` (surface IDs). With several frames, each name gains its frame number. Water and sky have no motion unless `--motion-background` is given.
 - Three options add to `--motion` and leave its files as they are, except that `--motion-background` fills in pixels that were unknown. `--motion-background` gives motion to the sky, the clouds and the water. It is an approximation: a cloud moves as one point at its mean depth, and water drifts with its ripples while the waves lift it. `--motion-backward` adds `_back.flo` and `_back_mask.png`, the motion to the previous frame, all unknown for frame 0. `--motion-masks` adds `_validity.png`, and with the backward motion `_back_validity.png`: 255 safe to warp, 192 at an edge of an object in either frame, 128 occluded, 64 outside, 0 unknown. To compare a warped picture, keep only the pixels with 255.
-- `--profile` is `legacy` (default), the sound of v0.3.0, or `balanced`. The legacy sound has most of its energy below 200 Hz, which small speakers cannot play. `balanced` rolls the rumble off and adds a rush and a hiss that follow the gusts and the waves. In 30 s clips, the share of the energy below 200 Hz falls from 81% to 31% for the wind and from 88% to 16% for the surf.
+- `--profile` is `legacy` (default), the sound of v0.3.0, or `balanced`. The legacy sound has most of its energy below 200 Hz, which small speakers cannot play. `balanced` rolls the rumble off and adds a rush and a hiss that follow the gusts and the waves. In 30 s clips, the share of the energy below 200 Hz falls from 81% to 31% for the wind and from 88% to 16% for the surf. `asmr-snow` and `asmr-surf` are close, quiet places that take no `--scene`. They keep the share below 200 Hz under 0.3%. They are models and not recordings.
 - `--duration` must be positive and finite, round to at least one stereo sample frame and fit a 32-bit RIFF file. Use `--help` for defaults or `--version` for the release number.
 - `--threads` sets the worker threads of `render`; the files do not depend on it. `--progress` prints one line of JSON on stderr after each frame. Every command accepts `--errors json` after its name, which prints an error as one line of JSON on stderr with a stable code.
-- Exit codes are `0` for success, `1` for a rendering, QA or I/O failure and `2` for invalid arguments. Closing stdout early, for example with `| head`, does not stop a render.
+- `render --proof` (or `--proof <path.json>`) writes a proof after the last frame, by default `<out>/proof.json`: a schema version, the version and git commit of the build, the settings, the number of threads, the QA of each frame and the size and SHA-256 of every output. All outputs must be in the directory of the proof or below it, with at most 10,000 frames, or the run stops with exit code `2` before writing. Paths in the proof are relative, so the directory can be moved or shared. The names of the directories between the proof and the outputs are part of those paths, so keep the proof beside the outputs, or check these names before you share it. The renderer takes no seed, so `rng.user_seed` is null. `data_origin` of a file is `computed`, or `computed_approximate` for the motion files that `--motion-background` fills in. The `data_origin` of the whole proof is `computed_approximate` if that of any file is.
+- `verify <proof.json>` renders the recorded settings again in a temporary directory, with the recorded number of threads unless `--threads` is given, so it takes about as long as the render. It prints `ok` or `FAIL` for each file and exits with `0` only if the files beside the proof, the new render and the proof agree bit for bit. A path that leaves the directory of the proof or passes through a symbolic link fails before anything is rendered, and so does a file that differs from its entry in the proof. `verify` also renders nothing for a proof that asks for more than 2^34 pixel samples (pixels of the region, times samples, times frames), which is about 500 frames of 1920×1080 at 16 samples, unless `--max-work` allows that many, and exits with `2`. With `--shutter`, every sample also prepares a frame of the scene and holds it in memory until the picture is done. So each sample counts 256 pixels more, and the total is at least 2^18 times the samples per pixel, which limits them to 65,536 by default. The temporary directory holds one frame at a time. If the run is interrupted, a `symplect3d-verify-*` directory stays behind in the temporary directory of the system. `--errors json` reports `verify_failed` or `invalid_proof`.
+- A proof is not signed: it shows that these settings give these files with the build that verifies them, not who made them. A setting that changes no output, such as `--shutter` with one sample, can be altered and the files still match. Of the build, only the version and git commit are compared, and a difference only prints a note. PNG bytes depend on the versions in `Cargo.lock`, so another release may not verify an old proof. Audio and library renders have no proof. Changing the line endings of `proof.json` breaks its seal.
+- Exit codes are `0` for success, `1` for a rendering, QA, verification or I/O failure and `2` for invalid arguments. Closing stdout early, for example with `| head`, does not stop a render.
 - PNGs, reports and WAVs appear under their names only when they are complete. A failed or interrupted run leaves no partial file and keeps any previous one. If a finished file cannot be renamed into place, the run fails and the error names the hidden `.symplect3d-*.tmp` file with the new contents. A killed process can also leave such a file. Delete it once no run is using the directory, and do not use such a name for an output. `render` stops if two of its outputs are the same file through symbolic links or, on Linux and macOS, hard links, or if it cannot check an output.
 - A replaced file keeps its permission bits, but not its access control list (ACL) or extended attributes. On Linux, a private file that an ACL shares with one user then becomes readable for its whole group. Set such limits as the default ACL of the directory instead, which new files inherit. Links, devices, files with several hard links, files whose owner or group differs from that of a new file, and files beside which no new file can be created, such as those in a read-only directory, are written in place without this protection.
 
@@ -1173,6 +1184,10 @@ To draw strands, pass `Strands::segments` to `sdf::CapsuleTree`. It finds the ne
 
 `refraction::ClearMedium` splits a ray at the surface of water or another clear medium, and `caustics::caustics` computes the pattern of light on the floor. `sea::Sea` builds waves of many lengths, and `heightmap::HeightMap` lets rays find such a surface up to the horizon. `medium::DensityGrid` and `medium::Medium` hold smoke, dust or cloud and march rays through it. `fluid::FluidGrid` moves air and the grains it carries in a box, and `rigid::RigidWorld` moves convex rigid bodies with contact, friction and bounce. Each of these states its limits in its own documentation.
 
+`snow::Snowfall` places the clustered flakes of wet snow at any time, without the frames before it, in `SnowLayer` boxes from near to far. `Snowfall::frame` returns a `SnowFrame` whose `hit` belongs in `Scene::trace_primary`. `Snowfall::cover` derives a `SnowCover` from the same flakes: `mask` blends snow over surfaces that face up, and `depth` belongs in the geometry that both passes share. `SnowSurface` shades a `Snowpack` with light from below its surface and with `Sparkle` glints, which keep the mean light at any distance. Flakes do not collide or notice obstacles, and lying snow does not melt or slide.
+
+For a clear cove, `ClearMedium::mediterranean_turquoise` and `mediterranean_emerald` add dissolved matter to pure water. The amounts are plausible and were not measured at a place. `material::limestone_material` is dry pale stone, and `Material::wetted` darkens and smooths any material for a wetness such as that of `shore::Whitewater::wetness`.
+
 `bvh::Bvh` finds the nearest box, triangle or placed copy along a ray, and `bvh::ray_triangle` leaves no gaps between neighboring triangles. `Cloth::refined_mesh` gives a finer mesh of a sheet for such drawing. `foam::FilmReflectance` gives the color of a soap film, and `foam::Lather` moves the bubbles of a lather on a wall. `motion::try_render_motion` computes the motion of each pixel to the next frame from `Scene::position_at`.
 
 `film::Film` covers a flat patch with a thin layer of one `film::Liquid` on a grid of square cells. The presets `WATER`, `SALIVA`, `MUCUS` and `SHAMPOO` hold representative SI values, and `Liquid::simple` builds a liquid whose viscosity does not depend on shear. The patch has its own frame with X to the right, Y up along the surface and Z out of it, so the direction of gravity makes it a wall, a floor or a ceiling. `Film::set_relief` adds gentle bumps, `Film::pour` adds liquid at once, and the closure of `Film::step_with` returns the thickness that lands per second. Edges are walls unless `Drains` opens them. The solver averages velocity over the depth and includes gravity, surface tension, inertia and the drag of the wall. Tests match the falling film of Nusselt and Ellis within 0.1%, the draining wall of Jeffreys within 1%, the front of a sheet on a dry wall after Huppert within 3% and the levelling of ripples within 1%. It chooses its own substeps and conserves volume up to rounding. With surface tension their number grows with the square of the cells per meter and with the root of the greatest thickness, so use cells of 1 mm or more for thick liquids. Only exactly rounded operations are used, so the thread count cannot change a bit. A failed step leaves the state unchanged. In `film` the liquid wets everything, so it does not bead. Drops that fall and threads between two surfaces are modeled separately by `drip::Drip`.
@@ -1232,11 +1247,12 @@ Rows use columns. Read a row to see what a module depends on. The figure shows t
 | `src/shishi_odoshi.rs` | `Tube` shapes and the solver `ShishiOdoshi` for a bamboo tube that fills, tips, empties and knocks on a stone, with water balance, hinge dynamics, impacts and resonances |
 | `src/film.rs` | `Liquid` presets and the solver `Film` for thin layers that run, drain and level on walls, floors and ceilings |
 | `src/subsurface.rs` | `Skin` pigments, the layered diffusion solver `Subsurface` and shading of translucent bodies |
+| `src/snow.rs` | `Snowfall` of clustered wet flakes, `SnowCover` on surfaces that face up, and `SnowSurface` with light inside the snow and glints |
 | `src/gpu.rs` | Feature `wgpu`: `Gpu` device selection with a bit check, `Kernel` launches, batched noise and particle steps |
 | `src/gpu/render.rs` | Feature `wgpu`: `Gpu::render`, which draws the built-in scenes for previews |
 | `src/gpu/*.wgsl` | Exact arithmetic on `u32` or native `f32`, noise, the particle step, the frame around every kernel, and the shaders of the built-in scenes |
 | `src/heightmap.rs` | `HeightMap`, ray intersection with a surface given as a height over the ground |
-| `src/refraction.rs` | `ClearMedium`: refraction, Fresnel reflection and absorption in water and other clear media |
+| `src/refraction.rs` | `ClearMedium`: refraction, Fresnel reflection and absorption in water and other clear media, with presets for clear sea water |
 | `src/caustics.rs` | Light gathered on a floor below a wavy surface |
 | `src/sea.rs` | `Sea` waves of many lengths, built with an FFT |
 | `src/shore.rs` | `Whitewater`, bounded tracers of bubbles, foam and spray where water hits rock, and the wetness of the rock |
@@ -1248,10 +1264,11 @@ Rows use columns. Read a row to see what a module depends on. The figure shows t
 | `src/bvh.rs` | `Bvh` over boxes and the watertight `ray_triangle` |
 | `src/foam.rs` | `FilmReflectance` for liquid films and `Lather`, bubbles on a wall |
 | `src/motion.rs` | Exact motion of each pixel to the next frame, with visibility and surface IDs |
-| `src/material.rs` | PBR shading, procedural weathering (concrete, steel/rust, snow, wet sand), `LightingRig`, aerial perspective |
+| `src/material.rs` | PBR shading, procedural weathering (concrete, steel/rust, snow, wet sand, limestone), wetting of any material, `LightingRig`, aerial perspective |
 | `src/color.rs` | Linear Rec.709 → sRGB pipeline, AgX-inspired filmic tonemap, 0-chroma Clay quantizer, triangular dither |
 | `src/render.rs` | Lockstep `try_render_dual` / `render_dual`, `TimelineSchedule` (1-frame Beauty⇔Clay hard cuts), PNG & split output |
 | `src/audio.rs` | 48 kHz 24-bit stereo procedural natural ASMR synthesizer, impact sounds (`ring`) & WAV writer |
+| `src/audio/asmr.rs` | `synthesize_asmr`: close ambiences of falling snow and of a rocky shore |
 | `src/qa.rs` | Rust-native parity/chroma/luminance verifier & JSON report exporter |
 | `src/qa/parity.rs` | `ParityReport`: PSNR, SSIM, largest difference, surfaces and depths of two renders of one frame |
 | `src/balloon.rs` | `Balloon`, a rubber membrane around water that keeps its volume, and bursting |
@@ -1361,6 +1378,7 @@ Where that page says "public-domain dedication", it means [CC0 1.0 Universal](ht
 - **v0.2.0** adds curved light in clear water, seas, smoke and clouds, air flow, rigid bodies, motion blur, meshes of triangles and many placed copies, lather and the motion on the screen to the library, with examples for each.
 - **v0.3.0** adds water balloons, a slug, drops and threads, ropes, leaves in contact, a path tracer with environment maps, layered materials, adaptive sampling, denoising, HDR output, a command line that machines can read and rendering on several machines. It also changes how Beauty is lit ([CHANGELOG](../CHANGELOG.md)).
 - **v0.4.0** adds whitewater at rocks (spray, foam, bubbles and wet rock), layered cloth that a moving body does not cross, motion to the previous frame and of the background with validity masks, a balanced audio profile, saved collisions, an agent skill and, behind `adult-motion`, secondary motion for adult avatars. The default pictures and sounds have the bytes of v0.3.0.
+- **Unreleased:** falling and lying snow, clear sea water, wet stone and two close ambiences.
 - **Under way:** speedups that change no bit ([#1](https://github.com/tuzuminami/symplect3d/issues/1)).
 - **Considered later:** breaking waves solved as a fluid. These are intentions, without a date.
 

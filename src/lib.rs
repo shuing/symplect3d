@@ -26,7 +26,7 @@
 //! **3. Physics simulation**: things that move, independent of the built-in scenes.
 //! - [`field`], [`sea`], [`shore`], [`fluid`], [`film`], [`drip`], [`foam`]
 //! - [`cloth`] (including [`cloth::LayeredClothWorld`]), [`strand`], [`rope`], [`leaf`], [`foliage`]
-//! - [`rigid`], [`balloon`], [`slug`], [`shishi_odoshi`], [`gait`]
+//! - [`rigid`], [`balloon`], [`slug`], [`snow`], [`shishi_odoshi`], [`gait`]
 //! - `soft_tissue` (feature `adult-motion`, adult avatars only)
 //!
 //! **4. Built-in scenes and verification**
@@ -90,6 +90,7 @@ pub mod sea;
 pub mod shishi_odoshi;
 pub mod shore;
 pub mod slug;
+pub mod snow;
 #[cfg(feature = "adult-motion")]
 pub mod soft_tissue;
 pub mod strand;

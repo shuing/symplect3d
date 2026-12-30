@@ -285,6 +285,14 @@ class CheckGpuEnvTest(unittest.TestCase):
             any("$env:WGPU_BACKEND='dx12'" in cmd for cmd in hw_report["recommended_commands"]),
             hw_report["recommended_commands"],
         )
+        self.assertTrue(
+            any(" parity " in cmd for cmd in hw_report["recommended_commands"]),
+            hw_report["recommended_commands"],
+        )
+        self.assertTrue(
+            any(" render --gpu " in cmd for cmd in hw_report["recommended_commands"]),
+            hw_report["recommended_commands"],
+        )
 
         for adapter_name in (
             "Microsoft Basic Render Driver",
