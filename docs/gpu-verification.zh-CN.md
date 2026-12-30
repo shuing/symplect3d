@@ -74,7 +74,7 @@ Apple Silicon 的 Metal 驱动会对普通 WGSL `f32` 表达式执行融合乘�
 该笔记本同时支持 **免费 T4** 与 **付费 GPU 运行时（L4 / A100 / G4）**：
 
 1. **Cell 1 — GPU、系统与驱动检查**：运行 `nvidia-smi`，记录 GPU 型号、驱动版本、显存与系统信息，并提示节省算力单元（CU）的做法（优先用 T4 或 L4 验证，确认通过后再按需切换到 A100/G4）。
-2. **Cell 2 — 无头 Vulkan 加载器配置**：安装 `libvulkan1` 与 `vulkan-tools`，妥善处理 Ubuntu 与 NVIDIA 570/580+ 常见的 Vulkan 加载器/ICD 不匹配问题（通过 `VK_DRIVER_FILES` / `VK_ICD_FILENAMES` 锁定 `nvidia_icd.json`，或在必要时生成指向实际 `libGLX_nvidia.so.0` 的 ICD 文件），并 **明确断言 `vulkaninfo --summary` 识别到真实 NVIDIA 硬件 Vulkan 设备**（显式拒绝 `llvmpipe`、`lavapipe`、`SwiftShader` 软件回退）。
+2. **Cell 2 — 无头 Vulkan 加载器配置**：安装 `libvulkan1` 与 `vulkan-tools`，妥善处理 Ubuntu 与 NVIDIA 570/580+ 常见的 Vulkan 加载器/ICD 不匹配问题（通过 `VK_DRIVER_FILES` / `VK_ICD_FILENAMES` 锁定 `nvidia_icd.json`，或在无 X11 / `DISPLAY` 的无头 NVIDIA 580+ 运行时优先使用 `libEGL_nvidia.so.0`、其次回退 `libGLX_nvidia.so.0` 生成 ICD 文件），并 **明确断言 `vulkaninfo --summary` 识别到真实 NVIDIA 硬件 Vulkan 设备**（显式拒绝 `llvmpipe`、`lavapipe`、`SwiftShader` 软件回退）。
 3. **Cell 3 — 安装 Rust、克隆仓库、构建与验证**：安装 Rust `stable`，按可配置的 `GIT_REF`（默认 `main`）克隆 `tuzuminami/symplect3d`，使用 `--release --locked --features wgpu` 构建，验证 `symplect3d info`，执行 `SYMPLECT3D_REQUIRE_GPU=1 WGPU_BACKEND=vulkan cargo test --locked --features wgpu`（默认运行 `tests/gpu.rs`、`tests/gpu_render.rs` 与 `gpu::tests` 以节省 CU，可切换为全量套件），运行 `symplect3d parity --json`、两个内置场景的 `symplect3d render --gpu --qa-json` 冒烟检查以及 `examples/gpu_particles.rs`。
 4. **Cell 4 — 生成结构化报告并可选保存到 Google Drive**：生成包含 `parity` 与 `render --gpu` QA 表格的 `/content/symplect3d_gpu_report.json` 与 `/content/symplect3d_gpu_report.md`，提供一键复制到 Google Drive（含 `parity.json`）或下载到本地的选项，防止 `/content` 重置导致结果丢失。
 5. **Cell 5 — 断开运行时提醒**：提示用户在保存报告后立即断开运行时（**代码执行程序 → 断开连接并删除运行时**，或勾选 `DISCONNECT_RUNTIME_NOW = True`），避免空闲消耗 CU。
