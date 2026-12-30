@@ -69,6 +69,8 @@ cargo build --release --features adult-motion   # 次级运动
 
 `wgpu` 会加入 `wgpu` 和 `pollster` 两个 crate 及其依赖，运行时需要支持 Metal、Vulkan 或 DirectX 12 的 GPU。新增依赖库的宽松许可条款列在 [LICENSES/dependencies.txt](LICENSES/dependencies.txt) 中，其中包括 Apache-2.0、ISC、Unicode-3.0，以及一个 crate 采用的 CC0-1.0。详见 [GPU 验证指南](docs/gpu-verification.zh-CN.md)。
 
+**▶ 在浏览器中用 NVIDIA GPU 试用：**[Google Colab 分步指南](examples/colab/README.zh-CN.md)面向第一次使用 Colab 的读者。
+
 在您自己的项目中使用次级运动：
 
 ```bash
@@ -349,7 +351,7 @@ cargo run --release -- render --scene pole --samples 4 --out out/pole
 
 ### 0.5.0 版新增内容
 
-- **GPU 预览** — 启用 cargo 特性 `wgpu` 的构建可以用 GPU 绘制两个内置场景（`render --gpu`），并与 CPU 的画面做比较（`parity`）。基准仍然是 CPU，详见 [GPU 验证指南](docs/gpu-verification.zh-CN.md)。
+- **GPU 预览** — 启用 cargo 特性 `wgpu` 的构建可以用 GPU 绘制两个内置场景（`render --gpu`），并与 CPU 的画面做比较（`parity`）。基准仍然是 CPU，详见 [GPU 验证指南](docs/gpu-verification.zh-CN.md)。如需在 NVIDIA GPU 上运行，请参照 [Google Colab 指南](examples/colab/README.zh-CN.md)。
 - **渲染证明** — `render --proof` 记录设置、构建信息和每个输出的 SHA-256，`verify` 会重新渲染并逐位比对。
 - **雪、海水与湿润岩石** — `snow::Snowfall` 与 `SnowCover`、两种清澈海水颜色、湿润材质和干燥石灰岩，可用于您自己的场景。
 - **近距离声音** — `audio --profile asmr-snow` 和 `asmr-surf` 合成落雪与岩岸波浪的安静环境音。

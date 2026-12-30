@@ -69,6 +69,8 @@ Apple Silicon の Metal ドライバは通常の WGSL `f32` 演算で積和融�
 
 [`examples/colab/symplect3d_gpu_verify.ipynb`](../examples/colab/symplect3d_gpu_verify.ipynb) を Google Colab で開き、GPU ランタイム（**ランタイム → ランタイムのタイプを変更 → GPU**）を選択して実行します。
 
+**Colab をはじめて使う方は**、[画面操作を順に説明した手順書](../examples/colab/README.ja.md)をご覧ください。
+
 **無料 T4** および **有料 GPU ランタイム（L4 / A100 / G4）** の両方に対応しています。
 
 1. **Cell 1 — GPU・OS・ドライバ確認**: `nvidia-smi` で GPU モデル・ドライバ・VRAM と OS 情報を取得し、CU 節約の指針（まず T4 / L4 で検証し、必要なときのみ A100 / G4 を使う）を表示します。

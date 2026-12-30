@@ -69,6 +69,8 @@ Apple Silicon 的 Metal 驱动会对普通 WGSL `f32` 表达式执行融合乘�
 
 在 Google Colab 中打开 [`examples/colab/symplect3d_gpu_verify.ipynb`](../examples/colab/symplect3d_gpu_verify.ipynb)，并切换到 GPU 运行时（**代码执行程序 → 更改运行时类型 → GPU**）。
 
+**第一次使用 Colab？** 请参阅[分步操作指南](../examples/colab/README.zh-CN.md)。
+
 该笔记本同时支持 **免费 T4** 与 **付费 GPU 运行时（L4 / A100 / G4）**：
 
 1. **Cell 1 — GPU、系统与驱动检查**：运行 `nvidia-smi`，记录 GPU 型号、驱动版本、显存与系统信息，并提示节省算力单元（CU）的做法（优先用 T4 或 L4 验证，确认通过后再按需切换到 A100/G4）。
