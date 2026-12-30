@@ -8,6 +8,8 @@ The default output of the CPU has the same bytes as in v0.4.0.
 
 ### Added
 
+- `render --proof` writes a schema-versioned `proof.json` with the settings, the build, the QA of each frame and the SHA-256 of every output.
+- `verify <proof.json>` renders those settings again in a temporary directory and succeeds only if the files, the new render and the proof agree bit for bit. It rejects paths that leave the directory of the proof or pass through symbolic links. It renders nothing if the files already differ from the proof, or if the proof asks for more than 2^34 pixel samples and `--max-work` does not allow that. With a shutter, a sample counts for more, which limits it to 65,536 samples by default. A proof is not signed, and `--proof` cannot be used with `--gpu`.
 - `render --gpu` draws the built-in scenes on a hardware GPU, for previews, in builds with the cargo feature `wgpu`. The CPU stays the reference. The pictures are close to it but do not have its bytes. On an Apple M3 Pro through Metal, 1920×1080 with 4 samples took 99 ms instead of 214 ms for the sunset scene and 165 ms instead of 657 ms for the shore. At 640×360 with 1 sample, the sunset scene is slower than on the CPU. Other GPUs and APIs are untested. Without a hardware GPU the command fails, and `--gpu-allow-software` accepts software drivers for tests.
 - `parity` renders one frame on the CPU and the GPU, prints both times and compares the pictures of every run (PSNR, SSIM, largest difference), surfaces and depths. It fails beyond fixed limits.
 - Library: `gpu::Gpu::render` with `gpu::GpuScene`, `gpu::Gpu::check`, which refuses the same input without a GPU, and `scenes::BuiltinScene::build_gpu`. `qa::ParityReport` with `qa::ImageDiff` works in every build.
