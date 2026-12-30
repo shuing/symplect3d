@@ -898,3 +898,121 @@ fn the_audio_profile_is_legacy_unless_asked() {
     }
     assert!(!dir.0.join("none.wav").exists());
 }
+
+/// The message has to say what to do, and no directory may appear for a render that never ran.
+#[cfg(not(feature = "wgpu"))]
+#[test]
+fn a_build_without_the_gpu_says_how_to_get_it() {
+    let dir = Scratch::new();
+    for args in [
+        &["render", "--gpu"][..],
+        &[
+            "render",
+            "--gpu",
+            "--gpu-allow-software",
+            "--out",
+            "pictures",
+        ],
+        &["parity"],
+        &[
+            "parity",
+            "--gpu-allow-software",
+            "--json",
+            "new/parity.json",
+        ],
+    ] {
+        let output = dir.run(args, 2);
+        let message = String::from_utf8_lossy(&output.stderr);
+        assert!(message.contains("--features wgpu"), "{args:?}: {message}");
+    }
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+}
+
+#[test]
+fn the_switch_for_software_adapters_needs_the_gpu() {
+    let dir = Scratch::new();
+    let output = dir.run(&["render", "--gpu-allow-software"], 2);
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(message.contains("needs --gpu"), "{message}");
+    dir.run(&["audio", "--gpu"], 2);
+    dir.run(&["benchmark", "--gpu"], 2);
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+}
+
+/// The system has no driver for the API that the variable asks for, so no adapter is left.
+#[cfg(feature = "wgpu")]
+#[test]
+fn a_missing_gpu_is_an_error_and_never_a_render_on_the_cpu() {
+    let dir = Scratch::new();
+    let absent = if cfg!(target_os = "macos") {
+        "dx12"
+    } else {
+        "metal"
+    };
+    for args in [&["render", "--gpu"][..], &["parity"]] {
+        let output = dir.command(args).env("WGPU_BACKEND", absent).output();
+        let output = output.unwrap();
+        let message = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{message}");
+        assert!(message.contains("no suitable GPU adapter"), "{message}");
+        assert!(message.contains("WGPU_BACKEND"), "{message}");
+    }
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+}
+
+#[cfg(feature = "wgpu")]
+#[test]
+fn the_gpu_renders_files_and_reports_its_distance_from_the_cpu() {
+    let dir = Scratch::new();
+    if symplect3d::gpu::Gpu::list().is_empty() {
+        let required = std::env::var("SYMPLECT3D_REQUIRE_GPU").as_deref() == Ok("1");
+        assert!(!required, "no GPU adapter found");
+        eprintln!("skipped: no GPU adapter");
+        return;
+    }
+    let size = ["--width", "160", "--height", "90", "--gpu-allow-software"];
+    let gpu = [
+        &["render", "--gpu", "--out", "gpu", "--qa-json", "gpu.json"][..],
+        &size,
+    ]
+    .concat();
+    let output = dir.run(&gpu, 0);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.starts_with("Drawing on the GPU: "), "{text}");
+    dir.run(
+        &["render", "--out", "cpu", "--width", "160", "--height", "90"],
+        0,
+    );
+    let picture = |name: &str| dir.read(name);
+    for pass in ["beauty", "clay"] {
+        // The bytes of a PNG from the GPU equal those of the CPU only by accident.
+        assert!(!picture(&format!("gpu/{pass}_0000.png")).is_empty());
+    }
+    assert!(picture("gpu/beauty_0000.png") != picture("cpu/beauty_0000.png"));
+    assert!(String::from_utf8(dir.read("gpu.json"))
+        .unwrap()
+        .contains("\"pass\": true"));
+
+    let parity = [
+        &[
+            "parity",
+            "--scene",
+            "shore",
+            "--runs",
+            "1",
+            "--samples",
+            "1",
+        ][..],
+        &size,
+    ];
+    let parity = [&parity.concat()[..], &["--json", "parity.json"]].concat();
+    let output = dir.run(&parity, 0);
+    let text = String::from_utf8_lossy(&output.stdout);
+    for part in ["GPU: ", "PSNR", "SSIM", "max channel diff", "pass=true"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    let json = String::from_utf8(dir.read("parity.json")).unwrap();
+    for part in ["\"type\": \"parity\"", "\"psnr_db\": ", "\"speedup\": "] {
+        assert!(json.contains(part), "{part}: {json}");
+    }
+}

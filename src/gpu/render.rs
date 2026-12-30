@@ -1,0 +1,460 @@
+//! The built-in scenes on a GPU: [Gpu::render].
+
+use std::f32::consts::TAU;
+use std::io::{self, ErrorKind};
+use std::sync::OnceLock;
+
+use glam::Vec3;
+
+use super::{Gpu, GpuError, Kernel, Start};
+use crate::backend::ComputeBackend;
+use crate::material::LightingRig;
+use crate::render::{
+    hash_geometry, moment, quantize, sample_offset, DualRenderOutput, ImageBuffer, PixelGeometry,
+    Region, RenderConfig, RenderOptions, Scene,
+};
+use crate::sampling::SamplePattern;
+use crate::scenes::{SnowShoreMacroScene, SunsetPoleCloudsScene};
+
+const RENDER: &str = include_str!("render.wgsl");
+const POLE: &str = include_str!("pole.wgsl");
+const SHORE: &str = include_str!("shore.wgsl");
+
+/// Words per pixel, as in `render.wgsl`.
+const WORDS: usize = 6;
+/// Side of the square of pixels in a workgroup.
+const TILE: u32 = 8;
+/// Pixels per launch. It bounds the memory and the time of one submission.
+const BAND: u32 = 1 << 20;
+/// The GPU adds the samples in `f32`. More of them would lose precision.
+const MAX_SAMPLES: u32 = 4096;
+
+/// The compiled scenes of a [Gpu].
+#[derive(Debug, Default)]
+pub(super) struct SceneKernels {
+    pole: OnceLock<Kernel>,
+    shore: OnceLock<Kernel>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shader {
+    Pole,
+    Shore,
+}
+
+/// The shader of a scene and its parameters at one moment.
+#[derive(Debug, Clone)]
+pub struct Program {
+    shader: Shader,
+    lighting: LightingRig,
+    /// In the order in which `prepare` of the shader reads them.
+    numbers: Vec<f32>,
+    /// One more parameter, after the numbers.
+    flag: bool,
+}
+
+/// A scene that [Gpu::render] can draw. Both built-in scenes are, with any values in their
+/// public fields. Other scenes need a shader of their own, so only this crate can add one.
+pub trait GpuScene: Scene {
+    #[doc(hidden)]
+    fn gpu_program(&self, time_sec: f32) -> Program;
+}
+
+impl GpuScene for SunsetPoleCloudsScene {
+    fn gpu_program(&self, time_sec: f32) -> Program {
+        let clouds = &self.clouds;
+        let mut numbers = (self.wind.base_velocity * (time_sec * 0.65))
+            .to_array()
+            .to_vec();
+        numbers.extend([
+            time_sec * 0.03,
+            clouds.base_altitude,
+            clouds.top_altitude,
+            1.0 - clouds.coverage,
+            clouds.density_scale.max(0.0),
+            self.wire_sway(time_sec),
+        ]);
+        Program {
+            shader: Shader::Pole,
+            lighting: self.lighting,
+            numbers,
+            flag: false,
+        }
+    }
+}
+
+impl GpuScene for SnowShoreMacroScene {
+    fn gpu_program(&self, time_sec: f32) -> Program {
+        let waves = &self.waves;
+        let d = waves.direction.normalize_or_zero();
+        let wave_number = TAU / waves.wavelength.max(0.1);
+        // Whole turns do not change a sine, but cost a GPU precision.
+        let phase = time_sec * waves.speed * wave_number;
+        let (ripples, foam) = (d * (time_sec * 0.6), d * (time_sec * 0.45));
+        Program {
+            shader: Shader::Shore,
+            lighting: self.lighting,
+            numbers: vec![
+                d.x,
+                d.y,
+                wave_number,
+                phase.rem_euclid(TAU),
+                (phase * 1.25).rem_euclid(TAU),
+                waves.amplitude,
+                ripples.x,
+                ripples.y,
+                foam.x,
+                foam.y,
+            ],
+            flag: self.contact_shadows,
+        }
+    }
+}
+
+fn unsupported(message: &'static str) -> io::Error {
+    GpuError::Input(message).into()
+}
+
+/// Refuses every option that the shaders do not know, so that none is ignored in silence.
+fn check_options(cfg: &RenderConfig, options: &RenderOptions) -> io::Result<()> {
+    cfg.validate()?;
+    options.validate(cfg)?;
+    // Without `..`, so that a new option does not compile until someone decides about it.
+    let RenderOptions {
+        region: _,
+        shutter: _,
+        clay_behind,
+        lens,
+        lens_every_sample: _,
+        moving_camera: _,
+        exposure: _,
+        tone_mapper: _,
+        bloom,
+        hdr,
+        aovs,
+        pattern,
+        adaptive,
+        denoise,
+    } = options;
+    let refused = [
+        (
+            *clay_behind,
+            "the GPU renderer has no Clay behind the picture",
+        ),
+        (lens.is_some(), "the GPU renderer has no depth of field"),
+        (bloom.is_some(), "the GPU renderer has no bloom"),
+        (*hdr, "the GPU renderer returns no linear pictures"),
+        (*aovs, "the GPU renderer returns no AOVs"),
+        (
+            *pattern != SamplePattern::Halton,
+            "the GPU renderer has only the Halton sample pattern",
+        ),
+        (
+            adaptive.is_some(),
+            "the GPU renderer has no adaptive sampling",
+        ),
+        (denoise.is_some(), "the GPU renderer has no denoiser"),
+        (
+            cfg.samples > MAX_SAMPLES,
+            "the GPU renderer takes at most 4096 samples per pixel",
+        ),
+    ];
+    match refused.into_iter().find(|(asked, _)| *asked) {
+        Some((_, message)) => Err(unsupported(message)),
+        None => Ok(()),
+    }
+}
+
+/// The parameters of one sample. The first words describe the band and stay zero here.
+fn sample_words(
+    scene: &(impl GpuScene + ?Sized),
+    cfg: RenderConfig,
+    options: &RenderOptions,
+    s: u32,
+) -> io::Result<(Shader, Vec<u32>)> {
+    let now = match options.shutter {
+        Some(part) if s > 0 => moment(cfg, part, s),
+        _ => cfg,
+    };
+    let seen = if options.moving_camera { now } else { cfg };
+    let camera = scene.camera(seen.time_sec());
+    let Program {
+        shader,
+        lighting,
+        numbers,
+        flag,
+    } = scene.gpu_program(now.time_sec());
+    let LightingRig {
+        sun_dir,
+        sun_color,
+        sky_zenith,
+        sky_horizon,
+        ground_bounce,
+        fog_density,
+    } = lighting;
+    let offset = sample_offset(s, cfg.samples)
+        .ok_or_else(|| unsupported("the sample has no place in the pixel"))?;
+
+    let mut values = vec![offset.0, offset.1];
+    let mut push = |v: Vec3| values.extend(v.to_array());
+    push(camera.position);
+    push(camera.forward);
+    push(camera.right);
+    push(camera.up);
+    values.push(camera.tan_half_fov);
+    let mut push = |v: Vec3| values.extend(v.to_array());
+    push(sun_dir);
+    push(sun_color);
+    push(sky_zenith);
+    push(sky_horizon);
+    push(ground_bounce);
+    values.push(fog_density);
+    values.extend(numbers);
+    if !values.iter().all(|v| v.is_finite()) {
+        return Err(unsupported("the GPU renderer needs a finite scene"));
+    }
+    if (sun_dir.length_squared() - 1.0).abs() > 1e-3 {
+        return Err(unsupported("the GPU renderer needs a sun_dir of length 1"));
+    }
+    let head = [cfg.width, cfg.height, 0, 0, 0, 0, s];
+    let mut words: Vec<u32> = head.into_iter().collect();
+    words.extend(values.into_iter().map(f32::to_bits));
+    words.push(u32::from(flag));
+    Ok((shader, words))
+}
+
+/// The number of items for a band whose sides are padded to whole tiles.
+fn tiled_items(width: u32, height: u32) -> u32 {
+    width.next_multiple_of(TILE) * height.next_multiple_of(TILE)
+}
+
+impl Gpu {
+    /// Renders Beauty and Clay of a built-in scene on the GPU, for previews and heavy frames.
+    /// The two share their primary rays, like those of the CPU.
+    ///
+    /// The picture is close to that of [try_render_with](crate::render::try_render_with), which
+    /// stays the reference, but does not have its bits. It can differ between GPUs and
+    /// drivers. Compare the two with [ParityReport](crate::qa::ParityReport). `backend` turns
+    /// the light into bytes, with the same dither as on the CPU.
+    ///
+    /// [RenderOptions::region], [RenderOptions::shutter], [RenderOptions::moving_camera],
+    /// [RenderOptions::exposure] and [RenderOptions::tone_mapper] work as on the CPU. All other
+    /// options and more than 4096 samples return [ErrorKind::InvalidInput].
+    ///
+    /// ```no_run
+    /// use symplect3d::backend::CpuRayonBackend;
+    /// use symplect3d::gpu::Gpu;
+    /// use symplect3d::render::{RenderConfig, RenderOptions};
+    /// use symplect3d::scenes::SunsetPoleCloudsScene;
+    ///
+    /// let (gpu, scene) = (Gpu::open()?, SunsetPoleCloudsScene::new());
+    /// let cfg = RenderConfig { width: 1920, height: 1080, frame: 0, fps: 30, samples: 4 };
+    /// let picture = gpu.render(&scene, &CpuRayonBackend::new(), cfg, RenderOptions::default())?;
+    /// picture.beauty.save_png("preview.png")?;
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub fn render<S: GpuScene + ?Sized, B: ComputeBackend + ?Sized>(
+        &self,
+        scene: &S,
+        backend: &B,
+        cfg: RenderConfig,
+        options: RenderOptions,
+    ) -> io::Result<DualRenderOutput> {
+        check_options(&cfg, &options)?;
+        let region = options.region.unwrap_or(Region {
+            x: 0,
+            y: 0,
+            width: cfg.width,
+            height: cfg.height,
+        });
+        let mut shader = Shader::Pole;
+        let mut passes = Vec::new();
+        for s in 0..cfg.samples {
+            let (kind, words) = sample_words(scene, cfg, &options, s)?;
+            shader = kind;
+            passes.push(words);
+        }
+        let kernel = match shader {
+            Shader::Pole => self.cached(&self.scenes.pole, &[RENDER, POLE])?,
+            Shader::Shore => self.cached(&self.scenes.shore, &[RENDER, SHORE])?,
+        };
+
+        let mut beauty = ImageBuffer::try_new(region.width, region.height)?;
+        let mut clay = ImageBuffer::try_new(region.width, region.height)?;
+        let mut geometry = vec![PixelGeometry::default(); beauty.rgb.len() / 3];
+        let share = 1.0 / cfg.samples as f32;
+        let gain = options.exposure.map_or(1.0, |e| e.multiplier());
+        let rows = (BAND / region.width).max(1);
+        for top in (0..region.height).step_by(rows as usize) {
+            let band = Region {
+                y: region.y + top,
+                height: rows.min(region.height - top),
+                ..region
+            };
+            for words in &mut passes {
+                words[2..6].copy_from_slice(&[band.x, band.y, band.width, band.height]);
+            }
+            let pixels = band.width as usize * band.height as usize;
+            let items = tiled_items(band.width, band.height);
+            let data = self.launch_from(kernel, items, &passes, Start::Zeros(pixels * WORDS))?;
+
+            let start = top as usize * region.width as usize;
+            let mut light = vec![Vec3::ZERO; pixels];
+            let mut neutral = vec![Vec3::ZERO; pixels];
+            let width = region.width as usize;
+            let mut rows: Vec<_> = data
+                .chunks_exact(width * WORDS)
+                .zip(light.chunks_exact_mut(width))
+                .zip(neutral.chunks_exact_mut(width))
+                .zip(geometry[start..start + pixels].chunks_exact_mut(width))
+                .collect();
+            backend.try_for_each_mut(&mut rows, |_, (((words, light), neutral), geometry)| {
+                let number = |word: u32| f32::from_bits(word) * share;
+                for (x, pixel) in words.chunks_exact(WORDS).enumerate() {
+                    let color = Vec3::new(number(pixel[0]), number(pixel[1]), number(pixel[2]));
+                    let (color, gray) = (color * gain, number(pixel[3]));
+                    let depth = f32::from_bits(pixel[5]);
+                    if !(color.is_finite() && gray.is_finite() && depth.is_finite()) {
+                        let message = "non-finite shading result on the GPU";
+                        return Err(io::Error::new(ErrorKind::InvalidData, message));
+                    }
+                    light[x] = color;
+                    neutral[x] = Vec3::splat(gray);
+                    geometry[x] = PixelGeometry {
+                        surface_id: pixel[4] as u16,
+                        depth,
+                    };
+                }
+                Ok(())
+            })?;
+            let bytes = start * 3..(start + pixels) * 3;
+            let tone = Some(options.tone_mapper);
+            let (beauty, clay) = (&mut beauty.rgb[bytes.clone()], &mut clay.rgb[bytes]);
+            quantize(&light, backend, tone, cfg.frame, band, beauty);
+            quantize(&neutral, backend, None, cfg.frame, band, clay);
+        }
+        let geometry_hash = hash_geometry(&geometry);
+        Ok(DualRenderOutput {
+            beauty,
+            clay,
+            geometry,
+            geometry_hash,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::camera::Lens;
+    use crate::render::RenderOptions as Options;
+    use crate::sampling::AdaptiveSampling;
+    use wgpu::naga;
+
+    fn config(samples: u32) -> RenderConfig {
+        RenderConfig {
+            width: 64,
+            height: 36,
+            frame: 5,
+            fps: 30,
+            samples,
+        }
+    }
+
+    /// Machines without a GPU can at least parse and type-check the shaders.
+    #[test]
+    fn the_shaders_are_valid_and_share_their_layout_with_the_host() {
+        let scenes: [(&dyn GpuScene, _); 2] = [
+            (&SunsetPoleCloudsScene::new(), POLE),
+            (&SnowShoreMacroScene::new(), SHORE),
+        ];
+        for (scene, source) in scenes {
+            let source = [super::super::FRAME, RENDER, source].join("\n");
+            let module = naga::front::wgsl::parse_str(&source)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+            naga::valid::Validator::new(Default::default(), Default::default())
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+            let constant = |name: &str| {
+                let found = module
+                    .constants
+                    .iter()
+                    .find(|(_, c)| c.name.as_deref() == Some(name));
+                let init = found.unwrap().1.init;
+                match module.global_expressions[init] {
+                    naga::Expression::Literal(naga::Literal::U32(value)) => value as usize,
+                    ref other => panic!("{name} is {other:?}"),
+                }
+            };
+            assert_eq!(constant("WORDS"), WORDS);
+            let (_, words) = sample_words(scene, config(1), &Options::default(), 0).unwrap();
+            let program = scene.gpu_program(config(1).time_sec());
+            // The numbers of the scene and the flag come last.
+            let first = words.len() - program.numbers.len() - 1;
+            assert_eq!(constant("SCENE"), first, "{}", scene.name());
+            assert_eq!(words[first], program.numbers[0].to_bits());
+        }
+    }
+
+    #[test]
+    fn whole_tiles_cover_every_pixel() {
+        assert_eq!(tiled_items(1, 1), 64);
+        assert_eq!(tiled_items(8, 8), 64);
+        assert_eq!(tiled_items(9, 8), 128);
+        assert_eq!(tiled_items(17, 9), 24 * 16);
+        // The largest frame that a render accepts still fits.
+        assert_eq!(tiled_items(32_768, 32), 32_768 * 32);
+    }
+
+    #[test]
+    fn options_without_a_shader_are_refused_by_name() {
+        let check = |samples, options| check_options(&config(samples), &options);
+        assert!(check(4, Options::default()).is_ok());
+        let lens = Lens {
+            aperture_radius: 0.1,
+            focus_distance: 5.0,
+            blades: 0,
+            blade_rotation: 0.0,
+        };
+        let adaptive = AdaptiveSampling {
+            min_samples: 2,
+            threshold: 0.01,
+            step: 1,
+        };
+        for (options, name) in [
+            (Options::default().clay_behind(), "Clay behind"),
+            (Options::default().lens(lens), "depth of field"),
+            (Options::default().bloom(Default::default()), "bloom"),
+            (Options::default().hdr(), "linear"),
+            (Options::default().aovs(), "AOVs"),
+            (Options::default().pattern(SamplePattern::Sobol), "Halton"),
+            (Options::default().adaptive(adaptive), "adaptive"),
+            (Options::default().denoise(Default::default()), "denoiser"),
+        ] {
+            let e = check(4, options).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::InvalidInput, "{e}");
+            assert!(e.to_string().contains(name), "{name}: {e}");
+        }
+        assert!(check(MAX_SAMPLES, Options::default()).is_ok());
+        let e = check(MAX_SAMPLES + 1, Options::default()).unwrap_err();
+        assert!(e.to_string().contains("4096"), "{e}");
+    }
+
+    #[test]
+    fn scenes_that_the_shader_cannot_draw_are_refused() {
+        let check = |change: &dyn Fn(&mut SunsetPoleCloudsScene)| {
+            let mut scene = SunsetPoleCloudsScene::new();
+            change(&mut scene);
+            sample_words(&scene, config(1), &Options::default(), 0)
+        };
+        assert!(check(&|_| {}).is_ok());
+        for bad in [
+            check(&|scene| scene.lighting.fog_density = f32::NAN),
+            check(&|scene| scene.clouds.top_altitude = f32::INFINITY),
+            check(&|scene| scene.lighting.sun_dir *= 1.1),
+            check(&|scene| scene.lighting.sun_dir = Vec3::ZERO),
+        ] {
+            assert_eq!(bad.unwrap_err().kind(), ErrorKind::InvalidInput);
+        }
+    }
+}

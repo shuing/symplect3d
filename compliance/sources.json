@@ -220,7 +220,10 @@
       "src/gpu/native.wgsl": "cbfcd531881a788202fdff80e09f8ad40a761efe91d7a72cbe777cf1bd8615cd",
       "src/gpu/noise.wgsl": "b54b403309ed1fd616d28ac3c4105a19ee723c03134961252afab05ce695e0d2",
       "src/gpu/particles.wgsl": "b792deecf4d2a9af218feb87f330ff7cc188adbd231888bc53666a3937aa2cab",
-      "src/gpu/real.wgsl": "f104d296da9517a9f569b4421e70098bd2907bc4b37ca884e1878bc712f9671a"
+      "src/gpu/pole.wgsl": "cdc4f3ab497f2f267d3daf17349c946b155b07e2567c862d4e3d7400a8197273",
+      "src/gpu/real.wgsl": "f104d296da9517a9f569b4421e70098bd2907bc4b37ca884e1878bc712f9671a",
+      "src/gpu/render.wgsl": "c84966d86c34159d37e3aa434a5e9506624de1ff8c5eefec6ad1b35a314d2c75",
+      "src/gpu/shore.wgsl": "59850b64c8912de1da26ce31ce3f3ab26f21d6aec1679f12d33990b229941a81"
     }
   }
 }

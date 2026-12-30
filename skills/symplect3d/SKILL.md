@@ -98,7 +98,8 @@ hit or miss between both shaders. Keep Clay neutral (R = G = B). Use
 Preserve identical CPU bits across thread counts and platforms. Use
 `math::portable`, fixed operation order and rounding. Do not use FMA,
 `mul_add`, fast math, unsafe code or CUDA. Gate GPU work behind `wgpu` and mirror CPU
-operations with `gpu::NATIVE` or `gpu::EXACT`. Follow the checkout's
+operations with `gpu::NATIVE` or `gpu::EXACT`. `render --gpu` is only a preview:
+deliver frames from the CPU, and check a GPU with `symplect3d parity`. Follow the checkout's
 `AGENTS.md` and `CONTRIBUTING.md` for regression tests and review.
 
 ## Credits and distribution

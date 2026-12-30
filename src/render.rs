@@ -579,7 +579,7 @@ impl<S: Scene + ?Sized> SceneFrame for DirectFrame<'_, S> {
 
 /// The moment of sample `s` with [RenderOptions::shutter]. [RenderOptions::validate] has
 /// checked that the numbers fit.
-fn moment(cfg: RenderConfig, part: NonZeroU32, s: u32) -> RenderConfig {
+pub(crate) fn moment(cfg: RenderConfig, part: NonZeroU32, s: u32) -> RenderConfig {
     let k = cfg.samples * part.get();
     RenderConfig {
         frame: cfg.frame * k + s,
@@ -1496,7 +1496,7 @@ pub fn try_render_layers<S: Scene + ?Sized, B: ComputeBackend + ?Sized>(
 
 /// Writes the bytes of a finished linear picture of `region`: Beauty with its curve, or Clay
 /// without one.
-fn quantize<B: ComputeBackend + ?Sized>(
+pub(crate) fn quantize<B: ComputeBackend + ?Sized>(
     light: &[Vec3],
     backend: &B,
     tone: Option<ToneMapper>,

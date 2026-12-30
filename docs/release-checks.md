@@ -145,7 +145,7 @@ CI does not run these. Add each command, tool version and result under "Manual c
 
 | ID | Check | Command | Expected |
 | --- | --- | --- | --- |
-| C02 | GPU kernels match the CPU (CI only compiles them) | `SYMPLECT3D_REQUIRE_GPU=1 cargo test --locked --features wgpu` | exit 0 |
+| C02 | GPU kernels match the CPU bit for bit, and GPU renders match it within the limits of `ParityReport` (CI only compiles them) | `SYMPLECT3D_REQUIRE_GPU=1 cargo test --locked --features wgpu` | exit 0 |
 | Q02 | Independent image check with OpenCV, and look at the images | the smoke renders in [CONTRIBUTING.md](../CONTRIBUTING.md#smoke-renders) | `"pass": true` |
 | S01 | Known vulnerabilities in dependencies | `cargo audit` | exit 0, or each finding explained |
 | C04 | Public API against the previous release | `cargo semver-checks --baseline-rev vX.Y.Z` | exit 0 for a patch release |

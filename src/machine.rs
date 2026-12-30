@@ -488,6 +488,117 @@ pub fn benchmark(small: RenderConfig, planned: RenderConfig, runs: u32) -> io::R
     Ok(report("benchmark", environment().into_iter().chain(fields)))
 }
 
+/// Renders the scenes on the CPU and on the GPU, times both and compares the pictures. Also
+/// says whether all of them are close enough.
+#[cfg(feature = "wgpu")]
+pub fn parity(
+    gpu: &symplect3d::gpu::Gpu,
+    scenes: &[BuiltinScene],
+    cfg: RenderConfig,
+    runs: u32,
+) -> io::Result<(Json, bool)> {
+    use symplect3d::qa::{ImageDiff, ParityReport};
+    use symplect3d::render::RenderOptions;
+
+    let threads = rayon::current_num_threads();
+    print_header(format_args!("{threads} threads, at most {runs} runs"))?;
+    print_line(format_args!("GPU: {}", gpu.info()))?;
+    let backend = CpuRayonBackend::new();
+    let mut rows = Vec::new();
+    let mut passed = true;
+    for id in scenes {
+        let scene = id.build_gpu();
+        let on_gpu = || gpu.render(scene.as_ref(), &backend, cfg, RenderOptions::default());
+        let on_cpu = || try_render_dual(scene.as_ref(), &backend, cfg);
+        let time = |render: &dyn Fn() -> io::Result<_>| -> io::Result<_> {
+            let start = Instant::now();
+            let out = render()?;
+            Ok((out, start.elapsed().as_secs_f64() * 1000.0))
+        };
+        // The first renders also compile the shader and wait for the threads and the memory.
+        // Their pictures count, their times do not, except to show the wait.
+        let (reference, _) = time(&on_cpu)?;
+        let (picture, first_ms) = time(&on_gpu)?;
+        let parity = ParityReport::compare(&reference, &picture);
+        drop(reference);
+        let (mut cpu, mut other) = (Times::default(), Times::default());
+        let mut repeatable = true;
+        repeat(runs, || {
+            cpu.add(time(&on_cpu)?.1);
+            let (again, ms) = time(&on_gpu)?;
+            repeatable &= again.geometry_hash == picture.geometry_hash
+                && again.beauty.rgb == picture.beauty.rgb
+                && again.clay.rgb == picture.clay.rgb;
+            other.add(ms);
+            Ok(())
+        })?;
+        passed &= parity.pass;
+        let speedup = cpu.median() / other.median();
+        print_line(format_args!(
+            "{} {}x{} {} spp frame {}\n  CPU     {cpu}\n  GPU     {other}  \
+             {speedup:.2}x the speed, first frame {first_ms:.1} ms",
+            id.name(),
+            cfg.width,
+            cfg.height,
+            cfg.samples,
+            cfg.frame
+        ))?;
+        let images = [("Beauty", parity.beauty), ("Clay", parity.clay)];
+        for (name, diff) in images {
+            let diff = diff.ok_or_else(|| io::Error::other("the renders differ in size"))?;
+            print_line(format_args!(
+                "  {name:<7} PSNR {:.2} dB  SSIM {:.6}  max channel diff {}  outliers {:.5} %",
+                diff.psnr_db, diff.ssim, diff.max_channel_diff, diff.outlier_pct
+            ))?;
+        }
+        print_line(format_args!(
+            "  Hits    {} px show another surface, {} px another depth | pass={}",
+            parity.surface_mismatch_px, parity.depth_mismatch_px, parity.pass
+        ))?;
+        let image = |diff: Option<ImageDiff>| {
+            diff.map(|diff| {
+                Json::object([
+                    ("psnr_db", Json::number(diff.psnr_db, 2)),
+                    ("ssim", Json::number(diff.ssim, 6)),
+                    ("max_channel_diff", u32::from(diff.max_channel_diff).into()),
+                    ("outlier_pct", Json::number(diff.outlier_pct, 5)),
+                ])
+            })
+        };
+        rows.push(Json::object([
+            ("scene", id.name().into()),
+            ("cpu", Json::object(cpu.fields())),
+            ("gpu", Json::object(other.fields())),
+            ("gpu_first_ms", Json::number(first_ms, 3)),
+            ("gpu_repeatable", repeatable.into()),
+            ("speedup", Json::number(speedup, 3)),
+            ("beauty", image(parity.beauty).into()),
+            ("clay", image(parity.clay).into()),
+            ("surface_mismatch_px", parity.surface_mismatch_px.into()),
+            ("depth_mismatch_px", parity.depth_mismatch_px.into()),
+            ("pass", parity.pass.into()),
+        ]));
+    }
+    let info = gpu.info();
+    let adapter = Json::object([
+        ("name", info.name.as_str().into()),
+        ("api", info.api.into()),
+        ("software", info.software.into()),
+    ]);
+    let fields = [
+        ("threads", threads.into()),
+        ("gpu", adapter),
+        ("width", cfg.width.into()),
+        ("height", cfg.height.into()),
+        ("samples", cfg.samples.into()),
+        ("frame", cfg.frame.into()),
+        ("scenes", Json::list(rows)),
+        ("pass", passed.into()),
+    ];
+    let report = report("parity", environment().into_iter().chain(fields));
+    Ok((report, passed))
+}
+
 /// The larger frame that [benchmark] renders.
 pub fn twice(small: RenderConfig) -> RenderConfig {
     RenderConfig {

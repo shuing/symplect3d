@@ -472,7 +472,7 @@ cargo run --release --features wgpu -- info
 RAYON_NUM_THREADS=2 cargo run --release --features wgpu --example gpu_particles -- 100000 30
 ```
 
-启用 cargo 特性 `wgpu` 后，可通过 Vulkan、Metal、DirectX 12 或 OpenGL ES 进行 GPU 计算。该特性默认关闭，因此普通构建依然小巧，也不需要图形驱动。示例先在 CPU 上推进阵风中的雪花，再在 GPU 上把同样的计算做两遍：第一遍使用原生 `f32`，第二遍只用整数运算。它会输出每次运行的每步耗时和原始状态哈希，只要有一位不同就会失败。参数依次为粒子数和步数。图像仍在 CPU 上渲染。
+启用 cargo 特性 `wgpu` 后，可通过 Vulkan、Metal、DirectX 12 或 OpenGL ES 进行 GPU 计算。该特性默认关闭，因此普通构建依然小巧，也不需要图形驱动。示例先在 CPU 上推进阵风中的雪花，再在 GPU 上把同样的计算做两遍：第一遍使用原生 `f32`，第二遍只用整数运算。它会输出每次运行的每步耗时和原始状态哈希，只要有一位不同就会失败。参数依次为粒子数和步数。下一节介绍如何用 GPU 绘制画面。
 
 如果没有 GPU，可以安装软件驱动（Debian 或 Ubuntu 上为 `mesa-vulkan-drivers`），并将第三个参数设为 `any`。运行以下命令可复现单线程 Vulkan 测试。
 
@@ -499,6 +499,29 @@ WGPU_BACKEND=vulkan LP_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
 其他厂商的 GPU 尚未验证。
 
 `ParticleField::step` 每步只计算一次随时间变化的阵风分量，供所有粒子共享。将 20,000 个粒子推进 40 步时，与逐粒子计算相比，1、2、4 个线程下的 CPU 时间中位数降低了 7.5%～8.9%（每种线程数交替运行两个版本，各 7 次）。实际耗时随主机负载波动。
+
+### 用 GPU 预览内置场景
+
+```bash
+cargo build --release --features wgpu
+./target/release/symplect3d render --gpu --scene shore --width 1920 --height 1080 --samples 4 --out ./out/preview
+./target/release/symplect3d parity --json ./out/parity.json
+```
+
+`render --gpu` 用硬件 GPU 绘制两个内置场景，不需要窗口。CPU 的画面仍是基准：GPU 的画面与它接近，但字节不同，也可能因 GPU 和驱动而异。请用它试验光照、相机和时间，最终画面则不加 `--gpu` 渲染。找不到硬件 GPU 时命令会失败，不会改用 CPU。加上 `--gpu-allow-software` 后，也接受 lavapipe 等在 CPU 上运行的驱动；它们用于测试，并不会更快。
+
+`parity` 用两者渲染同一帧，输出耗时，并比较画面、表面 ID 和深度。如果画面的 PSNR 低于 50 dB 或 SSIM 低于 0.99，或者超过 0.1% 的像素相差 2 个色阶以上、显示另一个表面或深度相差超过 1%，则以退出码 `1` 失败。通道的最大差值只显示，不设上限，因为擦过边缘的光线可能在一边命中、在另一边未命中，使个别像素变化很大。
+
+在 Apple M3 Pro 上通过 Metal 渲染第 0 帧的耗时如下（CPU 11 线程 / GPU，中位数，毫秒；10 次，4K 为 5 次；Beauty 与 Clay 合计，不含写文件）：
+
+| 尺寸、采样数 | `sunset_pole_clouds` | `snow_shore_macro` |
+| --- | --- | --- |
+| 640×360, 1 | 8.1 / 9.7 | 21.4 / 11.4 |
+| 1920×1080, 1 | 62.3 / 39.4 | 168.4 / 61.0 |
+| 1920×1080, 4 | 214.2 / 98.6 | 656.8 / 165.3 |
+| 3840×2160, 4 | 841.0 / 385.3 | 2651.8 / 638.3 |
+
+在 640×360、1 次采样下，GPU 渲染日落场景反而更慢。测量时还有其他程序在运行。进程的第一帧还要编译着色器。在这八组比较中，PSNR 不低于 70.6 dB，SSIM 不低于 0.99998，相差 2 个色阶以上的像素不超过 0.0005%，显示另一个表面的像素不超过 2 个。通道的最大差值为 165。Vulkan、DirectX 12、OpenGL ES 以及其他厂商的 GPU 上的渲染尚未验证。
 
 ### 合成自然环境音并编码预览视频
 
@@ -534,15 +557,17 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 | --- | --- | --- |
 | `info` | `--json` | 版本、后端、线程数和 CUDA 需求；启用特性 `wgpu` 时还会列出 GPU 适配器。JSON 还包含构建、CPU 和内存信息 |
 | `list-scenes` | — | 场景名称和描述 |
-| `render` | `--scene`, `--pass`, `--width`, `--height`, `--region`, `--frame`, `--frames`, `--fps`, `--samples`, `--shutter`, `--out`, `--qa-json`, `--motion`, `--motion-background`, `--motion-backward`, `--motion-masks`, `--threads`, `--progress` | PNG 序列、可选的 QA 报告与运动数据 |
+| `render` | `--scene`, `--pass`, `--width`, `--height`, `--region`, `--frame`, `--frames`, `--fps`, `--samples`, `--shutter`, `--out`, `--qa-json`, `--motion`, `--motion-background`, `--motion-backward`, `--motion-masks`, `--threads`, `--progress`, `--gpu`, `--gpu-allow-software` | PNG 序列、可选的 QA 报告与运动数据 |
 | `audio` | `--scene`, `--duration`, `--profile`, `--out` | 48 kHz / 24-bit / stereo WAV |
 | `benchmark` | `--width`, `--height`, `--runs`, `--threads`, `--estimate`, `--json` | 本机的渲染耗时，以及计划画面的估算 |
 | `autotune` | `--width`, `--height`, `--runs`, `--json` | 推荐线程数；不修改任何设置 |
+| `parity` | `--scene`, `--width`, `--height`, `--frame`, `--samples`, `--runs`, `--threads`, `--json`, `--gpu-allow-software` | 同一帧在 CPU 和 GPU 上的耗时，以及两幅画面的差距。需要特性 `wgpu` |
 
 - `--scene` 可选 `sunset_pole_clouds`（`pole`，默认）或 `snow_shore_macro`（`shore`）。`--pass` 可选 `beauty`、`clay`、`both`（默认）、`split` 或 `timeline`。
 - 宽、高、帧数、帧率与采样数必须为正整数。单边上限为 32,768 px，单帧最多 67,108,864 个像素，每像素最多 16,777,216 次采样。帧号从 0 开始，必须在 `u32` 范围内。
 - `--region X,Y,W,H` 只渲染画面的这一部分。像素的比特与渲染整帧时相同，报告和 `geometry_hash` 描述的是该区域。
 - `--shutter` 接受能整除 360 的角度，例如 180 表示半帧。像素的每个采样取各自的瞬间。只有 1 个采样时没有模糊。运动的形状最多呈现为与采样数相同的若干清晰副本，相机保持静止，所有瞬间会一次性准备好。
+- `--gpu` 用 GPU 绘制，需要特性 `wgpu`。它支持所有 `--pass` 以及 `--region`、`--shutter` 和 `--qa-json`，采样数最多 4,096。运动文件仍由 CPU 计算。没有该特性的构建中，`--gpu` 和 `parity` 以退出码 `2` 结束，并给出构建命令。
 - `--motion <path.flo>` 把每个像素到下一帧的运动写成 Middlebury 格式的 `.flo` 文件，并附带 `_mask.png`（0 未知，64 画面外，128 被遮挡，255 可见）和 `_ids.png`（表面 ID）。多帧时每个文件名都带帧号。除非指定 `--motion-background`，水面和天空没有运动数据。
 - 另有三个选项可与 `--motion` 搭配。单独使用 `--motion` 时写出的文件保持不变；只有 `--motion-background` 会填补原先未知的像素。`--motion-background` 为天空、云和水面提供运动。这是近似值：云按位于平均深度的一个点移动，水面随细波漂移，同时被波浪抬升。`--motion-backward` 增加到上一帧的运动 `_back.flo` 和 `_back_mask.png`，第 0 帧全部为未知。`--motion-masks` 增加 `_validity.png`（有反向运动时还有 `_back_validity.png`）：255 可安全扭曲对齐，192 在任一帧中位于物体边缘，128 被遮挡，64 画面外，0 未知。比较对齐后的画面时，只使用值为 255 的像素。
 - `--profile` 可选 `legacy`（默认，即 v0.3.0 的声音）或 `balanced`。legacy 声音的大部分能量低于 200 Hz，小型扬声器无法播放。`balanced` 削弱低频轰鸣，并加入随阵风和波浪变化的流动声与嘶声。在 30 秒的音频中，200 Hz 以下的能量占比，风声从 81% 降至 31%，浪声从 88% 降至 16%。
@@ -1158,6 +1183,8 @@ $`\mathbf p`$：像素中心。$`\mathbf X_{t'}`$：该像素当前显示的点�
 
 `gpu::Gpu` 用于运行 WGSL 内核，需要启用 cargo 特性 `wgpu`。`Gpu::open` 选择硬件 GPU，并在使用前将 1,024 个点的噪声与 CPU 结果核对。如果没有符合条件的 GPU，它会返回错误，调用方可以改用 CPU 得到相同的位。`Gpu::step_particles` 与 `ParticleField::step` 逐位一致。粒子在各步之间保留在 GPU 上，因此应一次传入多个时刻。`Gpu::fbm3` 可批量计算大量点的噪声。
 
+`Gpu::render` 绘制内置场景，并返回与 CPU 相同的 `DualRenderOutput`，场景的公开字段可以取任意值。它使用普通的 `f32`，结果只是接近 CPU，并非逐位一致。`RenderOptions` 中支持区域、快门、移动相机、曝光和色调映射，其他选项会返回错误。`qa::ParityReport::compare` 测量同一帧两次渲染之间的差距。
+
 对于大批量计算，请先用 `Gpu::check_particle_batch(particles, steps)` 检查设备的大小限制，再分配粒子和时间数组。若某一步被拒绝，请在重试前检查输入。CPU 的 `ParticleField::step` 遇到无效更新会触发 panic。
 
 用 `Gpu::kernel` 编译自定义 WGSL 模块，然后在**同一个 `Gpu` 实例**上调用 `Gpu::launch`。当元素数和轮数都大于零时，至少传入一个数据字，并确保所有读写都在数组范围内。每个元素只能写入其他元素既不读取也不写入的字。如果内核拒绝了某些元素，错误会给出首个失败轮次中编号最小的元素，输入保持不变。
@@ -1206,7 +1233,8 @@ $`\mathbf p`$：像素中心。$`\mathbf X_{t'}`$：该像素当前显示的点�
 | `src/film.rs` | 液体预设 `Liquid` 与薄层求解器 `Film`，用于在墙面、地面和天花板上流动、排液和变平的液膜 |
 | `src/subsurface.rs` | 皮肤色素 `Skin`、多层扩散求解器 `Subsurface` 与半透明物体着色 |
 | `src/gpu.rs` | 特性 `wgpu`：带逐位核对的 GPU 选择 `Gpu`、内核 `Kernel` 的运行、批量噪声和粒子更新 |
-| `src/gpu/*.wgsl` | 基于 `u32` 或原生 `f32` 的精确运算、噪声、粒子更新，以及每个内核共用的框架 |
+| `src/gpu/render.rs` | 特性 `wgpu`：用于预览的内置场景绘制 `Gpu::render` |
+| `src/gpu/*.wgsl` | 基于 `u32` 或原生 `f32` 的精确运算、噪声、粒子更新，每个内核共用的框架，以及内置场景的着色器 |
 | `src/heightmap.rs` | `HeightMap`，光线与以地面高度给出的表面求交 |
 | `src/refraction.rs` | `ClearMedium`，水等透明介质中的折射、菲涅耳反射和吸收 |
 | `src/caustics.rs` | 起伏水面下汇聚到水底的光 |
@@ -1224,6 +1252,7 @@ $`\mathbf p`$：像素中心。$`\mathbf X_{t'}`$：该像素当前显示的点�
 | `src/render.rs` | 锁步双通道 `try_render_dual` / `render_dual`、`TimelineSchedule`（1 帧 Beauty⇔Clay 硬切）、PNG 与分屏输出 |
 | `src/audio.rs` | 自然环境音合成、敲击声模态合成与 48 kHz 24-bit 立体声 WAV 输出 |
 | `src/qa.rs` | Rust 原生对齐/色偏/亮度校验器与 JSON 报告导出 |
+| `src/qa/parity.rs` | `ParityReport`：同一帧两次渲染的 PSNR、SSIM、最大差值、表面和深度比较 |
 | `src/balloon.rs` | 包裹定体积水的橡胶膜 `Balloon` 及其破裂 |
 | `src/drip.rs` | `Drip`：缩颈下落的液滴，以及两表面间的液丝 |
 | `src/slug.rs` | 在黏液上爬行的 `Slug` 与生成痕迹的 `TrailPatch` |
@@ -1237,7 +1266,7 @@ $`\mathbf p`$：像素中心。$`\mathbf X_{t'}`$：该像素当前显示的点�
 | `src/denoise.rs` | 面向低采样渲染的保边 À-Trous 滤波器 |
 | `src/hdr.rs` | 线性图像、合成缓冲区、16 位 PNG、Radiance HDR 和 OpenEXR |
 | `src/post.rs` | 色调曲线之前的曝光与泛光（仅 Beauty） |
-| `src/machine.rs` | 命令行内部模块：`info`、`benchmark` 和 `autotune` |
+| `src/machine.rs` | 命令行内部模块：`info`、`benchmark`、`autotune` 和 `parity` |
 | `src/output.rs` | 非公开模块，在写入完成后将 PNG、报告与 WAV 重命名为指定的文件名 |
 | `src/scenes/` | 可直接运行的内置场景（`sunset_pole_clouds`、`snow_shore_macro`） |
 | `examples/cloth_drape.rs` | 让四种布料落到球上，输出耗时与状态哈希，并写出 OBJ 网格 |
@@ -1314,7 +1343,7 @@ npx skills add tuzuminami/symplect3d
 - 在共享主机上设置 `CARGO_BUILD_JOBS=2` 与 `RAYON_NUM_THREADS=2`。每个任务使用独立输出目录，Linux 上可用 `flock` 串行执行高负载渲染。
 - 在相同设置下对比 `geometry_hash`。它只记录每个像素首次采样的表面 ID 和深度，在这两个场景中深度按 0.1 mm 取整。哈希一致只能验证这部分数据。
 - 运行 `cargo test --test render serial_and_rayon`，将 1、2、4 个 Rayon 线程的渲染和粒子更新结果与串行结果对比，检查两个通道的 RGB 缓冲区、表面 ID、取整前的深度以及粒子的位置和速度是否逐位一致。布料、多层布料、线绳、皮肤、叶子、液膜和惊鹿分别用 `cargo test --test cloth`、`cargo test --test layered_cloth`、`cargo test --test strand`、`cargo test --test subsurface`、`cargo test --test leaf`、`cargo test --test film` 和 `cargo test --test shishi_odoshi` 做同样的检查。
-- 运行 `cargo test --features wgpu --test gpu`，在本机的每个适配器上检查 GPU 内核与 CPU 的结果是否逐位一致。没有适配器时会跳过这些测试；设置 `SYMPLECT3D_REQUIRE_GPU=1` 后则会失败。
+- 运行 `cargo test --features wgpu --test gpu`，在本机的每个适配器上检查 GPU 内核与 CPU 的结果是否逐位一致。没有适配器时会跳过这些测试；设置 `SYMPLECT3D_REQUIRE_GPU=1` 后则会失败。`--test gpu_render` 以同样方式检查 GPU 渲染与 CPU 的差距是否在 `ParityReport` 的限度内。
 - 收到 `NEEDS_FIX` 时，定位具体帧，补充回归测试并重新渲染。检查报告与原尺寸裁剪图后再标记 `PASS`。
 
 ## 7. 路线图
