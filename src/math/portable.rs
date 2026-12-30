@@ -121,6 +121,21 @@ fn sin_large(x: f32, quarter_turns: i32) -> f32 {
     sine(quadrant + quarter_turns, rest)
 }
 
+/// `x` without its whole turns, from -π/4 to 7π/4. The turns are those of 2π and not of the
+/// nearest `f32`, so the sine of the result is that of `x` for every finite `x`.
+#[cfg(feature = "wgpu")]
+pub(crate) fn within_a_turn(x: f32) -> f32 {
+    if !x.is_finite() {
+        return f32::NAN;
+    }
+    let (quadrant, rest) = if x.abs() < 120.0 {
+        quadrant(f64::from(x))
+    } else {
+        quadrant_large(x)
+    };
+    (f64::from(quadrant & 3) * FRAC_PI_2 + rest) as f32
+}
+
 /// Tangent of `x` radians, within 0.52 ULP. Slower than [sin] and [cos].
 pub fn tan(x: f32) -> f32 {
     if !x.is_finite() {
@@ -763,6 +778,22 @@ mod tests {
     /// Every 65,537th bit pattern, so all exponents, both signs, infinities and NaN occur.
     fn sweep() -> impl Iterator<Item = f32> {
         (0..=u32::MAX).step_by(65_537).map(f32::from_bits)
+    }
+
+    #[cfg(feature = "wgpu")]
+    #[test]
+    fn whole_turns_do_not_change_a_sine() {
+        for x in sweep().chain([1e8, -1e8, 0.0, 119.9, -119.9, f32::MAX]) {
+            let rest = within_a_turn(x);
+            if !x.is_finite() {
+                assert!(rest.is_nan());
+                continue;
+            }
+            assert!((-0.79..5.5).contains(&rest), "{x}: {rest}");
+            // The rounding of the rest moves both by at most half an ULP of 4.
+            assert!((sin(rest) - sin(x)).abs() < 5e-7, "{x}: {rest}");
+            assert!((cos(rest) - cos(x)).abs() < 5e-7, "{x}: {rest}");
+        }
     }
 
     /// Pairs whose powers mostly stay finite, then pairs of arbitrary bits.

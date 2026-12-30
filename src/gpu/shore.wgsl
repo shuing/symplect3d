@@ -12,9 +12,9 @@ struct Waves {
     direction: vec2<f32>,
     second_direction: vec2<f32>,
     wave_number: f32,
-    // Both sines at this moment, less than a full turn.
-    phase: f32,
-    second_phase: f32,
+    // Of both sines at this moment: as on the CPU, and without its whole turns.
+    phase: vec2<f32>,
+    second_phase: vec2<f32>,
     amplitude: f32,
     ripple_offset: vec2<f32>,
     foam_offset: vec2<f32>,
@@ -25,12 +25,13 @@ var<private> waves: Waves;
 fn prepare() {
     let d = vec2(number(SCENE), number(SCENE + 1u));
     waves = Waves(d, vec2(d.x * 0.85 - d.y * 0.52, d.x * 0.52 + d.y * 0.85),
-        number(SCENE + 2u), number(SCENE + 3u), number(SCENE + 4u), number(SCENE + 5u),
-        vec2(number(SCENE + 6u), number(SCENE + 7u)), vec2(number(SCENE + 8u), number(SCENE + 9u)));
+        number(SCENE + 2u), vec2(number(SCENE + 3u), number(SCENE + 4u)),
+        vec2(number(SCENE + 5u), number(SCENE + 6u)), number(SCENE + 7u),
+        vec2(number(SCENE + 8u), number(SCENE + 9u)), vec2(number(SCENE + 10u), number(SCENE + 11u)));
 }
 
 fn contact_shadows() -> bool {
-    return param(SCENE + 10u) != 0u;
+    return param(SCENE + 12u) != 0u;
 }
 
 fn ground_height(xz: vec2<f32>) -> f32 {
@@ -41,12 +42,25 @@ fn ground_height(xz: vec2<f32>) -> f32 {
     return height;
 }
 
+// sin(angle - phase.x) as the CPU rounds it. A sine of a large number is imprecise on a GPU, so
+// phase.y takes the place of phase.x. The CPU rounds the difference to a multiple of `unit`,
+// which moves the waves once the phase is large. Rounding the angle alone has the same effect.
+fn wave(angle: f32, phase: vec2<f32>) -> f32 {
+    let size = abs(angle - phase.x);
+    if size < 1.0 {
+        return sin(angle - phase.y);
+    }
+    // The power of two in `size`, times 2^-23.
+    let unit = bitcast<f32>(bitcast<u32>(size) & 0x7f800000u) * 1.1920928955078125e-7;
+    return sin(round(angle / unit) * unit - phase.y);
+}
+
 fn first_sine(xz: vec2<f32>) -> f32 {
-    return sin(dot(xz, waves.direction) * waves.wave_number - waves.phase);
+    return wave(dot(xz, waves.direction) * waves.wave_number, waves.phase);
 }
 
 fn swell(xz: vec2<f32>) -> f32 {
-    let second = sin(dot(xz, waves.second_direction) * (waves.wave_number * 1.65) - waves.second_phase);
+    let second = wave(dot(xz, waves.second_direction) * (waves.wave_number * 1.65), waves.second_phase);
     return waves.amplitude * (0.65 * first_sine(xz) + 0.25 * second);
 }
 

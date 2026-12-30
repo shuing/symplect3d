@@ -9,9 +9,10 @@ use glam::Vec3;
 use super::{Gpu, GpuError, Kernel, Start};
 use crate::backend::ComputeBackend;
 use crate::material::LightingRig;
+use crate::math::portable::within_a_turn;
 use crate::render::{
-    hash_geometry, moment, quantize, sample_offset, DualRenderOutput, ImageBuffer, PixelGeometry,
-    Region, RenderConfig, RenderOptions, Scene,
+    hash_geometry, moment, pixel_count, quantize, sample_offset, DualRenderOutput, ImageBuffer,
+    PixelGeometry, Region, RenderConfig, RenderOptions, Scene,
 };
 use crate::sampling::SamplePattern;
 use crate::scenes::{SnowShoreMacroScene, SunsetPoleCloudsScene};
@@ -88,8 +89,10 @@ impl GpuScene for SnowShoreMacroScene {
         let waves = &self.waves;
         let d = waves.direction.normalize_or_zero();
         let wave_number = TAU / waves.wavelength.max(0.1);
-        // Whole turns do not change a sine, but cost a GPU precision.
+        // The phases as WaveField::at_time rounds them. Their whole turns do not change a
+        // sine, but cost a GPU precision, so the shader also gets the phases without them.
         let phase = time_sec * waves.speed * wave_number;
+        let second = phase * 1.25;
         let (ripples, foam) = (d * (time_sec * 0.6), d * (time_sec * 0.45));
         Program {
             shader: Shader::Shore,
@@ -98,8 +101,10 @@ impl GpuScene for SnowShoreMacroScene {
                 d.x,
                 d.y,
                 wave_number,
-                phase.rem_euclid(TAU),
-                (phase * 1.25).rem_euclid(TAU),
+                phase,
+                within_a_turn(phase),
+                second,
+                within_a_turn(second),
                 waves.amplitude,
                 ripples.x,
                 ripples.y,
@@ -223,12 +228,68 @@ fn sample_words(
     Ok((shader, words))
 }
 
+/// An empty list with room for `len` items. Fails instead of aborting without the memory.
+fn reserved<T>(len: usize) -> io::Result<Vec<T>> {
+    let mut list = Vec::new();
+    list.try_reserve_exact(len)
+        .map_err(|e| io::Error::new(ErrorKind::OutOfMemory, e))?;
+    Ok(list)
+}
+
+/// `len` copies of `value`. Fails like [reserved].
+fn filled<T: Clone>(value: T, len: usize) -> io::Result<Vec<T>> {
+    let mut list = reserved(len)?;
+    list.resize(len, value);
+    Ok(list)
+}
+
+/// The shader of the picture and the words of its passes, one per sample. Refuses everything
+/// that [Gpu::render] cannot draw on any device.
+fn plan(
+    scene: &(impl GpuScene + ?Sized),
+    cfg: RenderConfig,
+    options: &RenderOptions,
+) -> io::Result<(Shader, Vec<Vec<u32>>)> {
+    check_options(&cfg, options)?;
+    let mut shader = Shader::Pole;
+    let mut passes = reserved(cfg.samples as usize)?;
+    for s in 0..cfg.samples {
+        let (kind, words) = sample_words(scene, cfg, options, s)?;
+        shader = kind;
+        passes.push(words);
+    }
+    Ok((shader, passes))
+}
+
 /// The number of items for a band whose sides are padded to whole tiles.
 fn tiled_items(width: u32, height: u32) -> u32 {
     width.next_multiple_of(TILE) * height.next_multiple_of(TILE)
 }
 
 impl Gpu {
+    /// Checks what [Gpu::render] refuses on every device: the size, more than 4096 samples,
+    /// options without a shader and scenes that are not finite. It needs no GPU, so call it
+    /// before opening one, creating files or rendering a reference on the CPU.
+    ///
+    /// ```
+    /// use symplect3d::gpu::Gpu;
+    /// use symplect3d::render::{RenderConfig, RenderOptions};
+    /// use symplect3d::scenes::SunsetPoleCloudsScene;
+    ///
+    /// let scene = SunsetPoleCloudsScene::new();
+    /// let cfg = RenderConfig { width: 640, height: 360, frame: 0, fps: 30, samples: 4 };
+    /// assert!(Gpu::check(&scene, cfg, RenderOptions::default()).is_ok());
+    /// let many = RenderConfig { samples: 4097, ..cfg };
+    /// assert!(Gpu::check(&scene, many, RenderOptions::default()).is_err());
+    /// ```
+    pub fn check<S: GpuScene + ?Sized>(
+        scene: &S,
+        cfg: RenderConfig,
+        options: RenderOptions,
+    ) -> io::Result<()> {
+        plan(scene, cfg, &options).map(drop)
+    }
+
     /// Renders Beauty and Clay of a built-in scene on the GPU, for previews and heavy frames.
     /// The two share their primary rays, like those of the CPU.
     ///
@@ -239,7 +300,8 @@ impl Gpu {
     ///
     /// [RenderOptions::region], [RenderOptions::shutter], [RenderOptions::moving_camera],
     /// [RenderOptions::exposure] and [RenderOptions::tone_mapper] work as on the CPU. All other
-    /// options and more than 4096 samples return [ErrorKind::InvalidInput].
+    /// options and more than 4096 samples return [ErrorKind::InvalidInput], as from
+    /// [Gpu::check].
     ///
     /// ```no_run
     /// use symplect3d::backend::CpuRayonBackend;
@@ -260,28 +322,28 @@ impl Gpu {
         cfg: RenderConfig,
         options: RenderOptions,
     ) -> io::Result<DualRenderOutput> {
-        check_options(&cfg, &options)?;
+        let (shader, mut passes) = plan(scene, cfg, &options)?;
         let region = options.region.unwrap_or(Region {
             x: 0,
             y: 0,
             width: cfg.width,
             height: cfg.height,
         });
-        let mut shader = Shader::Pole;
-        let mut passes = Vec::new();
-        for s in 0..cfg.samples {
-            let (kind, words) = sample_words(scene, cfg, &options, s)?;
-            shader = kind;
-            passes.push(words);
-        }
         let kernel = match shader {
             Shader::Pole => self.cached(&self.scenes.pole, &[RENDER, POLE])?,
             Shader::Shore => self.cached(&self.scenes.shore, &[RENDER, SHORE])?,
         };
 
-        let mut beauty = ImageBuffer::try_new(region.width, region.height)?;
-        let mut clay = ImageBuffer::try_new(region.width, region.height)?;
-        let mut geometry = vec![PixelGeometry::default(); beauty.rgb.len() / 3];
+        let total = pixel_count(region.width, region.height)?;
+        let black = || -> io::Result<ImageBuffer> {
+            Ok(ImageBuffer {
+                width: region.width,
+                height: region.height,
+                rgb: filled(0, total * 3)?,
+            })
+        };
+        let (mut beauty, mut clay) = (black()?, black()?);
+        let mut geometry = filled(PixelGeometry::default(), total)?;
         let share = 1.0 / cfg.samples as f32;
         let gain = options.exposure.map_or(1.0, |e| e.multiplier());
         let rows = (BAND / region.width).max(1);
@@ -299,15 +361,16 @@ impl Gpu {
             let data = self.launch_from(kernel, items, &passes, Start::Zeros(pixels * WORDS))?;
 
             let start = top as usize * region.width as usize;
-            let mut light = vec![Vec3::ZERO; pixels];
-            let mut neutral = vec![Vec3::ZERO; pixels];
+            let mut light = filled(Vec3::ZERO, pixels)?;
+            let mut neutral = filled(Vec3::ZERO, pixels)?;
             let width = region.width as usize;
-            let mut rows: Vec<_> = data
-                .chunks_exact(width * WORDS)
-                .zip(light.chunks_exact_mut(width))
-                .zip(neutral.chunks_exact_mut(width))
-                .zip(geometry[start..start + pixels].chunks_exact_mut(width))
-                .collect();
+            let mut rows = reserved(band.height as usize)?;
+            rows.extend(
+                data.chunks_exact(width * WORDS)
+                    .zip(light.chunks_exact_mut(width))
+                    .zip(neutral.chunks_exact_mut(width))
+                    .zip(geometry[start..start + pixels].chunks_exact_mut(width)),
+            );
             backend.try_for_each_mut(&mut rows, |_, (((words, light), neutral), geometry)| {
                 let number = |word: u32| f32::from_bits(word) * share;
                 for (x, pixel) in words.chunks_exact(WORDS).enumerate() {
@@ -349,7 +412,12 @@ mod tests {
     use crate::camera::Lens;
     use crate::render::RenderOptions as Options;
     use crate::sampling::AdaptiveSampling;
+    use glam::Vec2;
     use wgpu::naga;
+
+    /// Where the numbers of the shore hold the phases without their whole turns.
+    const PHASE: usize = 4;
+    const SECOND_PHASE: usize = 6;
 
     fn config(samples: u32) -> RenderConfig {
         RenderConfig {
@@ -404,6 +472,43 @@ mod tests {
         assert_eq!(tiled_items(17, 9), 24 * 16);
         // The largest frame that a render accepts still fits.
         assert_eq!(tiled_items(32_768, 32), 32_768 * 32);
+    }
+
+    /// Without position, the water moves up and down by the phase alone, as on the CPU.
+    #[test]
+    fn a_large_phase_keeps_the_swell_of_the_cpu() {
+        use crate::math::portable::sin;
+        for (speed, wavelength) in [(1e8, TAU), (-3e5, 4.6), (7e30, 0.2), (1.4, 4.6), (0.0, 1.0)] {
+            let mut scene = SnowShoreMacroScene::new();
+            let waves = &mut scene.waves;
+            (waves.speed, waves.wavelength, waves.direction) = (speed, wavelength, Vec2::ZERO);
+            let expected = waves.at_time(1.0).swell(Vec2::ZERO);
+            let amplitude = waves.amplitude;
+            let numbers = scene.gpu_program(1.0).numbers;
+            let (first, second) = (numbers[PHASE], numbers[SECOND_PHASE]);
+            assert!(first.abs() < 7.0 && second.abs() < 7.0, "{first} {second}");
+            let swell = amplitude * (0.65 * sin(-first) + 0.25 * sin(-second));
+            assert!(
+                (swell - expected).abs() < 1e-6 * amplitude,
+                "speed {speed}: {swell} instead of {expected}"
+            );
+        }
+        let mut endless = SnowShoreMacroScene::new();
+        (endless.waves.speed, endless.waves.wavelength) = (f32::MAX, 0.1);
+        let e = Gpu::check(&endless, config(1), Options::default());
+        assert_eq!(e.unwrap_err().kind(), ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn a_list_that_does_not_fit_into_memory_is_an_error() {
+        assert_eq!(filled(7_u8, 3).unwrap(), [7, 7, 7]);
+        // Vec3 has 12 bytes, so the size in bytes also exceeds what a usize can hold.
+        for len in [usize::MAX, usize::MAX / 12, isize::MAX as usize / 12 + 1] {
+            let e = filled(Vec3::ZERO, len).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::OutOfMemory, "{e}");
+            let e = reserved::<PixelGeometry>(len).unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::OutOfMemory, "{e}");
+        }
     }
 
     #[test]

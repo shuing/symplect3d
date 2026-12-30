@@ -12,7 +12,11 @@ use std::time::{Duration, Instant};
 use rayon::ThreadPoolBuilder;
 use symplect3d::backend::{ComputeBackend, CpuRayonBackend};
 use symplect3d::qa::QaReport;
+#[cfg(feature = "wgpu")]
+use symplect3d::qa::{ImageDiff, ParityReport};
 use symplect3d::render::{try_render_dual, RenderConfig, Scene};
+#[cfg(feature = "wgpu")]
+use symplect3d::render::{DualRenderOutput, RenderOptions};
 use symplect3d::scenes::BuiltinScene;
 
 use crate::{cannot_start, print_line, QaFailure};
@@ -488,8 +492,74 @@ pub fn benchmark(small: RenderConfig, planned: RenderConfig, runs: u32) -> io::R
     Ok(report("benchmark", environment().into_iter().chain(fields)))
 }
 
+/// The runs of one scene on both renderers.
+#[cfg(feature = "wgpu")]
+struct Compared {
+    cpu: Times,
+    gpu: Times,
+    /// The first picture of the GPU, which is not part of `gpu`.
+    first_ms: f64,
+    /// Of the first run that is too far from the CPU, or else of the first run.
+    parity: ParityReport,
+    /// Whether all pictures of the GPU have the same bits.
+    repeatable: bool,
+}
+
+/// Compares every picture of the GPU, also the timed ones, with the first one of the CPU. The
+/// comparisons are not part of the times. The CPU has to repeat its own bits.
+#[cfg(feature = "wgpu")]
+fn compare_runs(
+    runs: u32,
+    on_cpu: &dyn Fn() -> io::Result<DualRenderOutput>,
+    on_gpu: &dyn Fn() -> io::Result<DualRenderOutput>,
+) -> io::Result<Compared> {
+    let time = |render: &dyn Fn() -> io::Result<DualRenderOutput>| -> io::Result<_> {
+        let start = Instant::now();
+        let out = render()?;
+        Ok((out, start.elapsed().as_secs_f64() * 1000.0))
+    };
+    let same = |a: &DualRenderOutput, b: &DualRenderOutput| {
+        a.geometry_hash == b.geometry_hash
+            && a.beauty.rgb == b.beauty.rgb
+            && a.clay.rgb == b.clay.rgb
+    };
+    // The first renders also compile the shader and wait for the threads and the memory.
+    // Their pictures count, their times do not, except to show the wait.
+    let (reference, _) = time(on_cpu)?;
+    let (picture, first_ms) = time(on_gpu)?;
+    let mut parity = ParityReport::compare(&reference, &picture);
+    let (mut cpu, mut gpu) = (Times::default(), Times::default());
+    let mut repeatable = true;
+    repeat(runs, || {
+        let (again, ms) = time(on_cpu)?;
+        if !same(&again, &reference) {
+            let message = "a repeated render on the CPU differs";
+            return Err(io::Error::other(QaFailure(message.into())));
+        }
+        drop(again);
+        cpu.add(ms);
+        let (again, ms) = time(on_gpu)?;
+        gpu.add(ms);
+        repeatable &= same(&again, &picture);
+        if parity.pass {
+            let report = ParityReport::compare(&reference, &again);
+            if !report.pass {
+                parity = report;
+            }
+        }
+        Ok(())
+    })?;
+    Ok(Compared {
+        cpu,
+        gpu,
+        first_ms,
+        parity,
+        repeatable,
+    })
+}
+
 /// Renders the scenes on the CPU and on the GPU, times both and compares the pictures. Also
-/// says whether all of them are close enough.
+/// says whether all of them, in every run, are close enough.
 #[cfg(feature = "wgpu")]
 pub fn parity(
     gpu: &symplect3d::gpu::Gpu,
@@ -497,9 +567,6 @@ pub fn parity(
     cfg: RenderConfig,
     runs: u32,
 ) -> io::Result<(Json, bool)> {
-    use symplect3d::qa::{ImageDiff, ParityReport};
-    use symplect3d::render::RenderOptions;
-
     let threads = rayon::current_num_threads();
     print_header(format_args!("{threads} threads, at most {runs} runs"))?;
     print_line(format_args!("GPU: {}", gpu.info()))?;
@@ -510,28 +577,13 @@ pub fn parity(
         let scene = id.build_gpu();
         let on_gpu = || gpu.render(scene.as_ref(), &backend, cfg, RenderOptions::default());
         let on_cpu = || try_render_dual(scene.as_ref(), &backend, cfg);
-        let time = |render: &dyn Fn() -> io::Result<_>| -> io::Result<_> {
-            let start = Instant::now();
-            let out = render()?;
-            Ok((out, start.elapsed().as_secs_f64() * 1000.0))
-        };
-        // The first renders also compile the shader and wait for the threads and the memory.
-        // Their pictures count, their times do not, except to show the wait.
-        let (reference, _) = time(&on_cpu)?;
-        let (picture, first_ms) = time(&on_gpu)?;
-        let parity = ParityReport::compare(&reference, &picture);
-        drop(reference);
-        let (mut cpu, mut other) = (Times::default(), Times::default());
-        let mut repeatable = true;
-        repeat(runs, || {
-            cpu.add(time(&on_cpu)?.1);
-            let (again, ms) = time(&on_gpu)?;
-            repeatable &= again.geometry_hash == picture.geometry_hash
-                && again.beauty.rgb == picture.beauty.rgb
-                && again.clay.rgb == picture.clay.rgb;
-            other.add(ms);
-            Ok(())
-        })?;
+        let Compared {
+            cpu,
+            gpu: other,
+            first_ms,
+            parity,
+            repeatable,
+        } = compare_runs(runs, &on_cpu, &on_gpu)?;
         passed &= parity.pass;
         let speedup = cpu.median() / other.median();
         print_line(format_args!(
@@ -937,6 +989,64 @@ mod tests {
         for medians in [[10.0, 9.0, 40.0], [10.0, 40.0, 15.0]] {
             assert!(estimate(medians, small, planned) > 10.0);
         }
+    }
+
+    /// Renders the same small picture in every call, except in one, which `change` spoils.
+    #[cfg(feature = "wgpu")]
+    fn spoiled_in(
+        call: u32,
+        change: fn(&mut DualRenderOutput),
+    ) -> impl Fn() -> io::Result<DualRenderOutput> {
+        let calls = std::cell::Cell::new(0);
+        move || {
+            let cfg = RenderConfig {
+                width: 64,
+                height: 36,
+                samples: 1,
+                frame: 0,
+                fps: 30,
+            };
+            let scene = BuiltinScene::SunsetPoleClouds.build();
+            let mut out = try_render_dual(scene.as_ref(), &CpuRayonBackend::new(), cfg)?;
+            if calls.replace(calls.get() + 1) == call {
+                change(&mut out);
+            }
+            Ok(out)
+        }
+    }
+
+    #[cfg(feature = "wgpu")]
+    #[test]
+    fn every_timed_picture_of_the_gpu_has_to_be_close_to_the_cpu() {
+        let good = || spoiled_in(u32::MAX, |_| {});
+        let compared = compare_runs(3, &good(), &good()).unwrap();
+        assert!(compared.parity.pass && compared.repeatable);
+        assert_eq!((compared.cpu.0.len(), compared.gpu.0.len()), (3, 3));
+
+        // Call 0 warms up. The others are timed.
+        let black = |out: &mut DualRenderOutput| {
+            out.beauty.rgb.fill(0);
+            out.clay.rgb.fill(0);
+        };
+        for call in 0..=3 {
+            let compared = compare_runs(3, &good(), &spoiled_in(call, black)).unwrap();
+            assert!(!compared.parity.pass, "black in call {call}");
+            assert!(!compared.repeatable, "black in call {call}");
+            assert!(compared.parity.beauty.unwrap().psnr_db < 20.0);
+        }
+        // A difference within the limits is not a failure, but not a repetition either.
+        let nearly = spoiled_in(2, |out| out.beauty.rgb[0] ^= 1);
+        let compared = compare_runs(3, &good(), &nearly).unwrap();
+        assert!(compared.parity.pass && !compared.repeatable);
+    }
+
+    #[cfg(feature = "wgpu")]
+    #[test]
+    fn the_reference_of_the_gpu_has_to_repeat_its_bits() {
+        let good = spoiled_in(u32::MAX, |_| {});
+        let other = spoiled_in(1, |out| out.beauty.rgb[0] ^= 1);
+        let error = compare_runs(3, &other, &good).err().unwrap();
+        assert_eq!(crate::error_code(&error), "qa_failed");
     }
 
     #[test]

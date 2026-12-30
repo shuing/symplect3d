@@ -135,6 +135,33 @@ fn changes_to_the_public_fields_of_the_scenes_reach_the_shader() {
     });
 }
 
+/// The CPU rounds the angle of a wave to steps that grow with the phase, and so must the GPU.
+#[test]
+fn waves_with_a_large_phase_match_the_cpu() {
+    let shore = |speed, direction| {
+        let mut scene = SnowShoreMacroScene::new();
+        scene.waves.speed = speed;
+        scene.waves.wavelength = std::f32::consts::TAU;
+        scene.waves.direction = direction;
+        scene
+    };
+    let slanted = SnowShoreMacroScene::new().waves.direction;
+    let scenes = [
+        (shore(1e8, Vec2::ZERO), "phase 1e8 without a direction"),
+        (shore(1e8, slanted), "phase 1e8"),
+        (shore(-3e30, slanted), "phase -3e30"),
+        (shore(6e3, slanted), "phase 6e3"),
+    ];
+    // At one second.
+    let (cfg, options) = (config(30, 1), RenderOptions::default());
+    let references = scenes.each_ref().map(|(scene, _)| cpu(scene, cfg, options));
+    each_gpu(|device| {
+        for ((scene, what), reference) in scenes.iter().zip(&references) {
+            assert_close(reference, &gpu(device, scene, cfg, options), what);
+        }
+    });
+}
+
 #[test]
 fn the_supported_options_work_as_on_the_cpu() {
     let plain = RenderOptions::default();

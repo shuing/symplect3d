@@ -9,8 +9,8 @@ The default output of the CPU has the same bytes as in v0.4.0.
 ### Added
 
 - `render --gpu` draws the built-in scenes on a hardware GPU, for previews, in builds with the cargo feature `wgpu`. The CPU stays the reference. The pictures are close to it but do not have its bytes. On an Apple M3 Pro through Metal, 1920×1080 with 4 samples took 99 ms instead of 214 ms for the sunset scene and 165 ms instead of 657 ms for the shore. At 640×360 with 1 sample, the sunset scene is slower than on the CPU. Other GPUs and APIs are untested. Without a hardware GPU the command fails, and `--gpu-allow-software` accepts software drivers for tests.
-- `parity` renders one frame on the CPU and the GPU, prints both times and compares the pictures (PSNR, SSIM, largest difference), surfaces and depths. It fails beyond fixed limits.
-- Library: `gpu::Gpu::render` with `gpu::GpuScene`, and `scenes::BuiltinScene::build_gpu`. `qa::ParityReport` with `qa::ImageDiff` works in every build.
+- `parity` renders one frame on the CPU and the GPU, prints both times and compares the pictures of every run (PSNR, SSIM, largest difference), surfaces and depths. It fails beyond fixed limits.
+- Library: `gpu::Gpu::render` with `gpu::GpuScene`, `gpu::Gpu::check`, which refuses the same input without a GPU, and `scenes::BuiltinScene::build_gpu`. `qa::ParityReport` with `qa::ImageDiff` works in every build.
 
 ### Changed
 

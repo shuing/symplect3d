@@ -155,10 +155,10 @@ impl ParityReport {
     pub const MIN_PSNR_DB: f64 = 50.0;
     /// The least [ImageDiff::ssim] of a passed report.
     pub const MIN_SSIM: f64 = 0.99;
-    /// The largest [ImageDiff::outlier_pct] of a passed report, and the largest part of the
-    /// pixels with another surface or depth. A ray that grazes an edge can hit in one render
-    /// and miss in the other. This changes a few single pixels a lot, so the report has no
-    /// limit for [ImageDiff::max_channel_diff].
+    /// The largest [ImageDiff::outlier_pct] of a passed report. [Self::surface_mismatch_px] and
+    /// [Self::depth_mismatch_px] together must not exceed this part of the pixels either. A ray
+    /// that grazes an edge can hit in one render and miss in the other. This changes a few
+    /// single pixels a lot, so the report has no limit for [ImageDiff::max_channel_diff].
     pub const MAX_OUTLIER_PCT: f64 = 0.1;
 
     /// Both renders also have to pass [QaReport].
@@ -170,7 +170,9 @@ impl ParityReport {
         if reference.geometry.len() == candidate.geometry.len() {
             for (a, b) in reference.geometry.iter().zip(&candidate.geometry) {
                 let (depth, other) = (f64::from(a.depth), f64::from(b.depth));
-                let close = (depth - other).abs() <= DEPTH_TOLERANCE * depth.abs();
+                // An infinite depth would tolerate every other one.
+                let close =
+                    depth.is_finite() && (depth - other).abs() <= DEPTH_TOLERANCE * depth.abs();
                 if a.surface_id != b.surface_id {
                     surfaces += 1;
                 } else if !close {
@@ -188,8 +190,8 @@ impl ParityReport {
             pass: passes(&beauty)
                 && passes(&clay)
                 && total_px > 0
-                && few(surfaces)
-                && few(depths)
+                // No pixel counts in both.
+                && few(surfaces + depths)
                 && valid(reference)
                 && valid(candidate),
             beauty,
@@ -345,6 +347,24 @@ mod tests {
         assert!(!ids.pass && ids.surface_mismatch_px == 20 && ids.depth_mismatch_px == 0);
         let depths = check(&|out| out.geometry[..20].iter_mut().for_each(|g| g.depth = 10.2));
         assert!(!depths.pass && depths.depth_mismatch_px == 20 && depths.surface_mismatch_px == 0);
+        // The two share one budget of 0.1%, here 19 pixels.
+        let mixed = |n: usize| {
+            check(&|out| {
+                out.geometry[..10].iter_mut().for_each(|g| g.surface_id = 4);
+                out.geometry[10..n].iter_mut().for_each(|g| g.depth = 10.2);
+            })
+        };
+        assert!(mixed(19).pass);
+        let over = mixed(20);
+        assert_eq!((over.surface_mismatch_px, over.depth_mismatch_px), (10, 10));
+        assert!(!over.pass);
+        // A pixel that differs in both counts once.
+        let both = check(&|out| {
+            for hit in &mut out.geometry[..19] {
+                (hit.surface_id, hit.depth) = (4, 10.2);
+            }
+        });
+        assert!(both.pass && both.surface_mismatch_px == 19 && both.depth_mismatch_px == 0);
         // One tinted Clay pixel is within the tolerance of the pictures, but not of the QA.
         let tinted = check(&|out| out.clay.rgb[0] += 1);
         assert!(!tinted.pass && tinted.clay.unwrap().passes());
@@ -393,10 +413,18 @@ mod tests {
         let mut broken = sample();
         broken.beauty.rgb.pop();
         assert!(!ParityReport::compare(&broken, &broken).pass);
-        let mut nan = sample();
-        nan.geometry[0].depth = f32::NAN;
-        let report = ParityReport::compare(&nan, &nan);
-        assert!(!report.pass && report.depth_mismatch_px == 1);
+        for depth in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut endless = sample();
+            endless.geometry[0].depth = depth;
+            for (a, b) in [
+                (&endless, &endless),
+                (&endless, &sample()),
+                (&sample(), &endless),
+            ] {
+                let report = ParityReport::compare(a, b);
+                assert!(!report.pass && report.depth_mismatch_px == 1, "{depth}");
+            }
+        }
         let mut empty = sample();
         for image in [&mut empty.beauty, &mut empty.clay] {
             *image = ImageBuffer {

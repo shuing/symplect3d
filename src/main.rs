@@ -109,8 +109,9 @@ PARITY OPTIONS (needs a build with --features wgpu):
   --runs <count>       Runs of each renderer (default 5). None starts after 30 s
   --json <path>        Also write the results as JSON
   --gpu-allow-software As in render
-  Fails if a scene has less than 50 dB PSNR or 0.99 SSIM, or if more than 0.1 % of its
-  pixels differ by over 2 code values, show another surface or are over 1 % nearer or farther
+  Fails if any run of a scene has less than 50 dB PSNR or 0.99 SSIM, if more than 0.1 % of
+  its pixels differ by over 2 code values, or if more than 0.1 % show another surface or are
+  over 1 % nearer or farther. Takes at most 4096 samples, as does render --gpu
 
 ALL COMMANDS:
   --errors json        Print an error as one line of JSON on stderr, with a stable code
@@ -689,8 +690,10 @@ fn cmd_render(args: &[&str], switches: &[&str]) -> io::Result<()> {
     // Before any directory or file, because this fails on computers without a GPU.
     #[cfg(feature = "wgpu")]
     let gpu = if on_gpu {
-        let gpu = open_gpu("--gpu", has("--gpu-allow-software"))?;
-        Some((gpu, scene_id.build_gpu()))
+        let scene = scene_id.build_gpu();
+        let cfg = RenderConfig { frame: last, ..cfg };
+        symplect3d::gpu::Gpu::check(scene.as_ref(), cfg, options)?;
+        Some((open_gpu("--gpu", has("--gpu-allow-software"))?, scene))
     } else {
         None
     };
@@ -1099,7 +1102,11 @@ fn cmd_parity(args: &[&str], allow_software: bool) -> io::Result<()> {
             _ => return Err(invalid(format!("unknown parity option {flag:?}"))),
         }
     }
-    cfg.validate()?;
+    // Before the CPU starts on a picture that the GPU then refuses.
+    for scene in &scenes {
+        let scene = scene.build_gpu();
+        symplect3d::gpu::Gpu::check(scene.as_ref(), cfg, RenderOptions::default())?;
+    }
     let gpu = open_gpu("parity", allow_software)?;
     prepare_report(json)?;
     start_threads(threads)?;

@@ -939,23 +939,46 @@ fn the_switch_for_software_adapters_needs_the_gpu() {
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
 }
 
-/// The system has no driver for the API that the variable asks for, so no adapter is left.
+/// An API without a driver on this system. With it in WGPU_BACKEND no adapter is left.
+#[cfg(feature = "wgpu")]
+const ABSENT: &str = if cfg!(target_os = "macos") {
+    "dx12"
+} else {
+    "metal"
+};
+
 #[cfg(feature = "wgpu")]
 #[test]
 fn a_missing_gpu_is_an_error_and_never_a_render_on_the_cpu() {
     let dir = Scratch::new();
-    let absent = if cfg!(target_os = "macos") {
-        "dx12"
-    } else {
-        "metal"
-    };
     for args in [&["render", "--gpu"][..], &["parity"]] {
-        let output = dir.command(args).env("WGPU_BACKEND", absent).output();
+        let output = dir.command(args).env("WGPU_BACKEND", ABSENT).output();
         let output = output.unwrap();
         let message = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{message}");
         assert!(message.contains("no suitable GPU adapter"), "{message}");
         assert!(message.contains("WGPU_BACKEND"), "{message}");
+    }
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
+}
+
+/// The limits of the GPU renderer come before the device, the files and the render on the CPU.
+/// With the check too late, the first command would trace 34.7 trillion samples on the CPU.
+#[cfg(feature = "wgpu")]
+#[test]
+fn more_samples_than_the_gpu_takes_are_refused_before_anything_starts() {
+    let dir = Scratch::new();
+    for args in [
+        &["parity", "--samples", "16777216", "--json", "new/a.json"][..],
+        &["parity", "--samples", "4097", "--json", "new/a.json"],
+        &["render", "--gpu", "--samples", "4097", "--out", "pictures"],
+    ] {
+        let output = dir.command(args).env("WGPU_BACKEND", ABSENT).output();
+        let output = output.unwrap();
+        let message = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {message}");
+        assert!(message.contains("at most 4096 samples"), "{message}");
+        assert!(output.stdout.is_empty(), "{args:?}");
     }
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
 }
@@ -983,12 +1006,23 @@ fn the_gpu_renders_files_and_reports_its_distance_from_the_cpu() {
         &["render", "--out", "cpu", "--width", "160", "--height", "90"],
         0,
     );
-    let picture = |name: &str| dir.read(name);
     for pass in ["beauty", "clay"] {
-        // The bytes of a PNG from the GPU equal those of the CPU only by accident.
-        assert!(!picture(&format!("gpu/{pass}_0000.png")).is_empty());
+        let [gpu, cpu] = ["gpu", "cpu"].map(|from| {
+            let (width, height, rgb) = decode(&dir.read(&format!("{from}/{pass}_0000.png")));
+            ImageBuffer {
+                width: width as u32,
+                height: height as u32,
+                rgb,
+            }
+        });
+        assert_eq!((gpu.width, gpu.height), (160, 90), "{pass}");
+        let diff = symplect3d::qa::ImageDiff::measure(&cpu, &gpu).unwrap();
+        // One of the 14400 pixels may lie on the other side of an edge.
+        let close = diff.psnr_db >= 45.0 && diff.ssim >= 0.99 && diff.outlier_pct <= 0.1;
+        assert!(close, "{pass}: {diff:?}");
+        // The very picture of the CPU would mean that the CPU drew it.
+        assert!(pass == "clay" || diff.max_channel_diff > 0, "{diff:?}");
     }
-    assert!(picture("gpu/beauty_0000.png") != picture("cpu/beauty_0000.png"));
     assert!(String::from_utf8(dir.read("gpu.json"))
         .unwrap()
         .contains("\"pass\": true"));
