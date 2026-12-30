@@ -472,7 +472,7 @@ cargo run --release --features wgpu -- info
 RAYON_NUM_THREADS=2 cargo run --release --features wgpu --example gpu_particles -- 100000 30
 ```
 
-cargo の feature `wgpu` を有効にすると、Vulkan、Metal、DirectX 12、OpenGL ES を通じて GPU で計算できます。既定では無効なので、通常のビルドは小さいままで、グラフィックスドライバも不要です。この例は、突風の中の雪を CPU で進めた後、同じ計算を GPU で 2 回行います。1 回目はネイティブの `f32` 演算、2 回目は整数演算だけを使います。それぞれの 1 ステップあたりの所要時間と状態のハッシュを表示し、1 ビットでも違えば失敗します。引数は粒子数とステップ数です。画像の描画は引き続き CPU で行います。
+cargo の feature `wgpu` を有効にすると、Vulkan、Metal、DirectX 12、OpenGL ES を通じて GPU で計算できます。既定では無効なので、通常のビルドは小さいままで、グラフィックスドライバも不要です。この例は、突風の中の雪を CPU で進めた後、同じ計算を GPU で 2 回行います。1 回目はネイティブの `f32` 演算、2 回目は整数演算だけを使います。それぞれの 1 ステップあたりの所要時間と状態のハッシュを表示し、1 ビットでも違えば失敗します。引数は粒子数とステップ数です。GPU で画像を描く方法は次の節で説明します。
 
 GPU がない環境では、ソフトウェアドライバ（Debian や Ubuntu では `mesa-vulkan-drivers`）を導入し、3 番目の引数に `any` を指定します。Vulkan での 1 スレッドの検証は次のコマンドで再現できます。
 
@@ -499,6 +499,29 @@ WGPU_BACKEND=vulkan LP_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
 他社の GPU は未検証です。
 
 `ParticleField::step` は時刻で決まる突風の成分を 1 ステップに 1 回だけ計算し、全粒子で共有します。20,000 粒子を 40 ステップ進めたとき、粒子ごとに計算する場合と比べて、1、2、4 スレッドで CPU 時間の中央値が 7.5～8.9% 減りました（各スレッド数で両ビルドを交互に 7 回ずつ実行）。経過時間はホストの負荷によってばらつきます。
+
+### 組み込みシーンの GPU プレビュー
+
+```bash
+cargo build --release --features wgpu
+./target/release/symplect3d render --gpu --scene shore --width 1920 --height 1080 --samples 4 --out ./out/preview
+./target/release/symplect3d parity --json ./out/parity.json
+```
+
+`render --gpu` は、2 つの組み込みシーンをハードウェア GPU で描きます。ウィンドウは不要です。基準は引き続き CPU の画像です。GPU の画像は CPU の画像に近いものの、バイト単位では一致せず、GPU やドライバによっても変わることがあります。光、カメラ、時刻を試す用途に使い、最終フレームは `--gpu` なしで描いてください。ハードウェア GPU が見つからなければ失敗し、CPU には切り替わりません。`--gpu-allow-software` を付けると、lavapipe のように CPU 上で動くドライバも使えます。これはテスト用で、速くはなりません。GPU で使えるサンプル数は 1 画素あたり 4096 までです。それを超えると、描画やファイルの書き込みを始める前にエラーになります。
+
+`parity` は同じフレームを両方で描き、所要時間を表示して、画像、面 ID、奥行きを比べます。計測対象の回も含め、すべての回の画像を比べ、1 回でも次のいずれかに当てはまると終了コード `1` で失敗します。画像の PSNR が 50 dB 未満、SSIM が 0.99 未満、差が 2 階調を超える画素が 0.1% を超える、または別の面が写る画素と奥行きが 1% を超えて違う画素が合わせて 0.1% を超える場合です。表示する値は、最初に失敗した回のものです。失敗がなければ最初の回の値を表示します。チャンネル差の最大値は表示するだけで、上限はありません。縁をかすめる光線は一方で当たり、他方で外れることがあり、少数の画素だけが大きく変わるためです。
+
+Apple M3 Pro（Metal）でのフレーム 0 の所要時間です（CPU 11 スレッド / GPU、中央値、ミリ秒。10 回、4K は 5 回。Beauty と Clay の合計で、ファイルの書き出しは含みません）。
+
+| サイズ、サンプル数 | `sunset_pole_clouds` | `snow_shore_macro` |
+| --- | --- | --- |
+| 640×360, 1 | 8.1 / 9.7 | 21.4 / 11.4 |
+| 1920×1080, 1 | 62.3 / 39.4 | 168.4 / 61.0 |
+| 1920×1080, 4 | 214.2 / 98.6 | 656.8 / 165.3 |
+| 3840×2160, 4 | 841.0 / 385.3 | 2651.8 / 638.3 |
+
+640×360、1 サンプルの夕焼けのシーンでは、GPU のほうが遅くなります。測定中は他のプログラムも動いていました。プロセスの最初のフレームでは、シェーダーのコンパイル時間も加わります。この 8 通りの比較では、PSNR は 70.6 dB 以上、SSIM は 0.99998 以上、差が 2 階調を超える画素は 0.0005% 以下、別の面が写った画素は 2 個以下でした。チャンネル差の最大値は 165 です。Vulkan、DirectX 12、OpenGL ES と他社の GPU での描画は未検証です。
 
 ### 自然環境音の合成とプレビュー動画の作成
 
@@ -534,15 +557,17 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 | --- | --- | --- |
 | `info` | `--json` | バージョン、バックエンド、スレッド数、CUDA の要否。feature `wgpu` が有効なら GPU アダプタも表示。JSON にはビルド、CPU、メモリも含む |
 | `list-scenes` | — | シーン名と説明 |
-| `render` | `--scene`, `--pass`, `--width`, `--height`, `--region`, `--frame`, `--frames`, `--fps`, `--samples`, `--shutter`, `--out`, `--qa-json`, `--motion`, `--motion-background`, `--motion-backward`, `--motion-masks`, `--threads`, `--progress` | PNG 連番、任意の QA レポートと動き |
+| `render` | `--scene`, `--pass`, `--width`, `--height`, `--region`, `--frame`, `--frames`, `--fps`, `--samples`, `--shutter`, `--out`, `--qa-json`, `--motion`, `--motion-background`, `--motion-backward`, `--motion-masks`, `--threads`, `--progress`, `--gpu`, `--gpu-allow-software` | PNG 連番、任意の QA レポートと動き |
 | `audio` | `--scene`, `--duration`, `--profile`, `--out` | 48 kHz / 24-bit / stereo WAV |
 | `benchmark` | `--width`, `--height`, `--runs`, `--threads`, `--estimate`, `--json` | このコンピューターでの描画時間と、予定しているフレームの見積もり |
 | `autotune` | `--width`, `--height`, `--runs`, `--json` | スレッド数の目安。設定は変えない |
+| `parity` | `--scene`, `--width`, `--height`, `--frame`, `--samples`, `--runs`, `--threads`, `--json`, `--gpu-allow-software` | 同じフレームの CPU と GPU の所要時間と、画像の差。feature `wgpu` が必要 |
 
 - `--scene` は `sunset_pole_clouds`（`pole`、既定）と `snow_shore_macro`（`shore`）に対応します。`--pass` は `beauty`、`clay`、`both`（既定）、`split`、`timeline` から選びます。
 - 幅、高さ、フレーム数、fps、サンプル数には正の整数を指定します。上限は各辺 32,768 px、1 フレーム 67,108,864 画素、1 画素 16,777,216 サンプルです。フレーム番号は 0 始まりで、`u32` の範囲内に収めます。
 - `--region X,Y,W,H` は、フレームのうちその部分だけを描きます。画素は全体を描いたときと同じビットになり、レポートと `geometry_hash` はその領域のものです。
 - `--shutter` には、180（半フレーム）のように 360 を割り切る角度を指定します。画素の各サンプルが別々の瞬間を写します。サンプル数が 1 だと、ぶれは出ません。動く形は、多くてもサンプル数と同じ枚数の鮮明な像になり、カメラは静止したままで、すべての瞬間をまとめて準備します。
+- `--gpu` は GPU で描きます。feature `wgpu` が必要です。すべての `--pass` と、`--region`、`--shutter`、`--qa-json` に対応し、サンプル数は 4,096 までです。動きのファイルは引き続き CPU で計算します。この feature がないビルドでは、`--gpu` と `parity` は終了コード `2` で終わり、ビルド方法を表示します。
 - `--motion <path.flo>` は、各画素の次フレームまでの動きを Middlebury 形式の `.flo` ファイルに書き出し、`_mask.png`（0 不明、64 画面外、128 隠れる、255 見える）と `_ids.png`（面 ID）を添えます。複数フレームでは各ファイル名にフレーム番号が付きます。水面と空には、`--motion-background` を指定しないかぎり動きがありません。
 - `--motion` に追加できるオプションは 3 つです。`--motion` だけで書き出すファイルは変わりません。ただし `--motion-background` は、不明だった画素を埋めます。`--motion-background` は空、雲、水面に動きを与えます。これは近似です。雲は平均の奥行きにある 1 点として動き、水面はさざ波とともに流れながら波で上下します。`--motion-backward` は前のフレームへの動きを `_back.flo` と `_back_mask.png` に追加します。フレーム 0 ではすべて不明です。`--motion-masks` は `_validity.png`（後ろ向きの動きがあれば `_back_validity.png` も）を追加します。255 は安全にワープできる、192 はいずれかのフレームで物体の縁にある、128 は隠れる、64 は画面外、0 は不明です。ワープした絵を比べるときは、255 の画素だけを使います。
 - `--profile` は `legacy`（既定、v0.3.0 の音）か `balanced` です。legacy の音はエネルギーの大半が 200 Hz 未満にあり、小さなスピーカーでは再生できません。`balanced` は低いうなりを弱め、風の強まりや波に合わせて変化する流れの音と高い擦過音を加えます。30 秒の音声で 200 Hz 未満のエネルギーの割合は、風が 81% から 31% に、波が 88% から 16% に下がります。
@@ -1158,6 +1183,8 @@ $`\mathbf p`$: 画素の中心。$`\mathbf X_{t'}`$: その画素に今写って
 
 `gpu::Gpu` は WGSL カーネルを実行します。利用には cargo の feature `wgpu` が必要です。`Gpu::open` はハードウェア GPU を選び、使う前に 1,024 点のノイズを CPU の結果と照合します。該当する GPU がなければエラーを返すので、呼び出し側は CPU に切り替えれば同じビットを得られます。`Gpu::step_particles` の結果は `ParticleField::step` とビット単位で一致します。ステップ間も粒子は GPU 上に残るので、多くの時刻をまとめて渡してください。`Gpu::fbm3` は多数の点のノイズを一括で計算します。
 
+`Gpu::render` は組み込みシーンを描き、CPU と同じ `DualRenderOutput` を返します。シーンの公開フィールドは自由に変更できます。通常の `f32` で計算するため、結果は CPU に近いだけで、ビットは一致しません。`RenderOptions` のうち対応するのは、領域、シャッター、動くカメラ、露出、トーンマッパーです。それ以外を指定するとエラーを返します。`qa::ParityReport::compare` は、同じフレームの 2 つの描画の差を測ります。
+
 粒子数やステップ数が多い場合は、粒子と時刻の配列を確保する前に `Gpu::check_particle_batch(particles, steps)` でデバイスのサイズ制限を確認してください。ステップが拒否された場合は、再試行の前に入力を確認してください。CPU の `ParticleField::step` は更新値が不正だとパニックになります。
 
 独自の WGSL モジュールは `Gpu::kernel` でコンパイルし、**同じ `Gpu` インスタンス**の `Gpu::launch` で実行します。要素数とパス数がともに正ならデータを 1 ワード以上渡し、配列の範囲内で読み書きします。各要素が書き込めるのは、ほかの要素が読み書きしないワードだけです。カーネルが要素を拒否すると、エラーは最初に失敗したパスの最小の要素番号を示し、入力は変更されません。
@@ -1206,7 +1233,8 @@ $`\mathbf p`$: 画素の中心。$`\mathbf X_{t'}`$: その画素に今写って
 | `src/film.rs` | 液体のプリセット `Liquid` と、壁、床、天井を流れて平らになる薄い層のソルバー `Film` |
 | `src/subsurface.rs` | 皮膚の色素 `Skin`、多層の拡散ソルバー `Subsurface`、半透明の物体のシェーディング |
 | `src/gpu.rs` | feature `wgpu`：ビット照合つきの GPU 選択 `Gpu`、カーネル `Kernel` の実行、ノイズの一括計算、粒子の更新 |
-| `src/gpu/*.wgsl` | `u32` またはネイティブの `f32` による正確な演算、ノイズ、粒子の更新、各カーネルの共通の枠組み |
+| `src/gpu/render.rs` | feature `wgpu`：組み込みシーンをプレビュー用に描く `Gpu::render` |
+| `src/gpu/*.wgsl` | `u32` またはネイティブの `f32` による正確な演算、ノイズ、粒子の更新、各カーネルの共通の枠組み、組み込みシーンのシェーダー |
 | `src/heightmap.rs` | `HeightMap`。地面の上の高さで与えた面とレイの交差 |
 | `src/refraction.rs` | `ClearMedium`。水などの透明な媒質の屈折、フレネル反射、吸収 |
 | `src/caustics.rs` | 波立つ水面の下の底に集まる光 |
@@ -1225,6 +1253,7 @@ $`\mathbf p`$: 画素の中心。$`\mathbf X_{t'}`$: その画素に今写って
 | `src/render.rs` | ロックステップ `try_render_dual` / `render_dual`、`TimelineSchedule`（1 フレーム Beauty⇔Clay ハードカット）、PNG＆分割出力 |
 | `src/audio.rs` | 自然環境音と共鳴モードによる打音の合成、48 kHz 24-bit ステレオ WAV 出力 |
 | `src/qa.rs` | Rust ネイティブの整合性／色ズレ／輝度検証と JSON レポート出力 |
+| `src/qa/parity.rs` | `ParityReport`：同じフレームの 2 つの描画の PSNR、SSIM、最大差、面、奥行きの比較 |
 | `src/balloon.rs` | 体積が変わらない水を包んだゴム膜 `Balloon` と破裂 |
 | `src/drip.rs` | `Drip`: くびれて落ちる滴と、2 面の間の液の糸 |
 | `src/slug.rs` | 粘液の上を這う `Slug` と、跡を作る `TrailPatch` |
@@ -1239,7 +1268,7 @@ $`\mathbf p`$: 画素の中心。$`\mathbf X_{t'}`$: その画素に今写って
 | `src/denoise.rs` | 少ないサンプルの描画向けの、輪郭を保つ À-Trous フィルター |
 | `src/hdr.rs` | 線形画像、合成用バッファー、16 ビット PNG、Radiance HDR、OpenEXR |
 | `src/post.rs` | トーンカーブの前の露出とブルーム（Beauty のみ） |
-| `src/machine.rs` | コマンドライン専用（非公開）: `info`、`benchmark`、`autotune` |
+| `src/machine.rs` | コマンドライン専用（非公開）: `info`、`benchmark`、`autotune`、`parity` |
 | `src/output.rs` | PNG、レポート、WAV を、書き込み完了後に指定の名前へ変更する非公開モジュール |
 | `src/scenes/` | すぐ動かせる組み込みシーン（`sunset_pole_clouds`、`snow_shore_macro`） |
 | `examples/cloth_drape.rs` | 4 種類の布を球に落とし、所要時間と状態のハッシュを表示して OBJ メッシュを書き出す例 |
@@ -1317,7 +1346,7 @@ Claude Opus 5.6 などのマルチモーダルモデルに、元の 2 枚、診�
 - 共有環境では `CARGO_BUILD_JOBS=2` と `RAYON_NUM_THREADS=2` を設定します。ジョブごとに出力先を分け、Linux では `flock` で重いレンダリングを直列化します。
 - 同一条件で `geometry_hash` を比較します。対象は各画素の最初のサンプルのサーフェス ID と、この 2 シーンでは 0.1 mm 単位に丸めた深度です。一致しても、それ以外の変化は検出できません。
 - `cargo test --test render serial_and_rayon` で、Rayon の 1、2、4 スレッドによる描画と粒子の更新を逐次実行と比較します。両パスの RGB バッファ、サーフェス ID、丸め前の深度、粒子の位置と速度がビット単位で一致することを確認します。布は `cargo test --test cloth`、重ねた布は `cargo test --test layered_cloth`、糸は `cargo test --test strand`、皮膚は `cargo test --test subsurface`、葉は `cargo test --test leaf`、液膜は `cargo test --test film`、ししおどしは `cargo test --test shishi_odoshi` で同様に確認します。
-- `cargo test --features wgpu --test gpu` で、その環境のすべてのアダプタについて GPU カーネルの結果が CPU とビット単位で一致することを確認します。アダプタがなければスキップします。`SYMPLECT3D_REQUIRE_GPU=1` を設定すると、スキップせずに失敗します。
+- `cargo test --features wgpu --test gpu` で、その環境のすべてのアダプタについて GPU カーネルの結果が CPU とビット単位で一致することを確認します。アダプタがなければスキップします。`SYMPLECT3D_REQUIRE_GPU=1` を設定すると、スキップせずに失敗します。`--test gpu_render` は同じ条件で、GPU の描画が `ParityReport` の許容範囲で CPU と一致することを確認します。
 - `NEEDS_FIX` の場合は該当フレームを特定し、回帰テストを追加して再描画します。レポートと等倍画像を確認してから `PASS` にします。
 
 ### 6.4 テクスチャと外部素材

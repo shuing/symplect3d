@@ -16,7 +16,8 @@ pub enum BackendKind {
     /// Portable multi-core CPU execution via Rayon.
     CpuRayon,
     /// Vendor-neutral GPU compute via wgpu/WGSL (Metal / Vulkan / DX12). No
-    /// [ComputeBackend] uses it yet. The `gpu` module offers the first kernels.
+    /// [ComputeBackend] uses it yet. The `gpu` module runs kernels and draws the built-in
+    /// scenes without it.
     WgpuPlanned,
 }
 
