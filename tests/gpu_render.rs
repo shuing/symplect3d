@@ -151,6 +151,10 @@ fn waves_with_a_large_phase_match_the_cpu() {
         (shore(1e8, slanted), "phase 1e8"),
         (shore(-3e30, slanted), "phase -3e30"),
         (shore(6e3, slanted), "phase 6e3"),
+        (
+            shore(16_777_215.0, Vec2::NEG_Y),
+            "phase just below a power of two",
+        ),
     ];
     // At one second.
     let (cfg, options) = (config(30, 1), RenderOptions::default());

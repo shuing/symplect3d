@@ -42,17 +42,19 @@ fn ground_height(xz: vec2<f32>) -> f32 {
     return height;
 }
 
-// sin(angle - phase.x) as the CPU rounds it. A sine of a large number is imprecise on a GPU, so
-// phase.y takes the place of phase.x. The CPU rounds the difference to a multiple of `unit`,
-// which moves the waves once the phase is large. Rounding the angle alone has the same effect.
+// The rounded result of one operation. As in native.wgsl, a word that is zero only at run time
+// keeps the compiler from fusing or reordering it with the operations around it.
+fn rounded(x: f32) -> f32 {
+    return bitcast<f32>(bitcast<u32>(x) ^ runtime_zero);
+}
+
+// sin(angle - phase.x) as the CPU rounds it. The rounding of the difference moves the waves
+// once the phase is large, so it has to stay. A sine of a large number is imprecise on a GPU,
+// so the whole turns are taken out afterwards: adding phase.x back is exact where the phase is
+// at least twice the angle, and phase.y then takes its place.
 fn wave(angle: f32, phase: vec2<f32>) -> f32 {
-    let size = abs(angle - phase.x);
-    if size < 1.0 {
-        return sin(angle - phase.y);
-    }
-    // The power of two in `size`, times 2^-23.
-    let unit = bitcast<f32>(bitcast<u32>(size) & 0x7f800000u) * 1.1920928955078125e-7;
-    return sin(round(angle / unit) * unit - phase.y);
+    let difference = rounded(rounded(angle) - phase.x);
+    return sin(rounded(difference + phase.x) - phase.y);
 }
 
 fn first_sine(xz: vec2<f32>) -> f32 {

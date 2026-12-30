@@ -223,7 +223,7 @@
       "src/gpu/pole.wgsl": "cdc4f3ab497f2f267d3daf17349c946b155b07e2567c862d4e3d7400a8197273",
       "src/gpu/real.wgsl": "f104d296da9517a9f569b4421e70098bd2907bc4b37ca884e1878bc712f9671a",
       "src/gpu/render.wgsl": "c84966d86c34159d37e3aa434a5e9506624de1ff8c5eefec6ad1b35a314d2c75",
-      "src/gpu/shore.wgsl": "86789e094dea976e6eea97ab42056aa360ff84df54a6914806d0fc7112d67102"
+      "src/gpu/shore.wgsl": "e07706dbc70b6e87d0707d276e4b3a5c3eeb9bc1f543205da4dce34dc1ff874c"
     }
   }
 }

@@ -499,6 +499,72 @@ mod tests {
         assert_eq!(e.unwrap_err().kind(), ErrorKind::InvalidInput);
     }
 
+    /// The spacing of `f32` doubles at every power of two, so a phase below one and its
+    /// difference from the angle beyond it are not multiples of the same number.
+    #[test]
+    fn the_shader_rounds_waves_like_the_cpu_across_powers_of_two() {
+        use crate::math::portable::sin;
+        const PROBE: &str = "fn kernel(item: u32) {
+            prepare();
+            let k = 2u * item;
+            let xz = bitcast<vec2<f32>>(vec2(data[k], data[k + 1u]));
+            data[k] = bitcast<u32>(first_sine(xz));
+            data[k + 1u] = bitcast<u32>(swell(xz));
+        }";
+        let list = Gpu::list();
+        if list.is_empty() {
+            let required = std::env::var("SYMPLECT3D_REQUIRE_GPU").as_deref() == Ok("1");
+            assert!(!required, "no GPU adapter found");
+            eprintln!("skipped: no GPU adapter");
+            return;
+        }
+        // Steps of a quarter also meet the ties between two multiples.
+        let mut points = vec![Vec2::new(0.0, 5.25)];
+        points.extend((-160..=160).map(|z| Vec2::new(0.0, z as f32 * 0.25)));
+        let data: Vec<u32> = points
+            .iter()
+            .flat_map(|p| p.to_array().map(f32::to_bits))
+            .collect();
+        let mut speeds = vec![16_777_215.0, 0.0, 1.4, 1e8, 3e30];
+        for power in 10..=26 {
+            let edge = (1_u32 << power) as f32;
+            let near = |step: i32| f32::from_bits(edge.to_bits().wrapping_add_signed(step));
+            speeds.extend([near(-1), edge, near(1), edge - 8.0]);
+        }
+        // Pixels are not involved, so the kernel of the picture gives way to the probe.
+        let module = RENDER.replace("fn kernel(", "fn picture(");
+        assert_ne!(module, RENDER);
+        for info in list {
+            let gpu = Gpu::open_where(|other| *other == info).unwrap();
+            let kernel = gpu.kernel(&[&module, SHORE, PROBE]).unwrap();
+            for speed in speeds.iter().flat_map(|&s| [s, -s]) {
+                let mut scene = SnowShoreMacroScene::new();
+                let waves = &mut scene.waves;
+                (waves.speed, waves.wavelength) = (speed, TAU);
+                waves.direction = Vec2::new(0.0, -1.0);
+                let (frame, amplitude) = (waves.at_time(1.0), waves.amplitude);
+                let second = RenderConfig {
+                    frame: 30,
+                    ..config(1)
+                };
+                let (_, words) = sample_words(&scene, second, &Options::default(), 0).unwrap();
+                let items = points.len() as u32;
+                let out = gpu.launch(&kernel, items, &[words], &data).unwrap();
+                for (p, out) in points.iter().zip(out.chunks_exact(2)) {
+                    let [first, swell] = [out[0], out[1]].map(f32::from_bits);
+                    let (sine, height) = (sin(-p.y - speed), frame.swell(*p));
+                    // WGSL allows a sine an error of 2^-11.
+                    assert!(
+                        (first - sine).abs() < 1e-3 && (swell - height).abs() < 1e-3 * amplitude,
+                        "{info}, speed {speed}, z {}: {first} instead of {sine}, {swell} instead of {height}",
+                        p.y
+                    );
+                }
+            }
+        }
+        assert!((sin(-5.25 - 16_777_215.0) + 0.03555).abs() < 1e-5);
+    }
+
     #[test]
     fn a_list_that_does_not_fit_into_memory_is_an_error() {
         assert_eq!(filled(7_u8, 3).unwrap(), [7, 7, 7]);
