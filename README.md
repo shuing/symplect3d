@@ -24,6 +24,70 @@ https://github.com/user-attachments/assets/f676bf66-6932-4edc-9169-6775276110dd
 
 **New here?** Just keep reading, or go straight to [your first picture](#draw-your-first-picture).<br>**Want the details?** The [guide](docs/guide.md) has every command, the math with the code behind it, and the measurements.
 
+## Engine-Only vs. With Opt-in Models / External CC0 Assets
+
+Decide what enters your project. The default is the engine alone.
+
+| Choice | What it adds | License |
+| --- | --- | --- |
+| [Engine only](#1-engine-only-the-default) (default) | The Rust engine | MIT; its Cargo dependencies have permissive licenses of their own |
+| [Engine with opt-in secondary motion](#2-engine-with-opt-in-secondary-motion) | `--features adult-motion` | MIT, with the NatuPy notice |
+| [External CC0 assets](#3-external-cc0-assets-kept-outside-symplect3d) | Files you download yourself | CC0 1.0, from their authors |
+
+### 1. Engine only (the default)
+
+```bash
+git clone https://github.com/tuzuminami/symplect3d.git
+cd symplect3d
+cargo build --release
+```
+
+To use it as a library, run this in your own project. symplect3d is not published on crates.io, so Cargo takes it from the Git tag.
+
+```bash
+cargo add symplect3d --git https://github.com/tuzuminami/symplect3d --tag v0.4.0
+```
+
+The default build has four direct dependencies, `crc32fast`, `glam`, `png` and `rayon`, and leaves `adult-motion` off. symplect3d bundles no 3D mesh files, image textures or motion files. Its own code is MIT, and so are the parts ported from Arm Optimized Routines ([notice](LICENSES/Arm-MIT.txt)). The dependencies, direct and indirect, declare MIT, Apache-2.0, Zlib or 0BSD terms, listed in [LICENSES/dependencies.txt](LICENSES/dependencies.txt).
+
+Check this on your own machine, in the clone, with Python 3.10 or newer:
+
+```bash
+python3 scripts/check_provenance.py --check        # source files and third-party notices (offline)
+python3 scripts/check_provenance.py --check-deps   # declared licenses of the Cargo dependencies
+cargo tree --depth 1 --edges normal                # direct dependencies of the default build
+```
+
+### 2. Engine with opt-in secondary motion
+
+```bash
+cargo build --release --features adult-motion
+```
+
+In your own project:
+
+```bash
+cargo add symplect3d --git https://github.com/tuzuminami/symplect3d --tag v0.4.0 --features adult-motion
+```
+
+This adds `symplect3d::soft_tissue`, for explicitly confirmed adult avatars only. It is adapted from the `400_bra` case of [NatuPy](https://github.com/mino-minomushi/NatuPy) by `mino-minomushi`, MIT, Copyright (c) 2026 るー (`@ru__ru__ru__ru`); the full notice is in [LICENSES/NatuPy-MIT.txt](LICENSES/NatuPy-MIT.txt). No third-party validation CSV is bundled. The coefficient file `src/soft_tissue/400_bra.bin` is part of the source you download either way, but only this feature compiles it in.
+
+### 3. External CC0 assets, kept outside symplect3d
+
+No external 3D asset is in the `symplect3d` crate or repository, and no command here downloads one. If you only want the engine, you never receive them.
+
+Showcase films made outside this repository can use meshes such as the Human Base Meshes bundle v1.4.1 by the Blender community and Blender Studio (its realistic meshes name Dan Ulrich as their author), [CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/). To use the same archive, fetch it into a folder outside the clone and check it before you open it:
+
+```bash
+mkdir ../human-base-meshes && cd ../human-base-meshes
+curl -LO https://download.blender.org/demo/asset-bundles/human-base-meshes/human-base-meshes-bundle-v1.4.1.zip
+shasum -a 256 human-base-meshes-bundle-v1.4.1.zip   # on Linux: sha256sum
+```
+
+The result should be `811f43accbb31a88266d932f8f5563b2d13586fca0ba2693aad1f5fe582b3515`. This project computed that value from the official download on 2026-12-30; it is not a checksum published by Blender. The text inside the `.blend` file places the provided assets under CC0. The same file also has a text block that names a "Rain Rig" under CC BY 4.0 (Blender Foundation, cloud.blender.org), so read both before you rely on it. Credit CC0 1.0 and the authors with your work.
+
+symplect3d has no `.blend` reader: your own code passes vertex and triangle arrays to `mesh::TriangleMesh`. It needs no Blender add-on, GPL or otherwise.
+
 ## Pick your first command
 
 Run these in a clone of the repository ([how to get one](#draw-your-first-picture)). Pictures go to `out/`.
@@ -278,13 +342,16 @@ cargo run --release -- render --scene pole --samples 4 --out out/pole
 
 `out/pole/` now holds a Beauty and a Clay image. Use `--scene shore` for a snowy beach. The [guide](docs/guide.md#3-installation--quick-start) continues from here with films, sound and checks.
 
-### New in version 0.3.0
+### New in version 0.4.0
 
-- **More to draw.** Examples for water balloons that burst (`water_balloon`), a slug on its mucus (`garden_slug`) and a lens at night (`lens_and_light`). `saved_states` keeps a simulation in files, so that frames can be drawn in any order.
-- **More from the command line.** `symplect3d info`, `benchmark` and `autotune` describe and time your computer, `render --threads` sets the number of threads, and `--errors json` reports errors to programs.
-- **Long films and reviews.** [Distributed rendering](docs/distributed-rendering.md) splits a sequence over machines that share a folder. `scripts/review_sheet.py` puts frames side by side for review, and `scripts/pgo.py` can build a somewhat faster binary for your machine.
+- **Water on rocks.** `shore::Whitewater` adds spray, foam, bubbles and wet rock where water runs against a rock, and the `rock_pool` example shows them as a wave breaks into a carved pool.
+- **Layers of cloth.** `cloth::LayeredClothWorld` dresses a moving body in several sheets without letting them cross.
+- **Motion and sound for editing.** `render --motion` can also cover the sky and the water (`--motion-background`, an approximation), point to the previous frame (`--motion-backward`) and write masks for warping (`--motion-masks`). `audio --profile balanced` is a sound that small speakers can play.
+- **Compute once, draw later.** The `impact_take` example computes a collision once and then draws any step from its own file, in any order.
+- **For coding agents.** An [agent skill](skills/symplect3d/SKILL.md) leads to a first checked pair: `npx skills add tuzuminami/symplect3d`.
+- **Adult avatars only.** The cargo feature `adult-motion`, off by default, adds secondary motion for one case, ported from [NatuPy](https://github.com/mino-minomushi/NatuPy).
 
-The Beauty images of the built-in scenes look different from those of 0.2.0, because highlights and soft shadows were corrected. The [changelog](CHANGELOG.md) lists every change with its limits.
+The default images and sound have the same bytes as those of 0.3.0. On the Mac used for this release, 954 Rust tests pass in the default build (11 ignored) and 228 Python tests pass ([measurements](docs/guide.md#measured-on-macos--2026-12-30-jst)). The [changelog](CHANGELOG.md) lists every change with its limits.
 
 ## Works by the owner
 
@@ -308,13 +375,22 @@ Waves on rocks, one frame in Beauty and Clay. A work by the owner, made with Gro
 
 ## What it cannot do yet
 
-- **Water that breaks.** The sea is a moving surface made of formulas. It draws no breaking wave, no spray and no foam. The `lather` example has separate bubbles, but the sea does not use them.
+- **Water that breaks.** The sea is a moving surface made of formulas and draws no breaking wave of its own. For your own scenes, `shore::Whitewater` adds spray, foam and bubbles where water runs against a rock, and the `rock_pool` example shows them with a wave that follows a formula, not a fluid solver.
 - **Flowing water.** The fluid simulation covers air moving in a box and the grains it carries. It does not solve water that flows and splashes. The `liquid_threads` example covers only drops and thin threads.
 - **Breaking rock.** The rigid bodies roll and collide. Rocks do not crack or crumble, and holding a stack perfectly still is not a goal.
 - **Other people's models.** It does not load 3D model or scene files such as glTF, OBJ or USD, or photo textures. Shapes are written in Rust. Light can come from outside: in your own scenes, `envmap::EnvMap` reads an HDRI environment map from a Radiance `.hdr` or OpenEXR file.
 - **Drawing on a GPU.** Pictures are drawn by the processor. The optional GPU part only moves particles and computes noise.
 
-Refraction in water, the sea, clouds and smoke, air flow, rocks, meshes of triangles, cloth, threads and ropes, leaves, skin, soap films, lather, drops, water balloons, a slug and the bamboo fountain are parts for your own scenes, and each has an example program. A path tracer, environment maps, a new material model, adaptive sampling and a denoiser are parts of the library without an example of their own. The two built-in scenes use none of these.
+Refraction in water, the sea, clouds and smoke, air flow, rocks, meshes of triangles, cloth, threads and ropes, leaves, skin, soap films, lather, drops, water balloons, whitewater on rocks, a slug and the bamboo fountain are parts for your own scenes, and each has an example program. A path tracer, environment maps, a new material model, adaptive sampling, a denoiser and layered cloth are parts of the library without an example of their own. The two built-in scenes use none of these.
+
+## Credits
+
+- **Ported code and data.** The `adult-motion` model is a Rust translation of [NatuPy](https://github.com/mino-minomushi/NatuPy) by mino-minomushi (るー, `@ru__ru__ru__ru`, MIT). Sines, cosines, exponentials and powers follow [Arm Optimized Routines](https://github.com/ARM-software/optimized-routines) (MIT).
+- **Design inspiration, without code, data or assets.** [Intertidal](https://github.com/jeantimex/Intertidal) by Yong Su (MIT) for whitewater, [Physika](https://github.com/voyager-so/physika) by voyager-so (Nullframe, Inc., MIT or Apache-2.0) for baking and replay, and [NeDO](https://github.com/zhojyu/nedo) by Jingyu Zhou and co-authors (Apache-2.0) for layered cloth.
+- **Community verification.** `@kininarunote34` (きになるノート LAB) verified symplect3d on Linux with a Ryzen 9 5950X (32 threads) and reported on `--motion` and `audio`. `@proxyhikaru` verified it on Windows 11 with a Core i7-13620H, CPU only, and a custom scene. JukaStudio verified v0.3.0 with Rust 1.85.1 on the CPU, on Linux with 4 threads and on Windows with a Ryzen 7 9700X (16 threads), and compared it with Blender 4.5.9 LTS Cycles on the CPU ([#132](https://github.com/tuzuminami/symplect3d/issues/132)).
+- **AI workflow.** Version 0.4.0 was developed under the owner's direction with Codex Astra, Claude Opus 5.6, Claude Sonnet 5.6 and Gemini 4 Neon.
+
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) has the copyright lines, licenses and pinned revisions.
 
 ## Take part
 

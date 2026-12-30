@@ -22,6 +22,31 @@
       "history": "88c7d20cba8c806bc218eb39bc7726b698b78229",
       "description": "Constants, tables and evaluation order for sin, cos, exp and powf. The local text pairs the attribution in the source with the MIT permission notice it references."
     },
+    "NAT": {
+      "kind": "port",
+      "name": "NatuPy by mino-minomushi",
+      "copyright": "Copyright (c) 2026 るー (@ru__ru__ru__ru)",
+      "spdx": "MIT",
+      "selected": "MIT",
+      "url": "https://github.com/mino-minomushi/NatuPy",
+      "commit": "dfc65a6cee27d32ca167632c95808764f6039b1a",
+      "license": "LICENSES/NatuPy-MIT.txt",
+      "sha256": "d5f37752b272687b9acb9d6a70fb906e200059ebe286591945eafba28901c951",
+      "files": [
+        "scripts/convert_natupy.py",
+        "src/soft_tissue.rs",
+        "src/soft_tissue/400_bra.bin.license",
+        "src/soft_tissue/coefficients.rs",
+        "src/soft_tissue/dynamics.rs",
+        "src/soft_tissue/history.rs",
+        "src/soft_tissue/readout.rs",
+        "src/soft_tissue/tests.rs"
+      ],
+      "assets": {
+        "src/soft_tissue/400_bra.bin": "188885617e804c2f8504278e299c2f70da1a17efd49620d3f056ff3f71157e1a"
+      },
+      "description": "Rust translation of the reduced-order secondary motion model for one case, 400_bra, with its coefficient data, behind the opt-in adult-motion feature. For adult avatars only."
+    },
     "PHY": {
       "kind": "inspiration",
       "name": "Physika by voyager-so",
@@ -46,17 +71,17 @@
       "sha256": "d73bc0438b42ac7a60ffe3f748a888b3c5ed34f2662185848bb4813a2d7bec63",
       "description": "Design reference for whitewater transitions and visualization."
     },
-    "NAT": {
+    "NEDO": {
       "kind": "inspiration",
-      "name": "NatuPy by mino-minomushi",
-      "copyright": "Copyright (c) 2026 るー (@ru__ru__ru__ru)",
-      "spdx": "MIT",
+      "name": "Neural Deformable Optimizer (NeDO) by zhojyu",
+      "copyright": "Copyright 2026 Jingyu Zhou, Chenyang Zhou, Junjie Cao, Miles Macklin, Anka He Chen",
+      "spdx": "Apache-2.0",
       "scope": "project",
-      "url": "https://github.com/mino-minomushi/NatuPy",
-      "commit": "dfc65a6cee27d32ca167632c95808764f6039b1a",
+      "url": "https://github.com/zhojyu/nedo",
+      "commit": "1e398322139b3c47165b149adeb1ff3d48c97830",
       "license": "LICENSE",
-      "sha256": "d5f37752b272687b9acb9d6a70fb906e200059ebe286591945eafba28901c951",
-      "description": "Reference for reduced-order secondary motion. No model port or coefficient data is included."
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "description": "Design reference for interleaved penetration truncation in cloth::LayeredClothWorld, after arXiv:2612.31513v2."
     }
   },
   "inventory": {

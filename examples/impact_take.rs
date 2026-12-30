@@ -3,7 +3,7 @@
 // Bake and replay inspired by Physika by voyager-so. Engine MIT OR Apache-2.0,
 // Copyright (c) 2026 Nullframe, Inc. No Physika code, add-on or binaries included.
 // https://github.com/voyager-so/physika/blob/8afe8689e6494778b46c5f6d72001c03178362d1/README.md
-// https://github.com/voyager-so/physika/blob/8afe8689e6494778b46c5f6d72001c03178362d1/LICENSE
+// https://github.com/voyager-so/physika/blob/8afe8689e6494778b46c5f6d72001c03178362d1/engine/LICENSE-MIT
 //! Two blocks collide in the air. The collision is computed once and every step of 1/240 s
 //! gets a file with its poses and contacts. Any step is then drawn from its own file, in any
 //! order. Without arguments the frames around the first contact are drawn backwards.

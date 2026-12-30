@@ -1,6 +1,6 @@
 [English](guide.md) | [日本語](guide.ja.md) | 简体中文 | [返回入门页](../README.zh-CN.md)
 
-# symplect3d 详细指南 (v0.3.0)
+# symplect3d 详细指南 (v0.4.0)
 
 > **symplect3d** 是一套独立于 CUDA 的 Rust 库和命令行工具，用于构建程序化 3D 场景、同步渲染 Beauty 与 Clay，并合成自然环境音。
 
@@ -10,9 +10,9 @@
 
 - [1. 概述与设计理念](#1-概述与设计理念)
 - [2. 前置环境与已验证运行环境](#2-前置环境与已验证运行环境)
-  <br>[macOS 实测 · 2026-12-29 JST](#macos-实测--2026-12-29-jst) · [Linux 与 Windows](#linux-与-windows) · [冒烟渲染 · 640×360](#冒烟渲染--640360)
+  <br>[macOS 实测 · 2026-12-30 JST](#macos-实测--2026-12-30-jst) · [Linux 与 Windows](#linux-与-windows) · [冒烟渲染 · 640×360](#冒烟渲染--640360)
 - [3. 安装与快速开始](#3-安装与快速开始)
-  <br>[构建并查看内置场景](#构建并查看内置场景) · [分七个阶段绘制一张画面](#分七个阶段绘制一张画面) · [渲染两个场景并导出 QA JSON](#渲染两个场景并导出-qa-json) · [用 OpenCV 检查两组图像](#用-opencv-检查两组图像) · [性能测试与可复现性检查](#性能测试与可复现性检查) · [预览单帧硬切](#预览单帧硬切) · [布料模拟](#布料模拟) · [线绳模拟](#线绳模拟) · [皮肤着色](#皮肤着色) · [皮肤上流淌的液体](#皮肤上流淌的液体) · [台风中的飞叶](#台风中的飞叶) · [模拟惊鹿并听取敲击声](#模拟惊鹿并听取敲击声) · [把水面画到地平线](#把水面画到地平线) · [看进清水](#看进清水) · [在地面上铺一团云](#在地面上铺一团云) · [让粉尘云沿斜坡流下](#让粉尘云沿斜坡流下) · [让岩石滚下斜坡](#让岩石滚下斜坡) · [让运动的物体模糊](#让运动的物体模糊) · [让地平线蒙上雾气](#让地平线蒙上雾气) · [放置数万块岩石](#放置数万块岩石) · [平滑地绘制垂落的布](#平滑地绘制垂落的布) · [让泡沫沿墙滑落](#让泡沫沿墙滑落) · [追踪两帧之间的运动](#追踪两帧之间的运动) · [水气球模拟](#水气球模拟) · [让蛞蝓爬行](#让蛞蝓爬行) · [让液体滴落并拉丝](#让液体滴落并拉丝) · [捻一根绳](#捻一根绳) · [让秋叶飘落](#让秋叶飘落) · [透过镜头观看](#透过镜头观看) · [从保存的状态渲染](#从保存的状态渲染) · [在 GPU 上运行内核](#在-gpu-上运行内核) · [合成自然环境音并编码预览视频](#合成自然环境音并编码预览视频) · [CLI 命令参考](#cli-命令参考) · [Rust 库调用示例](#rust-库调用示例) · [区域、附加图像与状态保存](#区域附加图像与状态保存)
+  <br>[构建并查看内置场景](#构建并查看内置场景) · [分七个阶段绘制一张画面](#分七个阶段绘制一张画面) · [渲染两个场景并导出 QA JSON](#渲染两个场景并导出-qa-json) · [用 OpenCV 检查两组图像](#用-opencv-检查两组图像) · [性能测试与可复现性检查](#性能测试与可复现性检查) · [预览单帧硬切](#预览单帧硬切) · [布料模拟](#布料模拟) · [保存碰撞过程并绘制任意一步](#保存碰撞过程并绘制任意一步) · [线绳模拟](#线绳模拟) · [皮肤着色](#皮肤着色) · [为成人虚拟形象添加次级运动](#为成人虚拟形象添加次级运动) · [皮肤上流淌的液体](#皮肤上流淌的液体) · [台风中的飞叶](#台风中的飞叶) · [模拟惊鹿并听取敲击声](#模拟惊鹿并听取敲击声) · [把水面画到地平线](#把水面画到地平线) · [看进清水](#看进清水) · [让海浪冲进岩石潮池](#让海浪冲进岩石潮池) · [在地面上铺一团云](#在地面上铺一团云) · [让粉尘云沿斜坡流下](#让粉尘云沿斜坡流下) · [让岩石滚下斜坡](#让岩石滚下斜坡) · [让运动的物体模糊](#让运动的物体模糊) · [让地平线蒙上雾气](#让地平线蒙上雾气) · [放置数万块岩石](#放置数万块岩石) · [平滑地绘制垂落的布](#平滑地绘制垂落的布) · [让泡沫沿墙滑落](#让泡沫沿墙滑落) · [追踪两帧之间的运动](#追踪两帧之间的运动) · [水气球模拟](#水气球模拟) · [让蛞蝓爬行](#让蛞蝓爬行) · [让液体滴落并拉丝](#让液体滴落并拉丝) · [捻一根绳](#捻一根绳) · [让秋叶飘落](#让秋叶飘落) · [透过镜头观看](#透过镜头观看) · [从保存的状态渲染](#从保存的状态渲染) · [在 GPU 上运行内核](#在-gpu-上运行内核) · [合成自然环境音并编码预览视频](#合成自然环境音并编码预览视频) · [CLI 命令参考](#cli-命令参考) · [Rust 库调用示例](#rust-库调用示例) · [区域、附加图像与状态保存](#区域附加图像与状态保存)
 - [4. 数学公式与代码的对应关系](#4-数学公式与代码的对应关系)
   <br>[4.1 一张画面的七个阶段](#41-一张画面的七个阶段) · [4.2 距离场与球体追踪](#42-距离场与球体追踪) · [4.3 平滑并集](#43-平滑并集) · [4.4 软阴影](#44-软阴影) · [4.5 噪声与云](#45-噪声与云) · [4.6 波的叠加](#46-波的叠加) · [4.7 积分方法与名称](#47-积分方法与名称) · [4.8 布料与线绳](#48-布料与线绳) · [4.9 次表面散射](#49-次表面散射) · [4.10 惊鹿](#410-惊鹿) · [4.11 色调曲线](#411-色调曲线) · [4.12 抖动](#412-抖动) · [4.13 穿过水的光](#413-穿过水的光) · [4.14 海浪](#414-海浪) · [4.15 烟中的光](#415-烟中的光) · [4.16 保持体积的空气](#416-保持体积的空气) · [4.17 相互接触的岩石](#417-相互接触的岩石) · [4.18 运动模糊](#418-运动模糊) · [4.19 寻找最先碰到的三角形](#419-寻找最先碰到的三角形) · [4.20 肥皂膜的颜色](#420-肥皂膜的颜色) · [4.21 画面上的运动](#421-画面上的运动)
 - [5. 架构与核心不变量（AI 智能体契约）](#5-架构与核心不变量ai-智能体契约)
@@ -20,6 +20,7 @@
 - [6. AI 工作流与多智能体编排经验](#6-ai-工作流与多智能体编排经验)
   <br>[6.1 分层多智能体编排](#61-分层多智能体编排) · [6.2 结合 OpenCV 进行视觉评审](#62-结合-opencv-进行视觉评审) · [6.3 分阶段质检与迭代](#63-分阶段质检与迭代)
 - [7. 路线图](#7-路线图)
+- [致谢](#致谢)
 - [参与贡献](#参与贡献)
 - [许可证](#许可证)
 
@@ -42,24 +43,26 @@
 
 构建库和 CLI 需要 Rust 与 Cargo **1.85 或更高版本**（Edition 2021）。可选工具包括用于诊断的 Python **3.10 或更高版本**、OpenCV 和 NumPy，以及用于视频的 FFmpeg（含 libx265）和 FFprobe。
 
-### macOS 实测 · 2026-12-29 JST
+### macOS 实测 · 2026-12-30 JST
 
-本章的数值都来自在一台 Mac 上运行 v0.3.0 代码的结果。计时期间这台 Mac 基本处于空闲状态（load average 约 2）。
+除冒烟渲染的耗时（在 v0.3.0 和 v0.2.0 上测得）外，本章的数值都来自在一台 Mac 上运行 v0.4.0 代码的结果。音频计时期间的 load average 约为 4。
 
 | 项目 | 本机实测结果 |
 | --- | --- |
 | OS / Kernel | macOS 27.2.1 · `Darwin 27.2.0 arm64` |
 | CPU / GPU / RAM | Apple M3 Pro · 5 个性能核心 + 6 个能效核心 · 14 核 GPU · 18 GB RAM |
 | Rust / Cargo | `1.101.0` · Clippy 和测试在 `1.85.1` 上同样通过 |
-| Python / OpenCV / NumPy | `Python 3.10.11` / `OpenCV 5.1.0` / `NumPy 2.2.6` |
-| `cargo test --locked` | **815 passed, 0 failed**，11 ignored · 库 280 + 命令行 26 + 集成 448 + 示例 7 + 文档 54 · 编译器警告 0 |
-| `SYMPLECT3D_REQUIRE_GPU=1 cargo test --locked --features wgpu` | **833 passed, 0 failed**，11 ignored · 包含在 Apple M3 Pro 上通过 Metal 运行的 `tests/gpu.rs` 中 13 项测试 |
-| `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` （Clippy、rustdoc），`--features wgpu` 下同样通过 |
-| `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_farm.py scripts/test_pgo.py scripts/test_release_check.py scripts/test_review_sheet.py` | **98 passed, 0 failed** |
-| 风声 · `sunset_pole_clouds` · 3.00 秒 | `11.0 ms` · 48 kHz / 24-bit / stereo PCM WAV · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
-| 风声 · `snow_shore_macro` · 3.00 秒 | `11.0 ms` · RMS `-17.27 dBFS` · Peak `-3.00 dBFS` |
+| Python / OpenCV / NumPy | `Python 3.10.13` / `OpenCV 5.1.0` / `NumPy 2.2.6` |
+| `cargo test --locked` | **954 passed, 0 failed**，11 ignored · 库 322 + 命令行 26 + 集成 540 + 示例 7 + 文档 59 · 编译器警告 0 |
+| `cargo test --locked --features adult-motion` | **961 passed, 0 failed**，11 ignored |
+| `SYMPLECT3D_REQUIRE_GPU=1 cargo test --locked --features wgpu` | **972 passed, 0 failed**，11 ignored · 包含在 Apple M3 Pro 上通过 Metal 运行的 `tests/gpu.rs` 中 13 项测试 |
+| `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` · Clippy 在 `--features wgpu`、`--features adult-motion`、`--all-features` 下同样通过，rustdoc 在 `--features wgpu` 和 `--all-features` 下同样通过 |
+| `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_release_check.py scripts/test_pgo.py scripts/test_farm.py scripts/test_review_sheet.py scripts/test_provenance.py scripts/test_compare_artifacts.py` | **228 passed, 0 failed** |
+| `python3 scripts/check_provenance.py --check` | **PASS** · `--check-deps` 同样通过 |
+| 风声 · `sunset_pole_clouds` · 3.00 秒 | `9.7 ms`（9 次的中位数） · 48 kHz / 24-bit / stereo PCM WAV · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
+| 风声 · `snow_shore_macro` · 3.00 秒 | `7.9 ms`（9 次的中位数） · RMS `-17.27 dBFS` · Peak `-3.00 dBFS` |
 
-两个 WAV 文件都与 v0.2.0 的逐字节一致。
+两个 WAV 文件都与 v0.3.0 的逐字节一致。
 
 ### Linux 与 Windows
 
@@ -69,7 +72,7 @@
 
 ### 冒烟渲染 · 640×360
 
-设置为 `--pass both --frame 0 --frames 1 --fps 30 --samples 1`。`scripts/bench.py` 将当前构建与 v0.2.0 交替运行，每种 Rayon 线程数各渲染 11 次。表中的中位数按“渲染耗时 / CPU 时间”列出，单位为 ms。渲染耗时包括光线追踪、着色和几何哈希计算。CPU 时间是整个进程中所有线程使用时间之和，包括 QA 和 PNG 写入。
+设置为 `--pass both --frame 0 --frames 1 --fps 30 --samples 1`。耗时是在 v0.3.0 上测得的：`scripts/bench.py` 将该版本与 v0.2.0 交替运行，每种 Rayon 线程数各渲染 11 次。表中的中位数按“渲染耗时 / CPU 时间”列出，单位为 ms。渲染耗时包括光线追踪、着色和几何哈希计算。CPU 时间是整个进程中所有线程使用时间之和，包括 QA 和 PNG 写入。
 
 | 场景与线程数 | v0.2.0 | v0.3.0 |
 | --- | --- | --- |
@@ -80,7 +83,7 @@
 | `snow_shore_macro` · 2 | 142.4 / 252.8 | 59.8 / 124.4 |
 | `snow_shore_macro` · 4 | 66.5 / 265.6 | 34.2 / 139.7 |
 
-在这组测量中，v0.3.0 的 CPU 时间比 v0.2.0 少 47% 到 52%。两个版本的图像有意地有所不同：v0.3.0 用 GGX 绘制太阳高光，金属不再接收来自天空和地面的漫反射光，软阴影也不再跳过薄物体（[#91](https://github.com/tuzuminami/symplect3d/issues/91)、[#95](https://github.com/tuzuminami/symplect3d/issues/95)）。在 640×360、第 0 帧下，电线杆场景 2.2%、海岸场景 9.6% 的 Beauty 像素相差超过 255 级中的 2 级。海岸场景的 Clay PNG 与 v0.2.0 逐字节一致，电线杆场景的 Clay 有 0.003% 的像素相差 1 级，两个 `geometry_hash` 值没有变化。
+在 2026-12-30 的发布检查中，v0.4.0 写出的基准图像和 QA 报告与 v0.3.0 逐字节一致。在这组测量中，v0.3.0 的 CPU 时间比 v0.2.0 少 47% 到 52%。两个版本的图像有意地有所不同：v0.3.0 用 GGX 绘制太阳高光，金属不再接收来自天空和地面的漫反射光，软阴影也不再跳过薄物体（[#91](https://github.com/tuzuminami/symplect3d/issues/91)、[#95](https://github.com/tuzuminami/symplect3d/issues/95)）。在 640×360、第 0 帧下，电线杆场景 2.2%、海岸场景 9.6% 的 Beauty 像素相差超过 255 级中的 2 级。海岸场景的 Clay PNG 与 v0.2.0 逐字节一致，电线杆场景的 Clay 有 0.003% 的像素相差 1 级，两个 `geometry_hash` 值没有变化。
 
 | 指标（2 线程） | `sunset_pole_clouds` | `snow_shore_macro` |
 | --- | --- | --- |
@@ -99,6 +102,8 @@
 | Rust + OpenCV | **PASS** | **PASS** |
 
 ## 3. 安装与快速开始
+
+如何在仅用引擎、可选的 `adult-motion` feature 和外部 CC0 素材之间选择，以及如何在本机核对许可证，请见 README 的[仅用引擎，还是加上可选模型与外部 CC0 素材](../README.zh-CN.md#仅用引擎还是加上可选模型与外部-cc0-素材)。
 
 下文部分小节的耗时和负载，来自 v0.1.2 使用的共享 Linux 虚拟机（Debian 13、Linux 6.12、x86-64、Intel Xeon、8 个 vCPU、15 GiB 内存、无硬件 GPU）。相应位置都注明了这一点，此后没有重新测量。第 2 章的数值以及标明 Apple M3 Pro 的数值来自 Mac。
 
@@ -226,6 +231,16 @@ RAYON_NUM_THREADS=2 cargo run --release --example cloth_drape -- 64 60 ./out/clo
 
 在 v0.1.2 的 Linux 虚拟机上，64×64 顶点的布料每帧耗时中位数为 3.3～3.5 ms（16 个子步，包含风场噪声计算）。达到 65,536 个顶点的布料会使用 Rayon 工作线程。在 8 个 vCPU、平均负载约为 20 时，256×256 顶点的耗时中位数在单线程下为 54～79 ms，在 4 线程下为 33～148 ms，最快的一帧分别为 46 ms 和 26 ms。每个子步有三个短暂的并行阶段，都要等待最慢的线程，因此在繁忙的机器上请用单线程计算大块布料。
 
+### 保存碰撞过程并绘制任意一步
+
+```bash
+cargo run --release --example impact_take
+cargo run --release --example impact_take -- bake out/impact
+cargo run --release --example impact_take -- render out/impact 60 48 56
+```
+
+两个方块在空中相撞。碰撞只计算一次，每个 1/240 秒的步长都把姿态和接触写入一个文件。之后任意一步都可以只凭自己的文件按任意顺序绘制。不带参数时，会把首次接触前后的帧按倒序画到 `out/impact_take`。这些文件只用于绘制；若要继续模拟，请从头重新计算。保存后重放的思路借鉴自 [Physika](https://github.com/voyager-so/physika)，未包含任何 Physika 代码。
+
 ### 线绳模拟
 
 ```bash
@@ -245,6 +260,14 @@ RAYON_NUM_THREADS=2 cargo run --release --example skin_fingers -- 960 540 4 ./ou
 示例从侧面照亮四根手指，并渲染 Beauty 和 Clay。浅色、泛红、中等和深色皮肤的颜色完全由黑色素和血液含量决定。红光会越过明暗交界线，并透过指间的薄蹼。参数依次为宽度、高度、每像素采样数和可选的输出目录，目录中会保存两张 PNG 和 QA JSON。程序会输出 QA 报告。两张空白图像也能达到 0 px 一致，因此画面中没有皮肤时程序会以失败退出。内置场景目前还没有使用皮肤。
 
 在 v0.1.2 的 Linux 虚拟机上，每种皮肤的查找表计算约需 5 ms。以 640×360、每像素 1 个采样渲染一帧，在主机繁忙时运行 5 次，中位数为单线程 442 ms、2 线程 206 ms、4 线程 126 ms，最快分别为 225 ms、114 ms 和 71 ms。各线程数生成的 PNG 逐字节一致。
+
+### 为成人虚拟形象添加次级运动
+
+```bash
+cargo test --locked --features adult-motion --lib soft_tissue
+```
+
+cargo 特性 `adult-motion` 默认关闭，它提供 `soft_tissue::SwayModel`，即 [NatuPy](https://github.com/mino-minomushi/NatuPy) 中 `400_bra` 这一个算例的 Rust 移植。它**仅用于成人虚拟形象**，调用方必须确认对象为成年人。它不保证医学准确性，也不评价服装性能。上面的命令运行该模型的测试。在自己的 crate 中使用时，请运行 `cargo add symplect3d --git https://github.com/tuzuminami/symplect3d --tag v0.4.0 --features adult-motion`。
 
 ### 皮肤上流淌的液体
 
@@ -374,6 +397,15 @@ cargo run --release --example moving_shapes -- ./out/moving
 
 刚体和相机都在运动。程序写出两帧画面及其间的运动，并另存一张图案错开 3 个像素的下一帧，作为供诊断发现的缺陷。它还打印预测位置的误差。
 
+CLI 也可以写出运动数据。下面的命令渲染电线杆场景的第 1 帧和第 2 帧，同时输出向前和向后的运动以及有效性掩码。加上 `--motion-background` 后，天空、云和水面也会带有运动。各选项的含义见 [CLI 命令参考](#cli-命令参考)。
+
+```bash
+./target/release/symplect3d render --scene sunset_pole_clouds --pass beauty \
+  --width 640 --height 360 --frame 1 --frames 2 --fps 30 --samples 1 \
+  --out ./out/motion --motion ./out/motion/m.flo \
+  --motion-background --motion-backward --motion-masks
+```
+
 ### 水气球模拟
 
 ```bash
@@ -477,6 +509,13 @@ WGPU_BACKEND=vulkan LP_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
   --duration 3.0 --out ./out/pole_wind.wav
 ```
 
+`--profile balanced` 为小型扬声器降低 200 Hz 以下的能量，渲染同一场景的声音。默认的 `legacy` 与 v0.3.0 的声音相同。
+
+```bash
+./target/release/symplect3d audio --scene sunset_pole_clouds \
+  --profile balanced --duration 3.0 --out ./out/pole_wind_balanced.wav
+```
+
 ```bash
 RAYON_NUM_THREADS=2 ./target/release/symplect3d render \
   --scene pole --pass beauty --width 320 --height 180 \
@@ -516,7 +555,7 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 ### Rust 库调用示例
 
 ```bash
-cargo add --git https://github.com/tuzuminami/symplect3d
+cargo add symplect3d --git https://github.com/tuzuminami/symplect3d --tag v0.4.0
 ```
 
 Cargo 会忽略依赖包的 release 配置。要达到上述速度，请在自己工作区的 `[profile.release]` 中设置 `codegen-units = 1` 和 `lto = "fat"`。输出不受这些设置影响。
@@ -1173,6 +1212,7 @@ $`\mathbf p`$：像素中心。$`\mathbf X_{t'}`$：该像素当前显示的点�
 | `src/caustics.rs` | 起伏水面下汇聚到水底的光 |
 | `src/sea.rs` | 用 FFT 生成的多种波长的波浪 `Sea` |
 | `src/shore.rs` | `Whitewater`，用数量有上限的示踪粒子表示水撞击岩石处的气泡、泡沫和飞沫，并计算岩石的湿润程度 |
+| `src/soft_tissue.rs`、`src/soft_tissue/` | 特性 `adult-motion`：仅用于成人虚拟形象的次级运动 `SwayModel` |
 | `src/medium.rs` | `DensityGrid` 与 `Medium`：带单次散射和阴影的烟、尘与云 |
 | `src/fluid.rs` | `FluidGrid`，盒中保持体积、携带颗粒的空气 |
 | `src/rigid.rs` | `RigidWorld`，带接触、摩擦和反弹的凸刚体 |
@@ -1254,6 +1294,12 @@ $`\mathbf p`$：像素中心。$`\mathbf X_{t'}`$：该像素当前显示的点�
 
 修改本仓库的智能体请从 [AGENTS.md](../AGENTS.md) 和[智能体工作流程](agent-workflow.md)（均为英文）开始。[14 个复现用提示词](../prompts/recipes.zh-CN.md)为每个镜头配有 Rust 示例和目视检查的关键时刻，例如水滴脱离的一帧。
 
+只需*使用* symplect3d 的智能体可以安装 [`skills/symplect3d/SKILL.md`](../skills/symplect3d/SKILL.md) 中的技能。它涵盖渲染成对图像、排查 QA 失败以及用场景 API 构建镜头。
+
+```bash
+npx skills add tuzuminami/symplect3d
+```
+
 ### 6.1 分层多智能体编排
 
 由上层编排器（如 Grok Bot、Muse、Dot、Antigravity 或 MuseWonder）管理创意要求、输出路径、CPU 预算和验收标准。为 Codex 和 Claude Code 等编码智能体分配范围明确的实现与交叉评审任务。要求各方返回命令、帧号、报告和图像，便于其他评审者复现。
@@ -1276,8 +1322,18 @@ $`\mathbf p`$：像素中心。$`\mathbf X_{t'}`$：该像素当前显示的点�
 - **v0.1.0** 发布了 CPU 渲染器、物理场、两个场景、音频、时间轴 CLI、OpenCV 诊断和三语文档。
 - **v0.2.0** 为库增加了清水中的折射光、海浪、烟和云、空气流动、刚体、运动模糊、三角网格与大量放置、泡沫和画面上的运动，并附带各自的示例。
 - **v0.3.0** 增加了水气球、蛞蝓、液滴与拉丝、绳索、相互接触的树叶、支持环境贴图的路径追踪器、分层材质、自适应采样、降噪、HDR 输出、机器可读的命令行和多机渲染。Beauty 的光照也有变化（[CHANGELOG](../CHANGELOG.md)）。
+- **v0.4.0** 增加了水冲击岩石处的飞沫、泡沫、气泡和湿润岩面、运动的身体无法穿透的多层布料、指向前一帧的运动和背景运动及有效性掩码、balanced 音频配置、碰撞过程的保存、智能体技能，以及启用 `adult-motion` 时的成人虚拟形象次级运动。默认的图像和声音与 v0.3.0 逐字节一致。
 - **进行中：** 不改变任何比特的加速（[#1](https://github.com/tuzuminami/symplect3d/issues/1)）。
-- **后续考虑：** 破碎的浪。以上仅为方向，没有时间表。
+- **后续考虑：** 以流体方式求解的破碎浪。以上仅为方向，没有时间表。
+
+## 致谢
+
+- **移植的代码与数据。** `soft_tissue`（特性 `adult-motion`）是 mino-minomushi（るー，`@ru__ru__ru__ru`）的 [NatuPy](https://github.com/mino-minomushi/NatuPy)（MIT）的 Rust 移植。正弦、余弦、指数和幂函数遵循 [Arm Optimized Routines](https://github.com/ARM-software/optimized-routines)（MIT）。
+- **仅借鉴设计思路，未包含任何代码或素材。** Yong Su 的 [Intertidal](https://github.com/jeantimex/Intertidal)（MIT）、Nullframe, Inc. 的 [Physika](https://github.com/voyager-so/physika)（MIT OR Apache-2.0），以及 Jingyu Zhou、Chenyang Zhou、Junjie Cao、Miles Macklin、Anka He Chen 的 [NeDO](https://github.com/zhojyu/nedo)（Apache-2.0）。
+- **社区验证。** `@kininarunote34`（きになるノート LAB）在 Linux 的 Ryzen 9 5950X（32 线程）上做了验证，并对 `--motion` 和 `audio` 提出了反馈。`@proxyhikaru` 在 Windows 11 的 Core i7-13620H 上验证了纯 CPU 渲染和自定义场景。JukaStudio 使用 Rust 1.85.1 仅在 CPU 上验证了 v0.3.0：Linux（4 线程）和搭载 Ryzen 7 9700X 的 Windows（16 线程），并与 Blender 4.5.9 LTS 的 Cycles（CPU）做了对比（[#132](https://github.com/tuzuminami/symplect3d/issues/132)）。
+- **AI 工作流。** 本项目的开发有 Codex Astra、Claude Opus 5.6、Claude Sonnet 5.6 和 Gemini 4 Neon 参与。
+
+固定的提交和许可证见 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。
 
 ## 参与贡献
 

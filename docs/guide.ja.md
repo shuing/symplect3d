@@ -1,6 +1,6 @@
 [English](guide.md) | 日本語 | [简体中文](guide.zh-CN.md) | [入口へ戻る](../README.ja.md)
 
-# symplect3d 詳しいガイド (v0.3.0)
+# symplect3d 詳しいガイド (v0.4.0)
 
 > **symplect3d** は、プロシージャル 3D シーンの構築、Beauty と Clay の同時レンダリング、自然環境音の合成を行う CUDA 非依存の Rust ライブラリと CLI です。
 
@@ -10,9 +10,9 @@
 
 - [1. 概要と設計思想](#1-概要と設計思想)
 - [2. 前提環境と動作検証済み環境](#2-前提環境と動作検証済み環境)
-  <br>[macOS での実測 · 2026-12-29 JST](#macos-での実測--2026-12-29-jst) · [Linux と Windows](#linux-と-windows) · [スモークレンダリング · 640×360](#スモークレンダリング--640360)
+  <br>[macOS での実測 · 2026-12-30 JST](#macos-での実測--2026-12-30-jst) · [Linux と Windows](#linux-と-windows) · [スモークレンダリング · 640×360](#スモークレンダリング--640360)
 - [3. 導入手順と使い方（クイックスタート）](#3-導入手順と使い方クイックスタート)
-  <br>[ビルドと組み込みシーンの確認](#ビルドと組み込みシーンの確認) · [1 枚の絵を 7 段階で描く](#1-枚の絵を-7-段階で描く) · [両シーンのレンダリングと QA JSON の出力](#両シーンのレンダリングと-qa-json-の出力) · [OpenCV で 2 組の画像を検証](#opencv-で-2-組の画像を検証) · [ベンチマークと再現性の確認](#ベンチマークと再現性の確認) · [1 フレームのハードカットを確認](#1-フレームのハードカットを確認) · [布のシミュレーション](#布のシミュレーション) · [糸のシミュレーション](#糸のシミュレーション) · [皮膚のシェーディング](#皮膚のシェーディング) · [肌を流れる液体](#肌を流れる液体) · [台風に舞う葉](#台風に舞う葉) · [ししおどしの動きと打音](#ししおどしの動きと打音) · [水平線まで水面を描く](#水平線まで水面を描く) · [澄んだ水をのぞく](#澄んだ水をのぞく) · [地面に雲を置く](#地面に雲を置く) · [斜面に粉の雲を流す](#斜面に粉の雲を流す) · [斜面に岩を転がす](#斜面に岩を転がす) · [動くものをぶれさせる](#動くものをぶれさせる) · [水平線をかすませる](#水平線をかすませる) · [何万個もの岩を置く](#何万個もの岩を置く) · [垂れた布をなめらかに描く](#垂れた布をなめらかに描く) · [泡を壁に滑らせる](#泡を壁に滑らせる) · [2 フレーム間の動きを追う](#2-フレーム間の動きを追う) · [水風船のシミュレーション](#水風船のシミュレーション) · [ナメクジを這わせる](#ナメクジを這わせる) · [液を滴らせて糸を引く](#液を滴らせて糸を引く) · [縄をよる](#縄をよる) · [落ち葉を降らせる](#落ち葉を降らせる) · [レンズを通して見る](#レンズを通して見る) · [保存した状態から描く](#保存した状態から描く) · [GPU でのカーネル実行](#gpu-でのカーネル実行) · [自然環境音の合成とプレビュー動画の作成](#自然環境音の合成とプレビュー動画の作成) · [CLI リファレンス](#cli-リファレンス) · [Rust ライブラリとしての利用例](#rust-ライブラリとしての利用例) · [領域、追加の画像、状態の保存](#領域追加の画像状態の保存)
+  <br>[ビルドと組み込みシーンの確認](#ビルドと組み込みシーンの確認) · [1 枚の絵を 7 段階で描く](#1-枚の絵を-7-段階で描く) · [両シーンのレンダリングと QA JSON の出力](#両シーンのレンダリングと-qa-json-の出力) · [OpenCV で 2 組の画像を検証](#opencv-で-2-組の画像を検証) · [ベンチマークと再現性の確認](#ベンチマークと再現性の確認) · [1 フレームのハードカットを確認](#1-フレームのハードカットを確認) · [布のシミュレーション](#布のシミュレーション) · [衝突を保存して好きなステップを描く](#衝突を保存して好きなステップを描く) · [糸のシミュレーション](#糸のシミュレーション) · [皮膚のシェーディング](#皮膚のシェーディング) · [成人アバターに二次的な揺れを加える](#成人アバターに二次的な揺れを加える) · [肌を流れる液体](#肌を流れる液体) · [台風に舞う葉](#台風に舞う葉) · [ししおどしの動きと打音](#ししおどしの動きと打音) · [水平線まで水面を描く](#水平線まで水面を描く) · [澄んだ水をのぞく](#澄んだ水をのぞく) · [潮だまりに波を打ち込む](#潮だまりに波を打ち込む) · [地面に雲を置く](#地面に雲を置く) · [斜面に粉の雲を流す](#斜面に粉の雲を流す) · [斜面に岩を転がす](#斜面に岩を転がす) · [動くものをぶれさせる](#動くものをぶれさせる) · [水平線をかすませる](#水平線をかすませる) · [何万個もの岩を置く](#何万個もの岩を置く) · [垂れた布をなめらかに描く](#垂れた布をなめらかに描く) · [泡を壁に滑らせる](#泡を壁に滑らせる) · [2 フレーム間の動きを追う](#2-フレーム間の動きを追う) · [水風船のシミュレーション](#水風船のシミュレーション) · [ナメクジを這わせる](#ナメクジを這わせる) · [液を滴らせて糸を引く](#液を滴らせて糸を引く) · [縄をよる](#縄をよる) · [落ち葉を降らせる](#落ち葉を降らせる) · [レンズを通して見る](#レンズを通して見る) · [保存した状態から描く](#保存した状態から描く) · [GPU でのカーネル実行](#gpu-でのカーネル実行) · [自然環境音の合成とプレビュー動画の作成](#自然環境音の合成とプレビュー動画の作成) · [CLI リファレンス](#cli-リファレンス) · [Rust ライブラリとしての利用例](#rust-ライブラリとしての利用例) · [領域、追加の画像、状態の保存](#領域追加の画像状態の保存)
 - [4. 数式と実装の対応](#4-数式と実装の対応)
   <br>[4.1 1 枚の絵の 7 段階](#41-1-枚の絵の-7-段階) · [4.2 距離場とスフィアトレーシング](#42-距離場とスフィアトレーシング) · [4.3 滑らかな和](#43-滑らかな和) · [4.4 柔らかい影](#44-柔らかい影) · [4.5 ノイズと雲](#45-ノイズと雲) · [4.6 波の重ね合わせ](#46-波の重ね合わせ) · [4.7 積分法と名前](#47-積分法と名前) · [4.8 布と糸](#48-布と糸) · [4.9 表面下散乱](#49-表面下散乱) · [4.10 ししおどし](#410-ししおどし) · [4.11 トーンカーブ](#411-トーンカーブ) · [4.12 ディザ](#412-ディザ) · [4.13 水を通る光](#413-水を通る光) · [4.14 海の波](#414-海の波) · [4.15 煙の中の光](#415-煙の中の光) · [4.16 体積を保つ空気](#416-体積を保つ空気) · [4.17 触れ合う岩](#417-触れ合う岩) · [4.18 動きのぶれ](#418-動きのぶれ) · [4.19 最初にぶつかる三角形を探す](#419-最初にぶつかる三角形を探す) · [4.20 石けん膜の色](#420-石けん膜の色) · [4.21 画面上の動き](#421-画面上の動き)
 - [5. アーキテクチャと中核不変条件（AI エージェント契約）](#5-アーキテクチャと中核不変条件ai-エージェント契約)
@@ -20,6 +20,7 @@
 - [6. AI ワークフロー＆オーケストレーションのコツ](#6-ai-ワークフローオーケストレーションのコツ)
   <br>[6.1 階層型マルチエージェント・オーケストレーション](#61-階層型マルチエージェントオーケストレーション) · [6.2 OpenCV を使う視覚レビュー](#62-opencv-を使う視覚レビュー) · [6.3 段階的な QA と反復](#63-段階的な-qa-と反復)
 - [7. ロードマップ](#7-ロードマップ)
+- [クレジットと謝辞](#クレジットと謝辞)
 - [コントリビューション](#コントリビューション)
 - [ライセンス](#ライセンス)
 
@@ -42,24 +43,26 @@
 
 ライブラリと CLI のビルドには Rust と Cargo **1.85 以上**（Edition 2021）が必要です。診断には Python **3.10 以上**、OpenCV、NumPy を、動画化には libx265 対応の FFmpeg と FFprobe を任意で使用します。
 
-### macOS での実測 · 2026-12-29 JST
+### macOS での実測 · 2026-12-30 JST
 
-この章の数値は、v0.3.0 のコードを 1 台の Mac で実行して得たものです。時間の計測中、Mac はほぼ待機状態でした（load average 約 2）。
+この章の数値は、スモークレンダリングの所要時間（v0.3.0 と v0.2.0 で測定）を除き、v0.4.0 のコードを 1 台の Mac で実行して得たものです。音声の時間を計測したときの load average は約 4 でした。
 
 | 項目 | この Mac での実測値 |
 | --- | --- |
 | OS / Kernel | macOS 27.2.1 · `Darwin 27.2.0 arm64` |
 | CPU / GPU / RAM | Apple M3 Pro · 高性能 5 コア + 高効率 6 コア · 14 コア GPU · 18 GB RAM |
 | Rust / Cargo | `1.101.0` · `1.85.1` でも Clippy とテストが成功 |
-| Python / OpenCV / NumPy | `Python 3.10.11` / `OpenCV 5.1.0` / `NumPy 2.2.6` |
-| `cargo test --locked` | **815 passed, 0 failed**、11 ignored · ライブラリ 280 + コマンドライン 26 + 統合 448 + サンプル 7 + ドキュメント 54 · コンパイラ警告 0 |
-| `SYMPLECT3D_REQUIRE_GPU=1 cargo test --locked --features wgpu` | **833 passed, 0 failed**、11 ignored · Apple M3 Pro（Metal）で実行する `tests/gpu.rs` の 13 件を含む |
-| `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` （Clippy、rustdoc）、`--features wgpu` でも同じ |
-| `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_farm.py scripts/test_pgo.py scripts/test_release_check.py scripts/test_review_sheet.py` | **98 passed, 0 failed** |
-| 風の音 · `sunset_pole_clouds` · 3.00 秒 | `11.0 ms` · 48 kHz / 24-bit / stereo PCM WAV · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
-| 風の音 · `snow_shore_macro` · 3.00 秒 | `11.0 ms` · RMS `-17.27 dBFS` · Peak `-3.00 dBFS` |
+| Python / OpenCV / NumPy | `Python 3.10.13` / `OpenCV 5.1.0` / `NumPy 2.2.6` |
+| `cargo test --locked` | **954 passed, 0 failed**、11 ignored · ライブラリ 322 + コマンドライン 26 + 統合 540 + サンプル 7 + ドキュメント 59 · コンパイラ警告 0 |
+| `cargo test --locked --features adult-motion` | **961 passed, 0 failed**、11 ignored |
+| `SYMPLECT3D_REQUIRE_GPU=1 cargo test --locked --features wgpu` | **972 passed, 0 failed**、11 ignored · Apple M3 Pro（Metal）で実行する `tests/gpu.rs` の 13 件を含む |
+| `cargo fmt` / `cargo clippy` / `cargo doc` | **PASS** · `-D warnings` · Clippy は `--features wgpu`、`--features adult-motion`、`--all-features` でも、rustdoc は `--features wgpu` と `--all-features` でも同じ |
+| `python3 -m unittest scripts/test_qa_diagnostics.py scripts/test_bench.py scripts/test_release_check.py scripts/test_pgo.py scripts/test_farm.py scripts/test_review_sheet.py scripts/test_provenance.py scripts/test_compare_artifacts.py` | **228 passed, 0 failed** |
+| `python3 scripts/check_provenance.py --check` | **PASS** · `--check-deps` も同じ |
+| 風の音 · `sunset_pole_clouds` · 3.00 秒 | `9.7 ms`（9 回の中央値） · 48 kHz / 24-bit / stereo PCM WAV · RMS `-17.00 dBFS` · Peak `-4.02 dBFS` |
+| 風の音 · `snow_shore_macro` · 3.00 秒 | `7.9 ms`（9 回の中央値） · RMS `-17.27 dBFS` · Peak `-3.00 dBFS` |
 
-どちらの WAV ファイルも、v0.2.0 のものとバイト単位で一致します。
+どちらの WAV ファイルも、v0.3.0 のものとバイト単位で一致します。
 
 ### Linux と Windows
 
@@ -69,7 +72,7 @@
 
 ### スモークレンダリング · 640×360
 
-設定は `--pass both --frame 0 --frames 1 --fps 30 --samples 1` です。`scripts/bench.py` で v0.2.0 と交互に、Rayon のスレッド数ごとに 11 回描画しました。表は中央値を「レンダリング時間 / CPU 時間」の順に ms で示します。レンダリング時間は、レイの追跡、シェーディング、形状ハッシュの算出を含みます。CPU 時間は、QA と PNG 出力を含むプロセス全体で、全スレッドが使った時間の合計です。
+設定は `--pass both --frame 0 --frames 1 --fps 30 --samples 1` です。所要時間は v0.3.0 で測った値です。`scripts/bench.py` で v0.3.0 と v0.2.0 を交互に実行し、Rayon のスレッド数ごとに 11 回描画しました。表は中央値を「レンダリング時間 / CPU 時間」の順に ms で示します。レンダリング時間は、レイの追跡、シェーディング、形状ハッシュの算出を含みます。CPU 時間は、QA と PNG 出力を含むプロセス全体で、全スレッドが使った時間の合計です。
 
 | シーンとスレッド数 | v0.2.0 | v0.3.0 |
 | --- | --- | --- |
@@ -80,7 +83,7 @@
 | `snow_shore_macro` · 2 | 142.4 / 252.8 | 59.8 / 124.4 |
 | `snow_shore_macro` · 4 | 66.5 / 265.6 | 34.2 / 139.7 |
 
-この計測では、v0.3.0 の CPU 時間は v0.2.0 より 47〜52% 短くなっています。2 つの版の画像には、意図した違いがあります。v0.3.0 は、太陽のハイライトを GGX で描き、金属に空と地面からの拡散光を当てず、ソフトシャドウが薄い物体を飛び越えないようにしました（[#91](https://github.com/tuzuminami/symplect3d/issues/91)、[#95](https://github.com/tuzuminami/symplect3d/issues/95)）。640×360、フレーム 0 では、Beauty の画素のうち、電柱のシーンで 2.2%、海岸のシーンで 9.6% が、255 階調中 2 を超えて異なります。海岸のシーンの Clay PNG は v0.2.0 とバイト単位で一致し、電柱のシーンの Clay は画素の 0.003% が 1 階調だけ異なります。2 つの `geometry_hash` は変わりません。
+2026-12-30 のリリースチェックでは、v0.4.0 が書き出す基準画像と QA レポートは v0.3.0 とバイト単位で一致しました。この計測では、v0.3.0 の CPU 時間は v0.2.0 より 47〜52% 短くなっています。2 つの版の画像には、意図した違いがあります。v0.3.0 は、太陽のハイライトを GGX で描き、金属に空と地面からの拡散光を当てず、ソフトシャドウが薄い物体を飛び越えないようにしました（[#91](https://github.com/tuzuminami/symplect3d/issues/91)、[#95](https://github.com/tuzuminami/symplect3d/issues/95)）。640×360、フレーム 0 では、Beauty の画素のうち、電柱のシーンで 2.2%、海岸のシーンで 9.6% が、255 階調中 2 を超えて異なります。海岸のシーンの Clay PNG は v0.2.0 とバイト単位で一致し、電柱のシーンの Clay は画素の 0.003% が 1 階調だけ異なります。2 つの `geometry_hash` は変わりません。
 
 | 指標（2 スレッド） | `sunset_pole_clouds` | `snow_shore_macro` |
 | --- | --- | --- |
@@ -99,6 +102,8 @@
 | Rust + OpenCV | **PASS** | **PASS** |
 
 ## 3. 導入手順と使い方（クイックスタート）
+
+エンジンのみ、opt-in の `adult-motion` feature、外部の CC0 素材の選び方と、お手元でのライセンス確認の方法は、README の[エンジンのみか、opt-in モデル・外部 CC0 素材も使うか](../README.ja.md#エンジンのみかopt-in-モデル外部-cc0-素材も使うか)を参照してください。
 
 以下の節の所要時間と負荷の一部は、v0.1.2 で使った Linux の共有仮想マシン（Debian 13、Linux 6.12、x86-64、Intel Xeon、8 vCPU、15 GiB RAM、ハードウェア GPU なし）で測った値です。該当する箇所にはその旨を書いています。その後は測り直していません。2 章の値と、Apple M3 Pro と明記した値は Mac で測ったものです。
 
@@ -226,6 +231,16 @@ RAYON_NUM_THREADS=2 cargo run --release --example cloth_drape -- 64 60 ./out/clo
 
 v0.1.2 の Linux 仮想マシンでは、64×64 頂点の布の計算時間は 1 フレームあたり中央値で 3.3～3.5 ms でした（16 サブステップ、風のノイズ計算を含む）。65,536 頂点以上の布は Rayon のワーカーで計算します。8 vCPU でロードアベレージが 20 前後のとき、256×256 頂点の中央値は 1 スレッドで 54～79 ms、4 スレッドで 33～148 ms でした。最短のフレームはそれぞれ 46 ms と 26 ms です。各サブステップに 3 回ある短い並列処理が最も遅いワーカーを待つため、混雑したマシンでは大きな布も 1 スレッドで実行してください。
 
+### 衝突を保存して好きなステップを描く
+
+```bash
+cargo run --release --example impact_take
+cargo run --release --example impact_take -- bake out/impact
+cargo run --release --example impact_take -- render out/impact 60 48 56
+```
+
+2 つのブロックが空中でぶつかります。衝突の計算は 1 回だけで、1/240 秒のステップごとに姿勢と接触を 1 つのファイルに保存します。どのステップも、そのファイルだけから任意の順で描けます。引数を省くと、最初の接触の前後のフレームを後ろから順に `out/impact_take` へ描きます。保存したファイルは描画専用です。シミュレーションを続けるには、最初から計算し直してください。保存して描き直すという考え方は [Physika](https://github.com/voyager-so/physika) に着想を得ています。Physika のコードは含んでいません。
+
 ### 糸のシミュレーション
 
 ```bash
@@ -245,6 +260,14 @@ RAYON_NUM_THREADS=2 cargo run --release --example skin_fingers -- 960 540 4 ./ou
 4 本の指に横から光を当て、Beauty と Clay を描画します。明るい肌、紅潮した肌、中間の肌、濃い肌の色は、メラニンと血液の量だけから決まります。赤い光は明暗境界を越えてにじみ、指の間の薄い水かきを透過します。引数は幅、高さ、1 画素あたりのサンプル数、出力先（省略可）で、出力先には両方の PNG と QA JSON を保存します。空の画像どうしも 0 px で一致してしまうため、QA レポートを表示したうえで、皮膚が 1 画素も写っていなければ失敗として終了します。組み込みシーンではまだ皮膚を使いません。
 
 v0.1.2 の Linux 仮想マシンでは、テーブルの計算は皮膚 1 種類あたり約 5 ms でした。640×360、1 サンプルの描画時間は、他の処理で混雑した状態での 5 回の中央値が 1 スレッド 442 ms、2 スレッド 206 ms、4 スレッド 126 ms、最短がそれぞれ 225 ms、114 ms、71 ms です。PNG はバイト単位で一致しました。
+
+### 成人アバターに二次的な揺れを加える
+
+```bash
+cargo test --locked --features adult-motion --lib soft_tissue
+```
+
+cargo の feature `adult-motion`（既定では無効）は、[NatuPy](https://github.com/mino-minomushi/NatuPy) のケース `400_bra` を Rust に移植した `soft_tissue::SwayModel` を追加します。**成人のアバター専用**で、呼び出し側が成人であることを確認する必要があります。医学的な正確さや衣類の性能は保証しません。上のコマンドはこのモデルのテストを実行します。自分のクレートで使う場合は `cargo add symplect3d --git https://github.com/tuzuminami/symplect3d --tag v0.4.0 --features adult-motion` を実行してください。
 
 ### 肌を流れる液体
 
@@ -374,6 +397,15 @@ cargo run --release --example moving_shapes -- ./out/moving
 
 剛体とカメラが動きます。2 枚のフレームとその間の動きに加え、模様を 3 画素ずらした次フレームの絵を書き出します。診断で見つけるための不具合です。予測した位置の誤差も表示します。
 
+CLI でも動きを書き出せます。次のコマンドは、電柱のシーンのフレーム 1 と 2 を、前方向と後方向の動き、有効性のマスクと一緒に描きます。`--motion-background` を付けると、空、雲、水にも動きが付きます。各オプションの意味は [CLI リファレンス](#cli-リファレンス)で説明しています。
+
+```bash
+./target/release/symplect3d render --scene sunset_pole_clouds --pass beauty \
+  --width 640 --height 360 --frame 1 --frames 2 --fps 30 --samples 1 \
+  --out ./out/motion --motion ./out/motion/m.flo \
+  --motion-background --motion-backward --motion-masks
+```
+
 ### 水風船のシミュレーション
 
 ```bash
@@ -477,6 +509,13 @@ WGPU_BACKEND=vulkan LP_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
   --duration 3.0 --out ./out/pole_wind.wav
 ```
 
+`--profile balanced` は、小さなスピーカー向けに 200 Hz 未満のエネルギーを減らして同じシーンの音を作ります。既定の `legacy` は v0.3.0 と同じ音です。
+
+```bash
+./target/release/symplect3d audio --scene sunset_pole_clouds \
+  --profile balanced --duration 3.0 --out ./out/pole_wind_balanced.wav
+```
+
 ```bash
 RAYON_NUM_THREADS=2 ./target/release/symplect3d render \
   --scene pole --pass beauty --width 320 --height 180 \
@@ -516,7 +555,7 @@ ffmpeg -n -threads 2 -filter_threads 2 -framerate 30 -i ./out/clip/beauty_%04d.p
 ### Rust ライブラリとしての利用例
 
 ```bash
-cargo add --git https://github.com/tuzuminami/symplect3d
+cargo add symplect3d --git https://github.com/tuzuminami/symplect3d --tag v0.4.0
 ```
 
 Cargo は依存クレートの release プロファイルを無視します。上記の速度を得るには、利用する側のワークスペースの `[profile.release]` に `codegen-units = 1` と `lto = "fat"` を設定してください。出力はこの設定に左右されません。
@@ -1173,6 +1212,7 @@ $`\mathbf p`$: 画素の中心。$`\mathbf X_{t'}`$: その画素に今写って
 | `src/caustics.rs` | 波立つ水面の下の底に集まる光 |
 | `src/sea.rs` | FFT で作る、さまざまな長さの波 `Sea` |
 | `src/shore.rs` | 水が岩に当たる場所の気泡、泡、しぶきを上限付きのトレーサーで追い、岩の濡れも計算する `Whitewater` |
+| `src/soft_tissue.rs`、`src/soft_tissue/` | feature `adult-motion`：成人アバター専用の二次的な揺れ `SwayModel` |
 | `src/medium.rs` | `DensityGrid` と `Medium`。単一散乱と影をもつ煙、粉じん、雲 |
 | `src/fluid.rs` | `FluidGrid`。箱の中で体積を保ち、粒を運ぶ空気 |
 | `src/rigid.rs` | `RigidWorld`。接触、摩擦、反発をもつ凸形の剛体 |
@@ -1254,6 +1294,12 @@ $`\mathbf p`$: 画素の中心。$`\mathbf X_{t'}`$: その画素に今写って
 
 このリポジトリを変更するエージェントは、[AGENTS.md](../AGENTS.md) と[エージェントの作業手順](agent-workflow.md)（いずれも英語）から始めます。[14 作の再現用レシピ](../prompts/recipes.ja.md)では、しずくが離れる瞬間など、目で確かめる場面と参考になる Rust 作例をセットで紹介しています。
 
+symplect3d を*使う*だけのエージェントは、[`skills/symplect3d/SKILL.md`](../skills/symplect3d/SKILL.md) のスキルを導入できます。ペアの描画、QA の失敗の調査、シーン API を使った画づくりを扱います。
+
+```bash
+npx skills add tuzuminami/symplect3d
+```
+
 ### 6.1 階層型マルチエージェント・オーケストレーション
 
 上位のオーケストレーター（Grok Bot、Muse、Dot、Antigravity、MuseWonder など）が演出方針、出力先、CPU の使用上限、合格条件を管理します。Codex や Claude Code には範囲を絞った実装と相互レビューを割り当てます。別の担当者が結果を再現できるよう、コマンド、フレーム番号、レポート、画像を返してもらいます。
@@ -1276,8 +1322,18 @@ Claude Opus 5.6 などのマルチモーダルモデルに、元の 2 枚、診�
 - **v0.1.0** では CPU レンダラー、物理フィールド、2 シーン、音声、タイムライン CLI、OpenCV 診断、3 言語のドキュメントを公開しました。
 - **v0.2.0** では、澄んだ水で曲がる光、海、煙と雲、空気の流れ、剛体、動きのぶれ、三角形の網と大量の配置、泡、画面上の動きをライブラリに追加し、それぞれの例を用意しました。
 - **v0.3.0** では、水風船、ナメクジ、滴と糸を引く液、縄、触れ合う葉、環境マップに対応したパストレーサー、層を重ねた材質、適応サンプリング、デノイズ、HDR 出力、機械が読める CLI、複数マシンでの描画を追加しました。Beauty のライティングも変わります（[CHANGELOG](../CHANGELOG.md)）。
+- **v0.4.0** では、岩に当たる水のしぶき、泡、気泡と濡れた岩、動く体が貫通しない重ね着の布、前のフレームと背景の動きおよび有効性のマスク、balanced の音声プロファイル、衝突の保存、エージェント用スキル、`adult-motion` を有効にした場合の成人アバターの二次的な揺れを追加しました。既定の画像と音は v0.3.0 とバイト単位で同じです。
 - **作業中:** 1 ビットも変えない高速化（[#1](https://github.com/tuzuminami/symplect3d/issues/1)）。
-- **今後の検討:** 砕ける波。方向性であり、時期は決めていません。
+- **今後の検討:** 流体として解く砕ける波。方向性であり、時期は決めていません。
+
+## クレジットと謝辞
+
+- **移植したコードとデータ。** `soft_tissue`（feature `adult-motion`）は、mino-minomushi（るー、`@ru__ru__ru__ru`）による [NatuPy](https://github.com/mino-minomushi/NatuPy)（MIT）の Rust 移植です。正弦、余弦、指数関数、べき乗は [Arm Optimized Routines](https://github.com/ARM-software/optimized-routines)（MIT）に従います。
+- **設計の着想のみ（コードと素材は含みません）。** Yong Su 氏の [Intertidal](https://github.com/jeantimex/Intertidal)（MIT）、Nullframe, Inc. の [Physika](https://github.com/voyager-so/physika)（MIT OR Apache-2.0）、Jingyu Zhou、Chenyang Zhou、Junjie Cao、Miles Macklin、Anka He Chen の各氏による [NeDO](https://github.com/zhojyu/nedo)（Apache-2.0）。
+- **コミュニティによる検証。** `@kininarunote34`（きになるノート LAB）さんには、Linux の Ryzen 9 5950X（32 スレッド）で検証し、`--motion` と `audio` への意見をいただきました。`@proxyhikaru` さんには、Windows 11 の Core i7-13620H で CPU のみの描画と独自シーンを検証していただきました。JukaStudio さんは、Rust 1.85.1 と CPU を使い、Linux（4 スレッド）と Windows の Ryzen 7 9700X（16 スレッド）で v0.3.0 を検証し、Blender 4.5.9 LTS の Cycles（CPU）とも比較してくださいました（[#132](https://github.com/tuzuminami/symplect3d/issues/132)）。
+- **AI ワークフロー。** このプロジェクトの開発には、Codex Astra、Claude Opus 5.6、Claude Sonnet 5.6、Gemini 4 Neon が参加しています。
+
+固定したコミットとライセンスは [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) にまとめています。
 
 ## コントリビューション
 

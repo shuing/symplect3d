@@ -24,6 +24,70 @@ https://github.com/user-attachments/assets/f676bf66-6932-4edc-9169-6775276110dd
 
 **はじめての方**は、このまま読み進めてください。すぐ試すなら[最初の 1 枚を描く](#最初の-1-枚を描く)へ。<br>**詳しく知りたい方**は、[詳しいガイド](docs/guide.ja.md)へ。全コマンド、数式とコードの対応、実測値があります。
 
+## エンジンのみか、opt-in モデル・外部 CC0 素材も使うか
+
+プロジェクトに何を取り込むかを選べます。既定はエンジンのみです。
+
+| 選び方 | 追加されるもの | ライセンス |
+| --- | --- | --- |
+| [エンジンのみ](#1-エンジンのみ既定)（既定） | Rust 製のエンジン | MIT。Cargo の依存ライブラリは、それぞれの寛容型ライセンス |
+| [エンジン + opt-in の二次的な揺れ](#2-エンジン--opt-in-の二次的な揺れ) | `--features adult-motion` | MIT（NatuPy の表示が必要） |
+| [外部の CC0 素材](#3-外部の-cc0-素材symplect3d-の外に置くもの) | ご自身で取得するファイル | CC0 1.0（各作者） |
+
+### 1. エンジンのみ（既定）
+
+```bash
+git clone https://github.com/tuzuminami/symplect3d.git
+cd symplect3d
+cargo build --release
+```
+
+ライブラリとして使う場合は、ご自身のプロジェクトで次を実行します。symplect3d は crates.io に公開していないため、Cargo は Git のタグから取得します。
+
+```bash
+cargo add symplect3d --git https://github.com/tuzuminami/symplect3d --tag v0.4.0
+```
+
+既定のビルドが直接依存するのは `crc32fast`、`glam`、`png`、`rayon` の 4 つで、`adult-motion` は無効です。symplect3d は、3D メッシュのファイル、画像テクスチャ、モーションのファイルを同梱していません。独自コードは MIT で、Arm Optimized Routines から移植した部分も MIT です（[表示](LICENSES/Arm-MIT.txt)）。直接・間接の依存ライブラリは MIT、Apache-2.0、Zlib、0BSD のいずれかの条件を宣言しており、[LICENSES/dependencies.txt](LICENSES/dependencies.txt) に一覧があります。
+
+clone したフォルダで、お手元の環境でも確認できます（Python 3.10 以上）。
+
+```bash
+python3 scripts/check_provenance.py --check        # ソースのファイルと第三者の表示（オフライン）
+python3 scripts/check_provenance.py --check-deps   # Cargo の依存ライブラリが宣言するライセンス
+cargo tree --depth 1 --edges normal                # 既定のビルドが直接依存するもの
+```
+
+### 2. エンジン + opt-in の二次的な揺れ
+
+```bash
+cargo build --release --features adult-motion
+```
+
+ご自身のプロジェクトでは次を実行します。
+
+```bash
+cargo add symplect3d --git https://github.com/tuzuminami/symplect3d --tag v0.4.0 --features adult-motion
+```
+
+`symplect3d::soft_tissue` が加わります。成人であることを明示的に確認したアバター専用です。`mino-minomushi` 氏の [NatuPy](https://github.com/mino-minomushi/NatuPy) の `400_bra` を移植したもので、MIT、Copyright (c) 2026 るー (`@ru__ru__ru__ru`) です。全文は [LICENSES/NatuPy-MIT.txt](LICENSES/NatuPy-MIT.txt) にあります。第三者の検証用 CSV は同梱していません。係数ファイル `src/soft_tissue/400_bra.bin` はどちらの場合も取得するソースに含まれますが、ビルドに組み込まれるのはこの feature を有効にしたときだけです。
+
+### 3. 外部の CC0 素材（symplect3d の外に置くもの）
+
+`symplect3d` の crate とリポジトリに外部の 3D 素材は入っておらず、このリポジトリのコマンドが素材をダウンロードすることもありません。エンジンだけを使う場合、素材が手元に届くことはありません。
+
+このリポジトリの外で作る紹介映像では、Human Base Meshes bundle v1.4.1 のようなメッシュを使えます。作者は Blender コミュニティと Blender Studio（写実的なメッシュの作者名は Dan Ulrich 氏）、ライセンスは [CC0 1.0 Universal](https://creativecommons.org/publicdomain/zero/1.0/) です。同じアーカイブを使う場合は、clone の外のフォルダに取得し、開く前に照合してください。
+
+```bash
+mkdir ../human-base-meshes && cd ../human-base-meshes
+curl -LO https://download.blender.org/demo/asset-bundles/human-base-meshes/human-base-meshes-bundle-v1.4.1.zip
+shasum -a 256 human-base-meshes-bundle-v1.4.1.zip   # Linux では sha256sum
+```
+
+結果は `811f43accbb31a88266d932f8f5563b2d13586fca0ba2693aad1f5fe582b3515` になります。この値は 2026-12-30 に公式の配布ファイルから本プロジェクトで計算したもので、Blender が公開しているチェックサムではありません。`.blend` ファイル内の説明文は、収録素材を CC0 としています。同じファイルには「Rain Rig」を CC BY 4.0（Blender Foundation、cloud.blender.org）とするテキストもあるため、両方を確認したうえで利用してください。作品には CC0 1.0 と作者名を記載してください。
+
+symplect3d には `.blend` を読む機能がありません。ご自身のコードから、頂点と三角形の配列を `mesh::TriangleMesh` に渡します。Blender のアドオンは、GPL のものを含めて必要ありません。
+
 ## 目的別・最初の 1 コマンド
 
 リポジトリを clone したフォルダで実行します（[取得の手順](#最初の-1-枚を描く)）。絵は `out/` にできます。
@@ -278,13 +342,16 @@ cargo run --release -- render --scene pole --samples 4 --out out/pole
 
 `out/pole/` に Beauty と Clay の画像ができます。`--scene shore` にすると雪の海岸になります。動画、音、検査の方法は、[詳しいガイド](docs/guide.ja.md#3-導入手順と使い方クイックスタート)に続きます。
 
-### バージョン 0.3.0 で増えたもの
+### バージョン 0.4.0 で増えたもの
 
-- **描けるもの** — 割れる水風船（`water_balloon`）、粘液の上を這うナメクジ（`garden_slug`）、夜のレンズ（`lens_and_light`）の例を追加しました。`saved_states` はシミュレーションの状態をファイルに残し、フレームを好きな順に描けます。
-- **コマンドライン** — `symplect3d info`、`benchmark`、`autotune` でパソコンの情報と描画時間を調べられます。`render --threads` でスレッド数を指定でき、`--errors json` はエラーをプログラム向けに出力します。
-- **長い動画と確認作業** — [分散レンダリング](docs/distributed-rendering.md)は、共有フォルダを使う複数のマシンに描画を分けます。`scripts/review_sheet.py` は確認用にフレームを並べ、`scripts/pgo.py` は自分のマシン向けに少し速いバイナリを作れます。
+- **岩に当たる水** — `shore::Whitewater` は、水が岩にぶつかる場所に、しぶき、泡、気泡、濡れた岩を加えます。`rock_pool` の例では、彫り込まれた潮だまりに波が砕けます。
+- **重ね着の布** — `cloth::LayeredClothWorld` は、動く体に何枚もの布を着せ、布どうしが突き抜けないようにします。
+- **編集向けの動き情報と音** — `render --motion` の動き情報を、空と水にも付けられます（`--motion-background`、近似です）。前のフレームへの動き（`--motion-backward`）と、画像をずらすためのマスク（`--motion-masks`）も書き出せます。`audio --profile balanced` は、小さなスピーカーでも聞こえる音です。
+- **計算は 1 回、描画は後で** — `impact_take` の例は、衝突を一度だけ計算し、好きな時刻の絵をそれぞれのファイルから順不同で描きます。
+- **コーディングエージェント向け** — [エージェントスキル](skills/symplect3d/SKILL.md)が、検査済みの最初の 1 組まで案内します。`npx skills add tuzuminami/symplect3d` で追加します。
+- **成人アバター専用** — 既定では無効の cargo feature `adult-motion` は、[NatuPy](https://github.com/mino-minomushi/NatuPy) から移植した 1 事例分の二次的な揺れを追加します。
 
-内蔵シーンの Beauty は、ハイライトと柔らかい影の修正により、0.2.0 とは見た目が変わりました。すべての変更と制約は[変更履歴](CHANGELOG.md)にあります（英語）。
+既定の画像と音は、0.3.0 と 1 バイトも変わりません。今回のリリースに使った Mac では、既定のビルドで Rust のテスト 954 件（ほかに ignored 11 件）と Python のテスト 228 件が成功しています（[実測値](docs/guide.ja.md#macos-での実測--2026-12-30-jst)）。すべての変更と制約は[変更履歴](CHANGELOG.md)にあります（英語）。
 
 ## オーナーの作品
 
@@ -308,13 +375,22 @@ cargo run --release -- render --scene pole --samples 4 --out out/pole
 
 ## まだできないこと
 
-- **砕ける波** — 海は、数式で動かす 1 枚の面です。砕ける波、水しぶき、泡は描けません。`lather` の例には一粒ずつの泡がありますが、海では使っていません。
+- **砕ける波** — 海は、数式で動かす 1 枚の面で、それ自体は波が砕けません。自分の場面では、`shore::Whitewater` で水が岩にぶつかる場所にしぶきや泡を加えられます。`rock_pool` の例がその見本ですが、波は流体の計算ではなく数式で動かしています。
 - **水の流れ** — 流体の計算は、箱の中の空気の流れと、それに運ばれる粒までです。流れて飛び散る水は解きません。`liquid_threads` の例が扱うのは、しずくと細い液の糸だけです。
 - **壊れる岩** — 剛体の計算は、岩が転がり、ぶつかるところまでです。割れたり崩れたりはせず、積み上げた状態を静かに保つことも対象外です。
 - **既存のモデルの利用** — glTF、OBJ、USD などの 3D モデルやシーンのファイル、写真の質感は読み込めません。形は Rust で書きます。外から取り込めるのは光で、自分の場面では `envmap::EnvMap` が Radiance `.hdr` や OpenEXR の HDRI 環境光を読み込みます。
 - **GPU での描画** — 絵を描くのは CPU です。任意で使える GPU 機能は、粒子の移動とノイズの計算だけです。
 
-水の屈折、海、雲や煙、空気の流れ、岩、三角形の網、布、糸とロープ、葉、肌、液体の膜、泡、しずく、水風船、ナメクジ、ししおどしは、自分の場面に組み込むための部品で、それぞれに見本のプログラムがあります。パストレーサー、環境マップ、新しい材質モデル、適応サンプリング、ノイズ除去は、専用の見本がないライブラリ機能です。2 つの内蔵シーンは、どれも使っていません。
+水の屈折、海、雲や煙、空気の流れ、岩、三角形の網、布、糸とロープ、葉、肌、液体の膜、泡、しずく、水風船、岩の白波、ナメクジ、ししおどしは、自分の場面に組み込むための部品で、それぞれに見本のプログラムがあります。パストレーサー、環境マップ、新しい材質モデル、適応サンプリング、ノイズ除去、重ね着の布は、専用の見本がないライブラリ機能です。2 つの内蔵シーンは、どれも使っていません。
+
+## クレジット
+
+- **移植したコードとデータ** — `adult-motion` のモデルは、mino-minomushi 氏（るー、`@ru__ru__ru__ru`）の [NatuPy](https://github.com/mino-minomushi/NatuPy)（MIT）を Rust に移したものです。sin、cos、指数、べき乗は [Arm Optimized Routines](https://github.com/ARM-software/optimized-routines)（MIT）に基づきます。
+- **設計の着想元**（コード、データ、素材は含みません） — 白波は Yong Su 氏の [Intertidal](https://github.com/jeantimex/Intertidal)（MIT）、ベイクと再生は voyager-so の [Physika](https://github.com/voyager-so/physika)（Nullframe, Inc.、MIT または Apache-2.0）、重ね着の布は Jingyu Zhou 氏らの [NeDO](https://github.com/zhojyu/nedo)（Apache-2.0）です。
+- **コミュニティによる検証** — `@kininarunote34` さん（きになるノート LAB）は Linux の Ryzen 9 5950X（32 スレッド）で検証し、`--motion` と `audio` への指摘を寄せてくださいました。`@proxyhikaru` さんは Windows 11 の Core i7-13620H で、CPU のみと独自の場面で検証してくださいました。JukaStudio さんは、Rust 1.85.1 と CPU を使い、Linux（4 スレッド）と Windows の Ryzen 7 9700X（16 スレッド）で v0.3.0 を検証し、Blender 4.5.9 LTS の Cycles（CPU）とも比較してくださいました（[#132](https://github.com/tuzuminami/symplect3d/issues/132)）。
+- **AI ワークフロー** — バージョン 0.4.0 は、オーナーの指揮のもと、Codex Astra、Claude Opus 5.6、Claude Sonnet 5.6、Gemini 4 Neon を使って開発しました。
+
+著作権表示、ライセンス、参照したリビジョンは [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) にあります。
 
 ## 参加とライセンス
 
