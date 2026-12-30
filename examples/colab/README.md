@@ -11,7 +11,7 @@ This guide is for people who have never used Google Colab. It takes you from ope
 - Google Colab runs the notebook on a Google server, in your browser. You install nothing on your computer. You need a Google account.
 - The notebook uses an NVIDIA GPU through headless Vulkan (Vulkan without a display). It does not use CUDA.
 - Start with a T4 GPU. It is the usual choice on the free tier and uses fewer Compute Units (the credits of paid Colab plans) than the larger GPUs. Free GPUs are not always available.
-- A full run takes roughly 10–15 minutes, including the Rust installation and a release build with `--features wgpu`. This is an estimate, not a measurement; the time depends on the runtime you get.
+- On a T4 runtime with 2 vCPUs, a full run (Rust installation, release build with `--features wgpu`, tests and `parity`) can take about 15–25 minutes. This is an estimate that has not been measured yet; the time depends on the runtime you get.
 
 ## How the page is laid out
 
@@ -67,8 +67,26 @@ The files of the runtime are deleted when you disconnect, so save the report fir
 
 1. Open the top menu **Runtime → Run all**.
 2. If Colab shows **Warning: This notebook was not authored by Google**, choose **Run anyway**. The notebook is loaded from the symplect3d repository on GitHub.
-3. Keep the tab open. Cell 3 can show no new output for several minutes while it installs Rust and builds. While the run button keeps spinning, it is still working.
+3. Keep the tab open. Cell 3 takes by far the longest.
 4. At the end, if the browser asks to allow multiple file downloads, choose **Allow**.
+
+### How to check progress
+
+Look at the left of each cell:
+
+| You see | Meaning |
+| --- | --- |
+| A spinning icon | Running. The log under the cell shows messages such as `Building`, `Compiling` or `Running`, but it can stay unchanged for several minutes. |
+| A green check mark | Done. |
+| A red mark or an error message | Stopped. Copy the error, or take a screenshot of it. |
+
+### If the download does not start
+
+The browser may block the automatic download (a blocked pop-up or multiple downloads). If Cell 4 has a green check mark but no file arrived, download the files yourself **before** you disconnect:
+
+1. Click the **Files** (folder) icon in the left sidebar of Colab.
+2. Find `/content/symplect3d_gpu_report.json` and `/content/symplect3d_gpu_report.md`. The panel usually opens in `/content`; press its refresh button if the files are not listed.
+3. For each file, open the three-dots menu (⋮) and choose **Download**.
 
 ## Step 5: Check the result and share it
 
@@ -91,7 +109,7 @@ If Cell 1 fails, no GPU is attached: check Step 1. If Colab offers to connect wi
 
 ## Step 6: Disconnect the runtime (important)
 
-`Saved JSON report to:` and `Saved Markdown report to:` mean that the report is saved **on the runtime only**, which is deleted when you disconnect. First check that the files are in your downloads folder or in Google Drive. If they are not, tick `DOWNLOAD_FILES` in Cell 4 and press ▶ on Cell 4 only; you do not need to run everything again.
+`Saved JSON report to:` and `Saved Markdown report to:` mean that the report is saved **on the runtime only**, which is deleted when you disconnect. First check that the files are in your downloads folder or in Google Drive. If they are not, [download them from the Files panel](#if-the-download-does-not-start), or tick `DOWNLOAD_FILES` in Cell 4 and press ▶ on Cell 4 only; you do not need to run everything again.
 
 Once you have your copy, open **Runtime → Disconnect and delete runtime**. An idle GPU runtime keeps using Compute Units or your free quota. Closing the browser tab does not necessarily stop it.
 
