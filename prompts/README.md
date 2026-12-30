@@ -26,6 +26,8 @@ For the request the repository itself started from, see the [abstract version](o
 
 **Recipe from a separate 15-second film** [Slug on a rainy deck](recipes.md#slug-on-a-rainy-deck)
 
+**Production tips & prompt templates (v0.4.0)** [Dressed soft-body 4K production tips & prompt guide](dressed-softbody-tips.md) (clothed adult fictional dress-form study, layered cloth + opt-in pure-Rust NatuPy)
+
 Every original request also refers to the [common rules](originals/common-rules.md). No request that is kept names the waterfall. It started from the [survey of overlooked uses](originals/waterfall-survey.md), and was made after a question from the owner about such a use. Only stills were made for 09. At 14.6 s per 4K frame, the film would have taken about 73 minutes.
 
 ## How to use
