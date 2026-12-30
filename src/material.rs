@@ -12,6 +12,7 @@ use glam::Vec3;
 
 use crate::math::portable::{exp, powf};
 use crate::math::{fbm3, lerp, max, min, pow5, smoothstep};
+use crate::refraction::ClearMedium;
 
 /// Physically-based surface material parameters evaluated at a hit point.
 #[derive(Debug, Clone, Copy)]
@@ -29,6 +30,51 @@ impl Material {
             roughness: roughness.clamp(0.05, 1.0),
             metallic: 0.0,
             specular: 0.04,
+        }
+    }
+
+    /// This material after water has soaked and coated it, for stone, sand, bark and other
+    /// porous surfaces. `wetness` runs from 0, dry, to 1, for example from
+    /// [Whitewater::wetness](crate::shore::Whitewater::wetness). Give 1 below the water line,
+    /// where [caustics](crate::caustics::caustics) light the floor. A value outside the range
+    /// counts as the nearest end and NaN as 0, which returns the same bits.
+    ///
+    /// Water darkens a surface because its film mirrors part of the scattered light back
+    /// inside. By Ångström's formula, an albedo `a` becomes `a / (n² (1 - a (1 - 1/n²)))` for
+    /// the refractive index n of [ClearMedium::WATER](crate::refraction::ClearMedium::WATER),
+    /// so middle tones lose most and colours get richer. The dark tone comes
+    /// first, up to a wetness of 0.6, and the smooth film after it, from 0.3 on. A drying
+    /// stone thus loses its shine before it turns pale. The film has a roughness of 0.12, but
+    /// never makes a surface rougher, and reflects 0.0204 at normal incidence.
+    ///
+    /// Metal keeps its albedo and its reflectance, and only becomes smoother.
+    ///
+    /// ```
+    /// use symplect3d::glam::Vec3;
+    /// use symplect3d::material::limestone_material;
+    ///
+    /// let dry = limestone_material(Vec3::new(0.3, 0.1, 0.7));
+    /// let wet = dry.wetted(1.0);
+    /// assert!(wet.albedo.y < 0.85 * dry.albedo.y && wet.roughness < 0.2);
+    /// ```
+    pub fn wetted(&self, wetness: f32) -> Self {
+        let wetness = min(max(wetness, 0.0), 1.0);
+        // Also true for NaN, for which max returns 0.
+        if wetness == 0.0 {
+            return *self;
+        }
+        let soaked = smoothstep(0.0, 0.6, wetness);
+        let film = smoothstep(0.3, 1.0, wetness);
+        let porous = min(max(1.0 - self.metallic, 0.0), 1.0);
+        let index = ClearMedium::WATER.ior;
+        let escape = 1.0 / (index * index);
+        let a = self.albedo;
+        let dark = a * escape / (Vec3::ONE - a * (1.0 - escape));
+        Self {
+            albedo: a.lerp(dark, soaked * porous),
+            roughness: lerp(self.roughness, min(self.roughness, 0.12), film),
+            metallic: self.metallic,
+            specular: lerp(self.specular, 0.0204, film * porous),
         }
     }
 }
@@ -283,5 +329,22 @@ pub fn wet_sand_material(p: Vec3, wetness: f32) -> Material {
         roughness: lerp(0.82, 0.10, w),
         metallic: 0.0,
         specular: lerp(0.04, 0.09, w),
+    }
+}
+
+/// Procedural pale limestone of a rocky shore, dry. It has cream and grey patches, fine grain
+/// and darker pits. See [Material::wetted] for the part that the sea reaches.
+pub fn limestone_material(p: Vec3) -> Material {
+    let patches = fbm3(p * 1.7 + Vec3::new(4.2, -1.1, 7.9), 3);
+    let grain = fbm3(p * 23.0, 3);
+    let pits = smoothstep(0.62, 0.80, fbm3(p * 9.0 + Vec3::new(-2.6, 5.3, 0.4), 3));
+    let cream = Vec3::new(0.64, 0.58, 0.48);
+    let grey = Vec3::new(0.52, 0.51, 0.47);
+    let stone = grey.lerp(cream, smoothstep(0.35, 0.65, patches)) * lerp(0.9, 1.08, grain);
+    Material {
+        albedo: stone * lerp(1.0, 0.62, pits),
+        roughness: lerp(0.82, 0.95, grain),
+        metallic: 0.0,
+        specular: 0.04,
     }
 }

@@ -1,7 +1,7 @@
 //! Lighting rig: sky reflection and aerial perspective.
 use glam::Vec3;
 use symplect3d::color::{linear_to_srgb, tonemap_agx};
-use symplect3d::material::{AerialPerspective, LightingRig, Material};
+use symplect3d::material::{limestone_material, AerialPerspective, LightingRig, Material};
 use symplect3d::math::portable::exp;
 
 /// A level surface seen `degrees` above its plane by a viewer looking along +Z.
@@ -503,4 +503,107 @@ fn directions_without_a_highlight_give_finite_light() {
             }
         }
     }
+}
+
+fn bits(material: &Material) -> [u32; 6] {
+    let [r, g, b] = material.albedo.to_array();
+    [
+        r,
+        g,
+        b,
+        material.roughness,
+        material.metallic,
+        material.specular,
+    ]
+    .map(f32::to_bits)
+}
+
+#[test]
+fn a_dry_surface_keeps_its_bits() {
+    let dry = limestone_material(Vec3::new(0.2, 0.4, -0.7));
+    for wetness in [0.0, -0.0, -3.0, f32::NEG_INFINITY, f32::NAN] {
+        assert_eq!(bits(&dry.wetted(wetness)), bits(&dry), "{wetness}");
+    }
+    assert_eq!(bits(&dry.wetted(7.0)), bits(&dry.wetted(1.0)));
+}
+
+/// Light that is scattered up inside the water leaves it or comes back, again and again.
+#[test]
+fn a_wet_surface_is_as_dark_as_the_bounces_under_its_film_make_it() {
+    let escape = 1.0 / (1.333_f64 * 1.333);
+    for albedo in [0.0_f32, 0.05, 0.3, 0.6, 0.9, 1.0] {
+        let dry = Material {
+            albedo: Vec3::splat(albedo),
+            roughness: 0.9,
+            metallic: 0.0,
+            specular: 0.04,
+        };
+        let a = f64::from(albedo);
+        let (mut inside, mut out) = (1.0, 0.0);
+        for _ in 0..200 {
+            out += inside * a * escape;
+            inside *= a * (1.0 - escape);
+        }
+        let wet = dry.wetted(1.0);
+        assert!((f64::from(wet.albedo.x) - out).abs() < 1e-5, "{albedo}");
+        assert!((wet.specular - 0.0204).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn wetting_darkens_first_and_then_shines() {
+    let dry = limestone_material(Vec3::new(1.0, 2.0, 3.0));
+    let steps: Vec<_> = (0..=100).map(|i| dry.wetted(i as f32 / 100.0)).collect();
+    for pair in steps.windows(2) {
+        assert!(pair[1].albedo.cmple(pair[0].albedo).all());
+        assert!(pair[1].roughness <= pair[0].roughness);
+        assert!(pair[1].specular <= pair[0].specular);
+    }
+    // A drying stone is dull while it is still dark.
+    assert_eq!(steps[30].roughness, dry.roughness);
+    assert!(steps[30].albedo.x < 0.95 * dry.albedo.x);
+    assert_eq!(steps[60].albedo, steps[100].albedo);
+    assert!(steps[60].roughness > steps[100].roughness + 0.1);
+    assert!((steps[100].roughness - 0.12).abs() < 1e-6);
+    // The colour gets richer.
+    let contrast = |m: &Material| m.albedo.x / m.albedo.z;
+    assert!(contrast(&steps[100]) > contrast(&dry));
+}
+
+#[test]
+fn water_never_roughens_a_surface_nor_changes_the_colour_of_metal() {
+    let polished = Material {
+        roughness: 0.03,
+        ..limestone_material(Vec3::ONE)
+    };
+    assert_eq!(polished.wetted(1.0).roughness, 0.03);
+    let metal = Material {
+        albedo: Vec3::new(0.9, 0.7, 0.3),
+        roughness: 0.6,
+        metallic: 1.0,
+        specular: 0.5,
+    };
+    let wet = metal.wetted(1.0);
+    assert_eq!((wet.albedo, wet.specular), (metal.albedo, metal.specular));
+    assert!((wet.roughness - 0.12).abs() < 1e-6);
+}
+
+#[test]
+fn dry_limestone_is_pale_rough_and_warm() {
+    let (mut dark, mut light) = (f32::MAX, 0.0_f32);
+    for i in 0..4_000_u32 {
+        let p = Vec3::new(
+            i as f32 * 0.137,
+            (i % 61) as f32 * 0.211,
+            (i % 47) as f32 * 0.173,
+        );
+        let stone = limestone_material(p);
+        assert!(stone.albedo.x > stone.albedo.z, "{p}");
+        assert!((0.8..=0.96).contains(&stone.roughness), "{p}");
+        assert_eq!((stone.metallic, stone.specular), (0.0, 0.04));
+        dark = dark.min(stone.albedo.y);
+        light = light.max(stone.albedo.y);
+    }
+    assert!(dark > 0.25 && light < 0.7, "{dark} {light}");
+    assert!(light - dark > 0.1, "{dark} {light}");
 }

@@ -898,3 +898,28 @@ fn the_audio_profile_is_legacy_unless_asked() {
     }
     assert!(!dir.0.join("none.wav").exists());
 }
+
+#[test]
+fn the_close_places_are_profiles_without_a_scene() {
+    let dir = Scratch::new();
+    let audio = |profile: &str, out: &str| {
+        let args = ["audio", "--profile", profile, "--duration", "0.5"];
+        dir.run(&[&args[..], &["--out", out]].concat(), 0);
+        dir.read(out)
+    };
+    let snow = audio("asmr-snow", "snow.wav");
+    let surf = audio("asmr-surf", "surf.wav");
+    assert_eq!(snow, audio("asmr-snow", "again.wav"));
+    assert_eq!(snow.len(), 44 + 24_000 * 6);
+    assert_eq!(surf.len(), snow.len());
+    assert_ne!(snow, surf);
+    // A scene would be ignored, so asking for both is an error.
+    for profile in ["asmr-snow", "asmr-surf"] {
+        for scene in ["shore", "sunset"] {
+            let args = ["audio", "--scene", scene, "--profile", profile];
+            dir.run(&[&args[..], &["--out", "none.wav"]].concat(), 2);
+        }
+    }
+    dir.run(&["audio", "--profile", "asmr", "--out", "none.wav"], 2);
+    assert!(!dir.0.join("none.wav").exists());
+}

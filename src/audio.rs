@@ -7,6 +7,12 @@
 //! [AudioProfile::Balanced] moves energy of the ambience above 200 Hz, where small speakers
 //! and phones can play it. It follows a finding that @kininarunote34 (きになるノート LAB)
 //! reported from a verification on Linux.
+//!
+//! [synthesize_asmr] writes quiet places heard from close by, which no built-in scene uses.
+
+mod asmr;
+
+pub use asmr::{synthesize_asmr, AsmrAmbience};
 
 use std::array::from_fn;
 use std::f64::consts::{FRAC_PI_2, PI};

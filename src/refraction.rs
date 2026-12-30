@@ -61,6 +61,37 @@ impl ClearMedium {
         absorption: Vec3::new(0.27, 0.052, 0.0105),
     };
 
+    /// Clear turquoise sea over a pale floor, as at a rocky Mediterranean shore: [Self::WATER]
+    /// with a little yellow dissolved matter, which absorbs 0.03 per m at 440 nm. Blue passes
+    /// best, then green.
+    ///
+    /// Dissolved matter absorbs `a * exp(-0.014 (λ - 440))` at the wavelength λ in nm, taken at
+    /// those of [Self::WATER]. The amount is a plausible value for the look and no measurement
+    /// of a place. The refractive index is that of salty water, about 1.34.
+    pub const fn mediterranean_turquoise() -> Self {
+        Self {
+            ior: 1.34,
+            absorption: Vec3::new(0.2726, 0.0589, 0.0332),
+        }
+    }
+
+    /// [Self::mediterranean_turquoise] with more dissolved matter, 0.12 per m at 440 nm. Green
+    /// passes best, so the water turns emerald with depth but stays clear.
+    ///
+    /// ```
+    /// use symplect3d::refraction::ClearMedium;
+    ///
+    /// // Down to a floor at 3 m and up again.
+    /// let light = ClearMedium::mediterranean_emerald().transmittance(6.0);
+    /// assert!(light.y > light.z && light.z > light.x);
+    /// ```
+    pub const fn mediterranean_emerald() -> Self {
+        Self {
+            ior: 1.34,
+            absorption: Vec3::new(0.2804, 0.0796, 0.1012),
+        }
+    }
+
     /// Splits a ray at the surface of the medium.
     ///
     /// `dir` is the direction of travel and `normal` points out of the medium, into the air.
@@ -181,6 +212,30 @@ mod tests {
     fn incident(degrees: f64) -> Vec3 {
         let a = degrees.to_radians();
         Vec3::new(a.sin() as f32, -a.cos() as f32, 0.0)
+    }
+
+    #[test]
+    fn the_sea_presets_add_dissolved_matter_to_pure_water() {
+        for (sea, matter) in [
+            (ClearMedium::mediterranean_turquoise(), 0.03),
+            (ClearMedium::mediterranean_emerald(), 0.12),
+        ] {
+            for (channel, wavelength) in [615.0, 545.0, 460.0_f64].into_iter().enumerate() {
+                let expected = f64::from(WATER.absorption[channel])
+                    + matter * (-0.014 * (wavelength - 440.0)).exp();
+                let found = f64::from(sea.absorption[channel]);
+                assert!((found - expected).abs() < 6e-5, "{found} {expected}");
+            }
+        }
+        // Ten metres of either leave visible light, but hardly any red.
+        let seen = |sea: ClearMedium| sea.transmittance(10.0);
+        let (turquoise, emerald) = (
+            seen(ClearMedium::mediterranean_turquoise()),
+            seen(ClearMedium::mediterranean_emerald()),
+        );
+        assert!(turquoise.z > turquoise.y && turquoise.y > 0.5);
+        assert!(emerald.y > emerald.z && emerald.y > 0.4);
+        assert!(turquoise.x < 0.07 && emerald.x < 0.07);
     }
 
     #[test]

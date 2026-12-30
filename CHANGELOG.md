@@ -4,6 +4,14 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+Building blocks for a snowy street corner and a clear rocky cove. All of them are opt-in: the default pictures, reports and sounds have the same bytes as in v0.4.0, and no built-in scene uses them yet.
+
+### Added
+
+- Falling and lying wet snow. `snow::Snowfall` gives the clustered flakes of *botan-yuki* (牡丹雪) at any time without the frames before it. They fall at the speed at which drag carries their weight, drift with the wind and swing in eddies, in `SnowLayer` boxes from near to far. `SnowCover` derives from the same flakes how much of an upward-facing surface they cover, as a share, a mask of clumps and a depth. `SnowSurface` shades a `Snowpack` with light from below its surface and with `Sparkle` glints that keep the mean light at any distance. The bits are the same at any thread count. Flakes do not collide or notice obstacles, and lying snow does not melt or slide.
+- Clear sea water and wet stone. `ClearMedium::mediterranean_turquoise` and `ClearMedium::mediterranean_emerald` add dissolved matter to the absorption of pure water, in plausible amounts that were not measured at a place. `Material::wetted` darkens a porous material by Ångström's formula and gives it a smooth film of water, for example for `shore::Whitewater::wetness`. `material::limestone_material` is dry pale limestone.
+- `audio --profile asmr-snow` and `audio --profile asmr-surf`, in the library `audio::synthesize_asmr` with `AsmrAmbience`: close, quiet ambiences of snow that lands on leaves and of gentle waves on a rocky shore with bubbles and pebbles. Less than 0.3% of their energy lies below 200 Hz. They are models, fitted to no recording.
+
 ## [0.4.0] - 2026-12-30
 
 The default output of `render`, `render --motion` and `audio` has the same bytes as in v0.3.0. New behavior comes from new options, library APIs, examples and a cargo feature. The motion and audio options follow findings that @kininarunote34 (きになるノート LAB) reported from a verification on Linux.
