@@ -146,7 +146,8 @@ fn triplanar(p: Vec3, n: Vec3, tiles_per_meter: f32, sample: impl Fn(f32, f32) -
 
 将参考图与提示词一起交给智能体的步骤，见
 [图像生成与编码智能体结合的技巧](../prompts/ai-image-prompt-workflow.zh-CN.md)。
-附提示词的实例见[两部 v0.5.0 ASMR 影片](../prompts/v050-snow-crab-asmr-tips.zh-CN.md)。
+[两部 v0.5.0 ASMR 影片](../prompts/v050-snow-crab-asmr-tips.zh-CN.md)页面记录了制作过程。
+其中的起始提示词模板是根据制作记录整理的，从未原样交给智能体完整运行过。
 
 ## 5. 查找外部素材
 

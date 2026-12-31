@@ -146,8 +146,9 @@ Products change quickly, so check their current pages. An agent without image ge
 
 To hand reference images to an agent together with a prompt, see
 [combining image generation with a coding agent](../prompts/ai-image-prompt-workflow.md).
-For worked examples with prompts, see the
-[two v0.5.0 ASMR films](../prompts/v050-snow-crab-asmr-tips.md).
+The page on the [two v0.5.0 ASMR films](../prompts/v050-snow-crab-asmr-tips.md) records how they were
+made. Its starter prompts are reconstructed from the build notes and have not been run verbatim end to
+end with an agent.
 
 ## 5. Finding external assets
 

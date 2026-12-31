@@ -146,7 +146,8 @@ fn triplanar(p: Vec3, n: Vec3, tiles_per_meter: f32, sample: impl Fn(f32, f32) -
 
 参考画像と依頼文を一緒に渡す手順は、
 [画像生成とコーディングエージェントを組み合わせる Tips](../prompts/ai-image-prompt-workflow.ja.md) にまとめました。
-依頼文付きの作例は、[v0.5.0 の ASMR 映像 2 本](../prompts/v050-snow-crab-asmr-tips.ja.md)をご覧ください。
+[v0.5.0 の ASMR 映像 2 本](../prompts/v050-snow-crab-asmr-tips.ja.md)のページには、制作の記録があります。
+掲載した依頼文の雛形は制作記録から書き起こしたもので、そのままエージェントで通して実行したことはありません。
 
 ## 5. 外部素材を探す
 

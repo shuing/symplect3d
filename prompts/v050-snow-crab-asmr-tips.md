@@ -2,7 +2,7 @@ English | [日本語](v050-snow-crab-asmr-tips.ja.md) | [简体中文](v050-snow
 
 # Two 4K ASMR films with v0.5.0: workflow and prompts
 
-This page describes two 15-second films made with building blocks of `symplect3d` v0.5.0: their content, the APIs they use, what was measured, and a prompt for each that you can paste into a coding agent.
+This page describes two 15-second films made with building blocks of `symplect3d` v0.5.0: their content, the APIs they use, what was measured, and a copy-ready starter prompt for each. The prompts have not been tried with a coding agent (see [Scope](#scope)).
 
 1. [Snowy Japanese street corner](#film-1-snowy-japanese-street-corner): a camera that slides past a utility pole, with winter ambience
 2. [Mediterranean limestone shore and crab](#film-2-mediterranean-limestone-shore-and-crab): a crab under emerald waves, with shore ambience
@@ -10,6 +10,7 @@ This page describes two 15-second films made with building blocks of `symplect3d
 ## Scope
 
 - **The films and their scene sources are not in this repository.** The prompts are a starting point for making films of the same kind with your own coding agent. They do not reproduce the originals.
+- **The prompts are starter templates distilled from the build notes of the two films.** They were reconstructed afterwards for this page, are not the requests used in production, and have not been run verbatim end to end with a coding agent.
 - **The numbers come from one production of each film.** Other machines, settings and scenes give other numbers.
 - **Both were rendered with a development version before the release** (commit `1c5a40973d5d602a5cce142e68ab66f70ca21c91`). A few frames were rendered again with `a708e913ad8d91d133a63654468eb0aa78a96d7d`, whose engine sources equal those of the `v0.5.0` tag, and matched. Not every frame was rendered again.
 - **The sound was checked by measurement only.** At the time of production, nobody had listened to it or watched either film from start to end.
@@ -57,7 +58,7 @@ Geometry, color, surfaces, the lettering of the signs and the sound are all gene
 | `QaReport` of the wipes (UHD) | 48/48 pass, `geometry_parity_mismatch_px = 0`, `clay_max_chroma_diff = 0` |
 | Sound | −26.0 LUFS, true peak −8.7 dBTP, no clipping and no silent stretch |
 
-### Prompt
+### Starter prompt (not yet tried)
 
 ```text
 Create a standalone Rust crate outside the symplect3d repository, depending on
@@ -144,7 +145,7 @@ The source is about 4,000 lines of Rust with no external mesh, texture, HDRI or 
 - **A fix in the middle of the final render mixes frames.** After a fix of the water drops in Clay, frames 120–263 were rendered again, but 61 Beauty frames rendered earlier kept the old version. The current source therefore does not reproduce those 61 frames exactly (in frame 24, 1,582 of about 8.29 million pixels differ). After such a fix, render everything again or record which frames are old.
 - **The shallow water equations average over depth.** They cannot show an overturning breaker.
 
-### Prompt
+### Starter prompt (not yet tried)
 
 ```text
 Create a standalone Rust crate outside the symplect3d repository, depending on
@@ -195,7 +196,7 @@ How to work:
 
 ### Look and fix before the 4K render
 
-Make a 1080p contact sheet and 4K stills of the key moments first. The final renders of these two films took about 4 to 5 hours, so a mistake in shape or light found afterwards is costly. After a fix, make the check images again. In film 1, the contact sheet was not made again after the snow on the branches was fixed.
+Make a 1080p contact sheet and 4K stills of the key moments first. The final renders took about 3 h 41 min for film 1 (356 frames) and about 4 h 52 min for film 2 (360 frames), so a mistake in shape or light found afterwards is costly. After a fix, make the check images again. In film 1, the contact sheet was not made again after the snow on the branches was fixed.
 
 ### GPU previews and render proofs are for the built-in scenes
 
@@ -210,7 +211,7 @@ cargo run --release --locked -- render --scene shore --proof --out out/proof
 cargo run --release --locked -- verify out/proof/proof.json
 ```
 
-The largest GPU speed ratios recorded in the [v0.5.0 release notes](https://github.com/tuzuminami/symplect3d/releases/tag/v0.5.0) are these, both for the built-in snowy shore with 4 samples.
+The [v0.5.0 release notes](https://github.com/tuzuminami/symplect3d/releases/tag/v0.5.0) compare CPU and GPU rendering of the two built-in scenes. The largest ratios in that comparison are these, both for the snowy shore (`snow_shore_macro`) with 4 samples. They cover scene rendering only: the separate `gpu_particles` example in the same notes reaches 27.4× on a T4.
 
 | Machine | Size | Ratio | Conditions |
 | --- | --- | --- | --- |

@@ -92,7 +92,7 @@ To leave the 4K render to the agent as well, replace step 4 with "start it once 
 
 - **Settle shape and light first.** Before any texture, the subject should read in Clay. See the [craft tips](../docs/craft-tips.md) for the order of work and for albedo textures without baked-in light.
 - **Keep reference images outside the repository.** Treat them as private or external guides, and commit no third-party or watermarked image to an MIT repository. The source check of this repository rejects unregistered image files.
-- **Build in code.** Geometry, shaders and physics written in Rust give the same frames from the same input.
+- **Build in code.** With geometry, shaders and physics in Rust, running the same build again on the same machine, on the CPU, with the same parameters and inputs gives the same frames, provided your scene code does not depend on unseeded randomness, the clock or thread order. For bit-exact frames across platforms, also use `math::portable` for transcendental functions and keep the order of operations. Check by rendering twice and comparing; `render --proof` with `verify` does this for the built-in scenes only. GPU output is not byte-identical to the CPU.
 - **Keep records.** For each image, note the tool, model, date and full prompt, and read the current terms of the service. Do not ask for real people, brands or characters that belong to someone else. Before you send your own photos or other people's to an external service, check that you may.
 - **For external assets**, check the terms of each one, such as a public-domain dedication, and follow [section 6 of the craft tips](../docs/craft-tips.md#6-using-external-assets-safely).
 
