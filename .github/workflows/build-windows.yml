@@ -1,0 +1,23 @@
+name: build-windows
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build symplect3d (release, CPU)
+        run: cargo build --release --locked --bin symplect3d
+      - name: Smoke test
+        run: ./target/release/symplect3d.exe info
+      - uses: actions/upload-artifact@v4
+        with:
+          name: symplect3d-windows-x64
+          path: target/release/symplect3d.exe
+          retention-days: 30
