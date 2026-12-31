@@ -135,6 +135,8 @@ symplect3d 不能读取 `.blend` 文件：由您自己的代码把顶点和三�
 
 浏览 [10 张静帧与留存的请求文](prompts/README.zh-CN.md)，或试试 [14 个可直接复制的复现用提示词](prompts/recipes.zh-CN.md)，包括水气球破裂、庭园蛞蝓和[雨中木甲板上的蛞蝓](prompts/recipes.zh-CN.md#雨中木甲板上的蛞蝓)。
 
+想制作自己的影片，请参阅[用 v0.5.0 制作的两部 4K ASMR 影片的流程与提示词](prompts/v050-snow-crab-asmr-tips.zh-CN.md)（牡丹雪街角、地中海海岸与螃蟹）以及[图像生成与编码智能体结合的技巧](prompts/ai-image-prompt-workflow.zh-CN.md)。
+
 ## 一张画面是怎样完成的
 
 <p><picture>
@@ -356,7 +358,7 @@ cargo run --release -- render --scene pole --samples 4 --out out/pole
 - **雪、海水与湿润岩石** — `snow::Snowfall` 与 `SnowCover`、两种清澈海水颜色、湿润材质和干燥石灰岩，可用于您自己的场景。
 - **近距离声音** — `audio --profile asmr-snow` 和 `asmr-surf` 合成落雪与岩岸波浪的安静环境音。
 - **步态与表面** — `gait::Gait` 给出合成的步行与慢跑运动，`surface::Surface` 给出混凝土、石材、积雪、灰泥和织物的程序化表面。
-- **指南** — 新增[制作技巧](docs/craft-tips.zh-CN.md)和[着装柔体镜头制作技巧](prompts/dressed-softbody-tips.zh-CN.md)。
+- **指南** — 新增[制作技巧](docs/craft-tips.zh-CN.md)和[着装柔体镜头制作技巧](prompts/dressed-softbody-tips.zh-CN.md)。发布后又新增了[两部 ASMR 影片的制作流程](prompts/v050-snow-crab-asmr-tips.zh-CN.md)和[结合图像生成的技巧](prompts/ai-image-prompt-workflow.zh-CN.md)。
 
 CPU 默认生成的图像和声音与 0.4.0 逐字节相同。在本次发布所用的 Mac 上，默认构建的 1078 项 Rust 测试通过（另有 11 项 ignored），242 项 Python 测试通过（[实测数据](docs/guide.zh-CN.md#macos-实测--2026-12-31-jst)）。全部改动及其限制见[更新日志](CHANGELOG.md)（英文）。
 
