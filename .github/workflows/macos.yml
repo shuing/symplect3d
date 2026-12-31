@@ -3,10 +3,6 @@
 # requests that ran at the same time waited for macOS runners until their jobs were cancelled.
 name: macOS
 "on":
-  push:
-    branches: [main]
-  schedule:
-    - cron: "0 18 * * *"
   workflow_dispatch:
 permissions:
   contents: read
