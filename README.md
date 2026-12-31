@@ -135,6 +135,8 @@ Eight samples built on top of symplect3d. The engine drew the frames, found what
 
 Browse [ten stills and the surviving requests](prompts/README.md) or try [14 copy-ready prompt recipes](prompts/recipes.md), including bursting water balloons, a garden slug and a [slug on a rainy deck](prompts/recipes.md#slug-on-a-rainy-deck).
 
+To make your own films, see the [workflow and prompts for two 4K ASMR films made with v0.5.0](prompts/v050-snow-crab-asmr-tips.md) (snowy street corner; Mediterranean shore with a crab) and the [tips for combining image generation with a coding agent](prompts/ai-image-prompt-workflow.md).
+
 ## How a picture comes together
 
 <p><picture>
@@ -356,7 +358,7 @@ cargo run --release -- render --scene pole --samples 4 --out out/pole
 - **Snow, sea water and wet stone.** `snow::Snowfall` and `SnowCover`, two colors of clear sea water, wet materials and dry limestone, for your own scenes.
 - **Close sounds.** `audio --profile asmr-snow` and `asmr-surf` synthesize quiet ambiences of falling snow and a rocky shore.
 - **Gait and surfaces.** `gait::Gait` gives synthetic walking and jogging motion, and `surface::Surface` gives procedural concrete, stone, snow, plaster and fabric.
-- **Guides.** [Craft tips](docs/craft-tips.md) and [production tips for dressed soft-body shots](prompts/dressed-softbody-tips.md).
+- **Guides.** [Craft tips](docs/craft-tips.md) and [production tips for dressed soft-body shots](prompts/dressed-softbody-tips.md). Added after the release: [workflows for two ASMR films](prompts/v050-snow-crab-asmr-tips.md) and [image generation with a coding agent](prompts/ai-image-prompt-workflow.md).
 
 The default images and sound of the CPU have the same bytes as those of 0.4.0. On the Mac used for this release, 1078 Rust tests pass in the default build (11 ignored) and 242 Python tests pass ([measurements](docs/guide.md#measured-on-macos--2026-12-31-jst)). The [changelog](CHANGELOG.md) lists every change with its limits.
 

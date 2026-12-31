@@ -144,6 +144,11 @@ Some agents can generate images themselves. These are examples, as described by 
 
 Products change quickly, so check their current pages. An agent without image generation can still do everything in sections 1 and 2.
 
+To hand reference images to an agent together with a prompt, see
+[combining image generation with a coding agent](../prompts/ai-image-prompt-workflow.md).
+For worked examples with prompts, see the
+[two v0.5.0 ASMR films](../prompts/v050-snow-crab-asmr-tips.md).
+
 ## 5. Finding external assets
 
 First decide whether you need one. A wall, a pipe or a pebble is often quicker to build from SDFs. For a subject you have never modeled, a good base mesh teaches proportion.

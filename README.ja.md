@@ -135,6 +135,8 @@ symplect3d を土台にして作った 8 点の作例です。描画、見える
 
 [10 枚の絵と現存する依頼文](prompts/README.ja.md)をまとめました。水風船の破裂、庭のナメクジ、[雨のウッドデッキのナメクジ](prompts/recipes.ja.md#雨のウッドデッキのナメクジ)まで、[そのまま使える再現用レシピ 14 作](prompts/recipes.ja.md)も試せます。
 
+映像を自分で作る場合は、[v0.5.0 で制作した 4K ASMR 映像 2 本のワークフローと依頼文](prompts/v050-snow-crab-asmr-tips.ja.md)（牡丹雪の街角、地中海の浜のカニ）と、[画像生成とコーディングエージェントを組み合わせる Tips](prompts/ai-image-prompt-workflow.ja.md) をご覧ください。
+
 ## 1 枚の絵ができるまで
 
 <p><picture>
@@ -356,7 +358,7 @@ cargo run --release -- render --scene pole --samples 4 --out out/pole
 - **雪、海水、濡れた石** — `snow::Snowfall` と `SnowCover`、澄んだ海水の 2 色、濡れた材質と乾いた石灰岩を、自分の場面で使えます。
 - **近くで聞く音** — `audio --profile asmr-snow` と `asmr-surf` は、降る雪と岩場の波の静かな環境音を合成します。
 - **歩き方と表面** — `gait::Gait` は合成した歩行と軽いジョギングの動きを、`surface::Surface` はコンクリート、石、雪、漆喰、布の手続き的な表面を与えます。
-- **ガイド** — [制作のコツ](docs/craft-tips.ja.md)と、[着衣ソフトボディ映像の制作 Tips](prompts/dressed-softbody-tips.ja.md) を追加しました。
+- **ガイド** — [制作のコツ](docs/craft-tips.ja.md)と、[着衣ソフトボディ映像の制作 Tips](prompts/dressed-softbody-tips.ja.md) を追加しました。リリース後に、[ASMR 映像 2 本の制作ワークフロー](prompts/v050-snow-crab-asmr-tips.ja.md)と[画像生成を併用する Tips](prompts/ai-image-prompt-workflow.ja.md) も追加しました。
 
 CPU の既定の画像と音は、0.4.0 と 1 バイトも変わりません。今回のリリースに使った Mac では、既定のビルドで Rust のテスト 1078 件（ほかに ignored 11 件）と Python のテスト 242 件が成功しています（[実測値](docs/guide.ja.md#macos-での実測--2026-12-31-jst)）。すべての変更と制約は[変更履歴](CHANGELOG.md)にあります（英語）。
 

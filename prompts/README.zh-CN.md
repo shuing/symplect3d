@@ -28,6 +28,10 @@
 
 **制作技巧与提示词模板（v0.4.0）**　[着装柔体 4K 制作技巧与即用提示词指南](dressed-softbody-tips.zh-CN.md)（着装成年虚构人台习作・多层布料＋可选纯 Rust NatuPy）
 
+**制作流程与提示词（v0.5.0）**　[两部 4K ASMR 影片：牡丹雪街角、地中海海岸与螃蟹](v050-snow-crab-asmr-tips.zh-CN.md)
+
+**工作流技巧**　[图像生成与编码智能体结合](ai-image-prompt-workflow.zh-CN.md)
+
 所有请求都同时适用[通用规则](originals/common-rules.md)。没有保留任何指定“瀑布”的请求文。它起源于[被忽视用途的调查](originals/waterfall-survey.md)，是在所有者就这类用途提问之后制作的。09 只制作了静帧。4K 单帧耗时 14.6 秒，整部影片预计需要约 73 分钟，因此未制作视频。
 
 ## 使用方法
